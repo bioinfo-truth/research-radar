@@ -56,10 +56,11 @@ erDiagram
 | 游标失败与恢复 | 回滚后水位未动，续点可用，成功后推进一次。拒绝过期代数和中间缺口 | 通过，SQL 子事务注入及顺序代数校验 |
 | 配置切换 | 老运行继续读旧版本，新版本有独立检查点，旧配置拒绝改写 | 通过，SQL 单会话 |
 | 越主题或越来源挂证据 | 复合外键拒绝错误关系 | 通过，SQL 合成夹具 |
-| 多连接竞争、断开的数据库会话 | 两个并发事务争同一游标，过期事务不提交。重启回读能正确恢复 | 待独立 PostgreSQL 对照 |
+| 多连接竞争 | 两个并发事务争同一游标，过期事务不提交 | 通过，原生 PostgreSQL，确认第二连接处于锁等待后观察到收据回滚 |
+| 断开的数据库会话 | 重启回读能正确恢复 | 待进程故障对照 |
 | 跨成员身份的读取和导出 | 非成员的查询、直链、文件及订阅访问均被拒绝 | 待实现服务授权后跑集成负例 |
 
-已执行环境为 `@electric-sql/pglite@0.3.14`，嵌入式 PostgreSQL `17.5`。执行 `schema.sql` 和 `verify.sql` 时返回 `PASS duplicate run, cross-source identity, cursor rollback, stale/gap guard, immutable config and scoped evidence`。该运行验证数据库引擎约束和事务逻辑，原生多连接、引擎宕机以及 API 授权仍需各自实验。
+在嵌入式 PostgreSQL 17.5（`@electric-sql/pglite@0.3.14`）和独立的原生 PostgreSQL 17.5 容器均执行了 `schema.sql` 和 `verify.sql`。原生容器使用官方 `postgres:17.5-alpine`，镜像清单摘要为 `sha256:6567bca8d7bc8c82c5922425a0baee57be8402df92bae5eacad5f01ae9544daa`，实际架构为 ARM64。`verify_concurrency.sh` 启动两个独立的写连接和一个观察连接。观测到第二写入者等待首个事务锁，随后以过期游标代数失败。数据库回读确认水位只推进一次且失败事务的页收据未提交。引擎宕机、连接断开与 API 授权仍需各自实验。
 
 用空白、一次性 PostgreSQL 数据库复跑以下命令。
 
@@ -67,6 +68,7 @@ erDiagram
 psql "$RR_M0_TEST_DATABASE_URL" -v ON_ERROR_STOP=1 \
   -f research/m0/data-model/schema.sql \
   -f research/m0/data-model/verify.sql
+bash research/m0/data-model/verify_concurrency.sh
 ```
 
 官方参考 [PostgreSQL 行级安全](https://www.postgresql.org/docs/current/ddl-rowsecurity.html) 与 [PGlite](https://pglite.dev/docs/)。

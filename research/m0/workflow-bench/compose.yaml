@@ -1,0 +1,35 @@
+services:
+  postgres:
+    image: postgres@sha256:6567bca8d7bc8c82c5922425a0baee57be8402df92bae5eacad5f01ae9544daa
+    environment:
+      POSTGRES_HOST_AUTH_METHOD: trust
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, postgres]
+      interval: 1s
+      timeout: 2s
+      retries: 30
+    volumes:
+      - ./init.sql:/docker-entrypoint-initdb.d/10-databases.sql:ro
+  temporal:
+    image: temporalio/auto-setup@sha256:f14912b699cf73015ad5c4fc18d522d4b014db90e794039214dfb7c022c2644f
+    environment:
+      DB: postgres12
+      DB_PORT: '5432'
+      POSTGRES_SEEDS: postgres
+      POSTGRES_USER: postgres
+    depends_on:
+      postgres:
+        condition: service_healthy
+  prefect:
+    build: .
+    image: ${RR_BENCH_SDK_IMAGE:?Run through run.sh}
+    command: [prefect, server, start, --host, 0.0.0.0]
+    environment:
+      PREFECT_API_DATABASE_CONNECTION_URL: postgresql+asyncpg://postgres@postgres/prefect
+      PREFECT_SERVER_ANALYTICS_ENABLED: 'false'
+    depends_on:
+      postgres:
+        condition: service_healthy
+networks:
+  default:
+    internal: true

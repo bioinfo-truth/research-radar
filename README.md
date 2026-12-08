@@ -10,6 +10,7 @@ Research Radar 是面向科研团队的自托管文献采集系统。多人可�
 | [架构](ARCHITECTURE.md) | 组件边界、一致性和待验证设计 |
 | [路线图](ROADMAP.md) | M0–M7 依赖和验收 |
 | [基准](BENCHMARK.md) | M0 四项预研及测量约定 |
+| [M0 证据与评审](research/m0/README.md) | 四项实测、复现入口和架构判断 |
 | [交接](HANDOFF.md) | 证据路径、状态和公共仓操作 |
 | [协作约定](AGENTS.md) | 公开材料、实验隔离和审查约定 |
 

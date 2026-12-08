@@ -1,0 +1,9 @@
+{
+  "stage": "cold start after the describe-namespace check and before the first history Workflow",
+  "outcome": "failed",
+  "error_class": "temporalio.service.RPCError",
+  "grpc_status": 5,
+  "error": "Namespace default is not found.",
+  "correction": "Complete a bounded readiness Workflow on the same task queue before starting the pilot.",
+  "cleanup": {"cleaned": true, "leftovers": false, "verification_exit": 1}
+}

@@ -1,0 +1,10 @@
+{
+  "stage": "first read-only export after historical Workflow completed",
+  "outcome": "failed",
+  "error_class": "psycopg.errors.AmbiguousColumn",
+  "sqlstate": "42702",
+  "error": "common column name \"scan_epoch\" appears more than once in left table",
+  "correction": "Use an explicit join to link the page receipt and fixture payload by the same run ID, scan epoch, and ordinal.",
+  "isolation": {"internal_network": true, "published_host_ports": 0},
+  "cleanup": {"cleaned": true, "leftovers": false, "verification_exit": 1}
+}

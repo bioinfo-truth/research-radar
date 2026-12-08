@@ -1,0 +1,513 @@
+{
+  "config_sha256": "8297c160e8691a2cd1cb21b61f025dfb16ff11b90239fc44499662af31a28d15",
+  "config_version": 1,
+  "read_only": "on",
+  "unique_ids": [
+    "900000001",
+    "900000002",
+    "900000003",
+    "900000004",
+    "900000005",
+    "900000006",
+    "900000007",
+    "900000008",
+    "900000009",
+    "900000010"
+  ],
+  "windows": [
+    {
+      "end": "2025-01-04",
+      "lane": "backfill",
+      "new": [
+        "900000001",
+        "900000002",
+        "900000003",
+        "900000004"
+      ],
+      "sources": {
+        "europe_pmc": {
+          "observations": [
+            {
+              "epoch": 0,
+              "native_id": "MED:900000002",
+              "ordinal": 0,
+              "pmid": "900000002",
+              "run_id": "36d77b5e-0503-512b-9898-e17f6ec40acc",
+              "sha256": "e9d30e37496e378b32f48ecf186c22757dd8544d3032b46a8160fce74d1ef0ba"
+            },
+            {
+              "epoch": 0,
+              "native_id": "MED:900000003",
+              "ordinal": 0,
+              "pmid": "900000003",
+              "run_id": "36d77b5e-0503-512b-9898-e17f6ec40acc",
+              "sha256": "e9d30e37496e378b32f48ecf186c22757dd8544d3032b46a8160fce74d1ef0ba"
+            },
+            {
+              "epoch": 0,
+              "native_id": "MED:900000004",
+              "ordinal": 1,
+              "pmid": "900000004",
+              "run_id": "36d77b5e-0503-512b-9898-e17f6ec40acc",
+              "sha256": "5a523f9d9e27206c8ff9df311c070665b542fab5808d49b3a194deef2ea6a87b"
+            }
+          ],
+          "pages": [
+            {
+              "epoch": 0,
+              "is_final": false,
+              "marker": "*",
+              "ordinal": 0,
+              "payload": {
+                "hitCount": 3,
+                "nextCursorMark": "p:2",
+                "request": {
+                  "cursorMark": "*"
+                },
+                "resultList": {
+                  "result": [
+                    {
+                      "id": "900000002",
+                      "pmid": "900000002",
+                      "source": "MED"
+                    },
+                    {
+                      "id": "900000003",
+                      "pmid": "900000003",
+                      "source": "MED"
+                    }
+                  ]
+                }
+              },
+              "run_id": "36d77b5e-0503-512b-9898-e17f6ec40acc",
+              "sha256": "e9d30e37496e378b32f48ecf186c22757dd8544d3032b46a8160fce74d1ef0ba"
+            },
+            {
+              "epoch": 0,
+              "is_final": true,
+              "marker": "p:2",
+              "ordinal": 1,
+              "payload": {
+                "hitCount": 3,
+                "nextCursorMark": null,
+                "request": {
+                  "cursorMark": "p:2"
+                },
+                "resultList": {
+                  "result": [
+                    {
+                      "id": "900000004",
+                      "pmid": "900000004",
+                      "source": "MED"
+                    }
+                  ]
+                }
+              },
+              "run_id": "36d77b5e-0503-512b-9898-e17f6ec40acc",
+              "sha256": "5a523f9d9e27206c8ff9df311c070665b542fab5808d49b3a194deef2ea6a87b"
+            }
+          ]
+        },
+        "pubmed": {
+          "observations": [
+            {
+              "epoch": 0,
+              "native_id": "900000001",
+              "ordinal": 0,
+              "pmid": "900000001",
+              "run_id": "2e410d34-d032-5503-928d-a18d2b88d408",
+              "sha256": "f2b3b2e05b7b5e6c4f51639d340a055ab06a839d301789d859caf5f8a45769bd"
+            },
+            {
+              "epoch": 0,
+              "native_id": "900000002",
+              "ordinal": 0,
+              "pmid": "900000002",
+              "run_id": "2e410d34-d032-5503-928d-a18d2b88d408",
+              "sha256": "f2b3b2e05b7b5e6c4f51639d340a055ab06a839d301789d859caf5f8a45769bd"
+            },
+            {
+              "epoch": 0,
+              "native_id": "900000003",
+              "ordinal": 1,
+              "pmid": "900000003",
+              "run_id": "2e410d34-d032-5503-928d-a18d2b88d408",
+              "sha256": "0058d470ef11dd3ef3eec253461f86b27785bf5761619afb9e0f9213993dceeb"
+            }
+          ],
+          "pages": [
+            {
+              "epoch": 0,
+              "is_final": false,
+              "marker": "0",
+              "ordinal": 0,
+              "payload": {
+                "esearchresult": {
+                  "count": "3",
+                  "idlist": [
+                    "900000001",
+                    "900000002"
+                  ],
+                  "retstart": "0"
+                }
+              },
+              "run_id": "2e410d34-d032-5503-928d-a18d2b88d408",
+              "sha256": "f2b3b2e05b7b5e6c4f51639d340a055ab06a839d301789d859caf5f8a45769bd"
+            },
+            {
+              "epoch": 0,
+              "is_final": true,
+              "marker": "2",
+              "ordinal": 1,
+              "payload": {
+                "esearchresult": {
+                  "count": "3",
+                  "idlist": [
+                    "900000003"
+                  ],
+                  "retstart": "2"
+                }
+              },
+              "run_id": "2e410d34-d032-5503-928d-a18d2b88d408",
+              "sha256": "0058d470ef11dd3ef3eec253461f86b27785bf5761619afb9e0f9213993dceeb"
+            }
+          ]
+        }
+      },
+      "start": "2025-01-01"
+    },
+    {
+      "end": "2025-01-05",
+      "lane": "incremental",
+      "new": [
+        "900000005",
+        "900000006",
+        "900000007"
+      ],
+      "sources": {
+        "europe_pmc": {
+          "observations": [
+            {
+              "epoch": 0,
+              "native_id": "MED:900000003",
+              "ordinal": 0,
+              "pmid": "900000003",
+              "run_id": "341356df-7569-563c-87cb-1510947e08a9",
+              "sha256": "9f76250160df2454eb4c1d91d6dd7233ad08cbbcc4663e32828f0bdd6c22f48e"
+            },
+            {
+              "epoch": 0,
+              "native_id": "MED:900000006",
+              "ordinal": 0,
+              "pmid": "900000006",
+              "run_id": "341356df-7569-563c-87cb-1510947e08a9",
+              "sha256": "9f76250160df2454eb4c1d91d6dd7233ad08cbbcc4663e32828f0bdd6c22f48e"
+            },
+            {
+              "epoch": 0,
+              "native_id": "MED:900000007",
+              "ordinal": 1,
+              "pmid": "900000007",
+              "run_id": "341356df-7569-563c-87cb-1510947e08a9",
+              "sha256": "7ea3e5f7cc39217ab11d015270999f073028897540599e566e295f14f6106d6b"
+            }
+          ],
+          "pages": [
+            {
+              "epoch": 0,
+              "is_final": false,
+              "marker": "*",
+              "ordinal": 0,
+              "payload": {
+                "hitCount": 3,
+                "nextCursorMark": "p:2",
+                "request": {
+                  "cursorMark": "*"
+                },
+                "resultList": {
+                  "result": [
+                    {
+                      "id": "900000003",
+                      "pmid": "900000003",
+                      "source": "MED"
+                    },
+                    {
+                      "id": "900000006",
+                      "pmid": "900000006",
+                      "source": "MED"
+                    }
+                  ]
+                }
+              },
+              "run_id": "341356df-7569-563c-87cb-1510947e08a9",
+              "sha256": "9f76250160df2454eb4c1d91d6dd7233ad08cbbcc4663e32828f0bdd6c22f48e"
+            },
+            {
+              "epoch": 0,
+              "is_final": true,
+              "marker": "p:2",
+              "ordinal": 1,
+              "payload": {
+                "hitCount": 3,
+                "nextCursorMark": null,
+                "request": {
+                  "cursorMark": "p:2"
+                },
+                "resultList": {
+                  "result": [
+                    {
+                      "id": "900000007",
+                      "pmid": "900000007",
+                      "source": "MED"
+                    }
+                  ]
+                }
+              },
+              "run_id": "341356df-7569-563c-87cb-1510947e08a9",
+              "sha256": "7ea3e5f7cc39217ab11d015270999f073028897540599e566e295f14f6106d6b"
+            }
+          ]
+        },
+        "pubmed": {
+          "observations": [
+            {
+              "epoch": 0,
+              "native_id": "900000003",
+              "ordinal": 0,
+              "pmid": "900000003",
+              "run_id": "7afa51ad-0268-57f9-81a8-96ceab39ce66",
+              "sha256": "a26e0a40363282cc34411f771ba2058497f2814f0442036e322bc7d4868b40c5"
+            },
+            {
+              "epoch": 0,
+              "native_id": "900000005",
+              "ordinal": 0,
+              "pmid": "900000005",
+              "run_id": "7afa51ad-0268-57f9-81a8-96ceab39ce66",
+              "sha256": "a26e0a40363282cc34411f771ba2058497f2814f0442036e322bc7d4868b40c5"
+            },
+            {
+              "epoch": 0,
+              "native_id": "900000006",
+              "ordinal": 1,
+              "pmid": "900000006",
+              "run_id": "7afa51ad-0268-57f9-81a8-96ceab39ce66",
+              "sha256": "f64d76d3882f0eecfc543be3be738f51970bc4b7428a83f1c2557a6438ecf986"
+            }
+          ],
+          "pages": [
+            {
+              "epoch": 0,
+              "is_final": false,
+              "marker": "0",
+              "ordinal": 0,
+              "payload": {
+                "esearchresult": {
+                  "count": "3",
+                  "idlist": [
+                    "900000003",
+                    "900000005"
+                  ],
+                  "retstart": "0"
+                }
+              },
+              "run_id": "7afa51ad-0268-57f9-81a8-96ceab39ce66",
+              "sha256": "a26e0a40363282cc34411f771ba2058497f2814f0442036e322bc7d4868b40c5"
+            },
+            {
+              "epoch": 0,
+              "is_final": true,
+              "marker": "2",
+              "ordinal": 1,
+              "payload": {
+                "esearchresult": {
+                  "count": "3",
+                  "idlist": [
+                    "900000006"
+                  ],
+                  "retstart": "2"
+                }
+              },
+              "run_id": "7afa51ad-0268-57f9-81a8-96ceab39ce66",
+              "sha256": "f64d76d3882f0eecfc543be3be738f51970bc4b7428a83f1c2557a6438ecf986"
+            }
+          ]
+        }
+      },
+      "start": "2025-01-03"
+    },
+    {
+      "end": "2025-01-06",
+      "lane": "incremental",
+      "new": [
+        "900000008",
+        "900000009",
+        "900000010"
+      ],
+      "sources": {
+        "europe_pmc": {
+          "observations": [
+            {
+              "epoch": 0,
+              "native_id": "MED:900000006",
+              "ordinal": 0,
+              "pmid": "900000006",
+              "run_id": "2d949d28-725e-5d25-82eb-9d84bb12975e",
+              "sha256": "37e045a901d8119e53cc8688a0d4a3caee48b5c3f5510f4d661ae420a4001f27"
+            },
+            {
+              "epoch": 0,
+              "native_id": "MED:900000007",
+              "ordinal": 0,
+              "pmid": "900000007",
+              "run_id": "2d949d28-725e-5d25-82eb-9d84bb12975e",
+              "sha256": "37e045a901d8119e53cc8688a0d4a3caee48b5c3f5510f4d661ae420a4001f27"
+            },
+            {
+              "epoch": 0,
+              "native_id": "MED:900000008",
+              "ordinal": 1,
+              "pmid": "900000008",
+              "run_id": "2d949d28-725e-5d25-82eb-9d84bb12975e",
+              "sha256": "1278bc66c0760a7bfc0265d52c89b2a24be2f2d87fe9da34a2745499d2db2d36"
+            },
+            {
+              "epoch": 0,
+              "native_id": "MED:900000010",
+              "ordinal": 1,
+              "pmid": "900000010",
+              "run_id": "2d949d28-725e-5d25-82eb-9d84bb12975e",
+              "sha256": "1278bc66c0760a7bfc0265d52c89b2a24be2f2d87fe9da34a2745499d2db2d36"
+            }
+          ],
+          "pages": [
+            {
+              "epoch": 0,
+              "is_final": false,
+              "marker": "*",
+              "ordinal": 0,
+              "payload": {
+                "hitCount": 4,
+                "nextCursorMark": "p:2",
+                "request": {
+                  "cursorMark": "*"
+                },
+                "resultList": {
+                  "result": [
+                    {
+                      "id": "900000006",
+                      "pmid": "900000006",
+                      "source": "MED"
+                    },
+                    {
+                      "id": "900000007",
+                      "pmid": "900000007",
+                      "source": "MED"
+                    }
+                  ]
+                }
+              },
+              "run_id": "2d949d28-725e-5d25-82eb-9d84bb12975e",
+              "sha256": "37e045a901d8119e53cc8688a0d4a3caee48b5c3f5510f4d661ae420a4001f27"
+            },
+            {
+              "epoch": 0,
+              "is_final": true,
+              "marker": "p:2",
+              "ordinal": 1,
+              "payload": {
+                "hitCount": 4,
+                "nextCursorMark": null,
+                "request": {
+                  "cursorMark": "p:2"
+                },
+                "resultList": {
+                  "result": [
+                    {
+                      "id": "900000008",
+                      "pmid": "900000008",
+                      "source": "MED"
+                    },
+                    {
+                      "id": "900000010",
+                      "pmid": "900000010",
+                      "source": "MED"
+                    }
+                  ]
+                }
+              },
+              "run_id": "2d949d28-725e-5d25-82eb-9d84bb12975e",
+              "sha256": "1278bc66c0760a7bfc0265d52c89b2a24be2f2d87fe9da34a2745499d2db2d36"
+            }
+          ]
+        },
+        "pubmed": {
+          "observations": [
+            {
+              "epoch": 0,
+              "native_id": "900000006",
+              "ordinal": 0,
+              "pmid": "900000006",
+              "run_id": "21ded139-7c3a-577a-a464-53180d9c9cdc",
+              "sha256": "0ea92fda3fdf29e3cfbce2348d05221ec5ebdd339e2b434927f460250163babd"
+            },
+            {
+              "epoch": 0,
+              "native_id": "900000008",
+              "ordinal": 0,
+              "pmid": "900000008",
+              "run_id": "21ded139-7c3a-577a-a464-53180d9c9cdc",
+              "sha256": "0ea92fda3fdf29e3cfbce2348d05221ec5ebdd339e2b434927f460250163babd"
+            },
+            {
+              "epoch": 0,
+              "native_id": "900000009",
+              "ordinal": 1,
+              "pmid": "900000009",
+              "run_id": "21ded139-7c3a-577a-a464-53180d9c9cdc",
+              "sha256": "c922bd85dbae2d5a8f1e6d861eb92b17beee8d1403dd24d81cebe70c667a76da"
+            }
+          ],
+          "pages": [
+            {
+              "epoch": 0,
+              "is_final": false,
+              "marker": "0",
+              "ordinal": 0,
+              "payload": {
+                "esearchresult": {
+                  "count": "3",
+                  "idlist": [
+                    "900000006",
+                    "900000008"
+                  ],
+                  "retstart": "0"
+                }
+              },
+              "run_id": "21ded139-7c3a-577a-a464-53180d9c9cdc",
+              "sha256": "0ea92fda3fdf29e3cfbce2348d05221ec5ebdd339e2b434927f460250163babd"
+            },
+            {
+              "epoch": 0,
+              "is_final": true,
+              "marker": "2",
+              "ordinal": 1,
+              "payload": {
+                "esearchresult": {
+                  "count": "3",
+                  "idlist": [
+                    "900000009"
+                  ],
+                  "retstart": "2"
+                }
+              },
+              "run_id": "21ded139-7c3a-577a-a464-53180d9c9cdc",
+              "sha256": "c922bd85dbae2d5a8f1e6d861eb92b17beee8d1403dd24d81cebe70c667a76da"
+            }
+          ]
+        }
+      },
+      "start": "2025-01-04"
+    }
+  ]
+}

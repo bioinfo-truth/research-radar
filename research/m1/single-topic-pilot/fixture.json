@@ -1,0 +1,23 @@
+{
+  "topic": "Public park bridge catalogs",
+  "tag": "park-bridges",
+  "config_version": 1,
+  "history_start": "2025-01-01",
+  "history_end": "2025-01-04",
+  "lookback_days": 1,
+  "page_size": 2,
+  "timer_seconds": 1,
+  "rows": [
+    {"id":"900000001","indexed":"2025-01-01","visible":"2025-01-01","tag":"park-bridges","sources":["pubmed"]},
+    {"id":"900000002","indexed":"2025-01-02","visible":"2025-01-02","tag":"park-bridges","sources":["pubmed","europe_pmc"]},
+    {"id":"900000003","indexed":"2025-01-03","visible":"2025-01-03","tag":"park-bridges","sources":["pubmed","europe_pmc"]},
+    {"id":"900000004","indexed":"2025-01-02","visible":"2025-01-02","tag":"park-bridges","sources":["europe_pmc"]},
+    {"id":"900000005","indexed":"2025-01-03","visible":"2025-01-05","tag":"park-bridges","sources":["pubmed"]},
+    {"id":"900000006","indexed":"2025-01-04","visible":"2025-01-05","tag":"park-bridges","sources":["pubmed","europe_pmc"]},
+    {"id":"900000007","indexed":"2025-01-04","visible":"2025-01-05","tag":"park-bridges","sources":["europe_pmc"]},
+    {"id":"900000008","indexed":"2025-01-05","visible":"2025-01-06","tag":"park-bridges","sources":["pubmed","europe_pmc"]},
+    {"id":"900000009","indexed":"2025-01-05","visible":"2025-01-06","tag":"park-bridges","sources":["pubmed"]},
+    {"id":"900000010","indexed":"2025-01-05","visible":"2025-01-06","tag":"park-bridges","sources":["europe_pmc"]},
+    {"id":"900000011","indexed":"2025-01-02","visible":"2025-01-02","tag":"unrelated","sources":["pubmed","europe_pmc"]}
+  ]
+}

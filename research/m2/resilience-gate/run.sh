@@ -13,6 +13,9 @@ cd "$(dirname "$0")"
 project="rr-m2-$(python3 -c 'from secrets import token_hex; print(token_hex(6))')"
 export RR_M2_IMAGE="$project:gate"
 dc=(docker compose -p "$project" -f compose.yaml)
+if [[ ${RR_M2_WALL_CLOCK:-0} == 1 ]]; then
+    dc+=(-f real-evidence/wall-compose.yaml)
+fi
 selector="label=com.docker.compose.project=$project"
 test -z "$(docker ps -aq --filter "$selector")"
 
@@ -68,6 +71,18 @@ ready_for() {
     return 1
 }
 
+record_isolation() {
+    test "$(docker network inspect "${project}_default" --format '{{.Internal}}')" = true
+    local container
+    for container in $(docker ps -q --filter "$selector"); do
+        case $(docker inspect "$container" --format '{{json .HostConfig.PortBindings}}') in
+            null|'{}') ;;
+            *) printf 'Gate project published a host port.\n' >&2; exit 1 ;;
+        esac
+    done
+    printf '{"internal_network":true,"published_host_ports":0,"readiness_workflow_completed":true,"readiness_attempts":%s}\n' "$attempt" > "$output/isolation.json"
+}
+
 "${dc[@]}" config --quiet
 "${dc[@]}" build driver >&2
 "${dc[@]}" up -d postgres temporal driver >&2
@@ -88,16 +103,13 @@ done
 test "$ready" = true
 
 driver history
+if [[ ${RR_M2_WALL_CLOCK:-0} == 1 ]]; then
+    source real-evidence/wall-runner.sh
+    exit 0
+fi
 "${dc[@]}" up -d scheduler notification >&2
 ready_for driver notice-health
-test "$(docker network inspect "${project}_default" --format '{{.Internal}}')" = true
-for container in $(docker ps -q --filter "$selector"); do
-    case $(docker inspect "$container" --format '{{json .HostConfig.PortBindings}}') in
-        null|'{}') ;;
-        *) printf 'Gate project published a host port.\n' >&2; exit 1 ;;
-    esac
-done
-printf '{"internal_network":true,"published_host_ports":0,"readiness_workflow_completed":true,"readiness_attempts":%s}\n' "$attempt" > "$output/isolation.json"
+record_isolation
 
 driver first-window > "$output/first-window.json"
 driver interrupt-clock

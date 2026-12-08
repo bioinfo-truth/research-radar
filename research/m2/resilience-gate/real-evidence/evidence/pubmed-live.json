@@ -1,0 +1,169 @@
+{
+  "api_key_used": false,
+  "cap_used": 10000,
+  "checks": {
+    "adjacent_counts_match_combined": true,
+    "adjacent_narrow_counts": 44,
+    "combined_narrow_count": 44,
+    "complete_window_enumeration": false,
+    "documented_boundary_returned": 1,
+    "narrow_a_count_stable": true,
+    "narrow_a_sample_pages_disjoint": true,
+    "wide_reported_above_cap": true
+  },
+  "developer_contact_supplied": false,
+  "endpoint": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi",
+  "minimum_start_spacing_s": 1.25,
+  "python": "3.13.13",
+  "request_budget": 6,
+  "samples": [
+    {
+      "date_field": "crdt",
+      "elapsed_s": 0.8776,
+      "http": 200,
+      "inclusive_dates": [
+        "1990/01/01",
+        "2025/12/31"
+      ],
+      "name": "wide",
+      "outcome": "observed",
+      "pmids": [
+        "41475776",
+        "41475622"
+      ],
+      "provider_error": false,
+      "provider_warning": false,
+      "reported_count": 19275,
+      "response_bytes": 356,
+      "response_sha256": "fb23273ce71b042f539326937aceec78320fc9fb1f655aa9acd40b2be0a8dbd3",
+      "retmax": 2,
+      "retstart": 0,
+      "returned": 2,
+      "started_at_utc": "2026-12-08T10:43:36.835+00:00"
+    },
+    {
+      "date_field": "crdt",
+      "elapsed_s": 0.8355,
+      "http": 200,
+      "inclusive_dates": [
+        "1990/01/01",
+        "2025/12/31"
+      ],
+      "name": "wide_last_allowed_page",
+      "outcome": "observed",
+      "pmids": [
+        "36836909"
+      ],
+      "provider_error": false,
+      "provider_warning": true,
+      "reported_count": 19275,
+      "response_bytes": 491,
+      "response_sha256": "02993c3d06292a0091a95c692e6703c2773acca614aa975d05d94de66dc25c8b",
+      "retmax": 2,
+      "retstart": 9998,
+      "returned": 1,
+      "start_spacing_s": 1.3967,
+      "started_at_utc": "2026-12-08T10:43:38.232+00:00"
+    },
+    {
+      "date_field": "crdt",
+      "elapsed_s": 0.8381,
+      "http": 200,
+      "inclusive_dates": [
+        "2025/10/01",
+        "2025/10/02"
+      ],
+      "name": "narrow_a_first_page",
+      "outcome": "observed",
+      "pmids": [
+        "41038974",
+        "41038024"
+      ],
+      "provider_error": false,
+      "provider_warning": false,
+      "reported_count": 21,
+      "response_bytes": 353,
+      "response_sha256": "dcc1d8a78788fe93abe55cca6b00ff3063f859032561caa4dc999b062569d15c",
+      "retmax": 2,
+      "retstart": 0,
+      "returned": 2,
+      "start_spacing_s": 1.3897,
+      "started_at_utc": "2026-12-08T10:43:39.621+00:00"
+    },
+    {
+      "date_field": "crdt",
+      "elapsed_s": 0.3792,
+      "http": 200,
+      "inclusive_dates": [
+        "2025/10/01",
+        "2025/10/02"
+      ],
+      "name": "narrow_a_second_page",
+      "outcome": "observed",
+      "pmids": [
+        "41037803",
+        "41037737"
+      ],
+      "provider_error": false,
+      "provider_warning": false,
+      "reported_count": 21,
+      "response_bytes": 353,
+      "response_sha256": "5a5a2a39b0a525642fbc635674e3382d23d6e6021937ded075355bfdfdac85ae",
+      "retmax": 2,
+      "retstart": 2,
+      "returned": 2,
+      "start_spacing_s": 1.368,
+      "started_at_utc": "2026-12-08T10:43:40.989+00:00"
+    },
+    {
+      "date_field": "crdt",
+      "elapsed_s": 0.5495,
+      "http": 200,
+      "inclusive_dates": [
+        "2025/10/03",
+        "2025/10/04"
+      ],
+      "name": "narrow_b_first_page",
+      "outcome": "observed",
+      "pmids": [
+        "41045586",
+        "41045420"
+      ],
+      "provider_error": false,
+      "provider_warning": false,
+      "reported_count": 23,
+      "response_bytes": 353,
+      "response_sha256": "79fe7fdb2fbf534b2d83368d76a273a075250464b6de9616a3440610a26cc71e",
+      "retmax": 2,
+      "retstart": 0,
+      "returned": 2,
+      "start_spacing_s": 1.3961,
+      "started_at_utc": "2026-12-08T10:43:42.386+00:00"
+    },
+    {
+      "date_field": "crdt",
+      "elapsed_s": 0.3922,
+      "http": 200,
+      "inclusive_dates": [
+        "2025/10/01",
+        "2025/10/04"
+      ],
+      "name": "narrow_combined_count_sample",
+      "outcome": "observed",
+      "pmids": [
+        "41045586"
+      ],
+      "provider_error": false,
+      "provider_warning": false,
+      "reported_count": 44,
+      "response_bytes": 342,
+      "response_sha256": "cdc4556e16bcafa9bbbb103b3c511f73e00f3438e873d4d04960ba11b0c9af90",
+      "retmax": 1,
+      "retstart": 0,
+      "returned": 1,
+      "start_spacing_s": 1.3702,
+      "started_at_utc": "2026-12-08T10:43:43.756+00:00"
+    }
+  ],
+  "topic": "(bibliometric*[Title/Abstract] OR \"citation analysis\"[Title/Abstract])"
+}

@@ -27,10 +27,17 @@ def advance_clock(day):
         require(row is not None, "the test clock must advance strictly")
 
 
-def claim_next():
+def claim_next(read_clock=None):
     with connect() as conn:
         clock = conn.execute("SELECT * FROM m2.scheduler_clock WHERE singleton FOR UPDATE").fetchone()
         require(clock and clock["protocol_digest"] == PROTOCOL_SHA, "schedule does not match frozen protocol")
+        if read_clock is not None:
+            through = read_clock(conn)
+            if through is None:
+                return None
+            if through > clock["through_day"]:
+                conn.execute("UPDATE m2.scheduler_clock SET through_day=%s WHERE singleton", (through,))
+                clock["through_day"] = through
         new = conn.execute(
             """INSERT INTO m2.schedule_window(due_day,status)
                SELECT day::date,'queued' FROM generate_series(%s::date,%s::date,interval '1 day') AS calendar(day)
@@ -68,12 +75,12 @@ def settle(item, status, outcome, retry_on=None):
         audit(conn, "scheduler", status, item["due_day"], {"attempt": item["attempts"], "result": outcome})
 
 
-async def execute(connection, item):
+async def execute(connection, item, fixture_interruption=True):
     day = str(item["due_day"])
     attempt = item["attempts"]
     identifier = f"m2-schedule-{day}-{attempt}"
     request = run_request("scheduled" if attempt == 1 else "resume", day)
-    if attempt == 1 and day == SCHEDULE["interrupted"]:
+    if fixture_interruption and attempt == 1 and day == SCHEDULE["interrupted"]:
         request["interrupt"] = ["europe_pmc", 1]
     try:
         handle = await start(connection, identifier, request)
@@ -94,14 +101,14 @@ async def execute(connection, item):
     settle(item, "complete", result)
 
 
-async def scheduler_loop():
+async def scheduler_loop(read_clock=None, *, fixture_interruption=True, shutdown=None):
     connection = await client()
     with connect() as conn:
         audit(conn, "scheduler", "boot", "calendar", {})
-    while True:
-        item = claim_next()
+    while shutdown is None or not shutdown.is_set():
+        item = claim_next(read_clock)
         if item:
-            await execute(connection, item)
+            await execute(connection, item, fixture_interruption)
         else:
             await asyncio.sleep(0.25)
 

@@ -1,0 +1,3 @@
+services:
+  scheduler:
+    command: [python, /gate/real-evidence/wall.py, serve]

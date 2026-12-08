@@ -33,3 +33,5 @@ python3 research/m2/resilience-gate/compare.py /tmp/rr-m2-first /tmp/rr-m2-secon
 | 实际通知提供方与不确定响应 | 缺证 | 需要在获准测试接收端确认提供方的幂等键生命周期、查询确认的方式以及丢失响应时的可知状态。无法核实实际送达时保留待确认。 |
 
 两轮原始语义回执分别归档于 [first](evidence/first) 和 [second](evidence/second)。未发现不符合本协议的隔离用例。完整 M2 门禁仍缺真实服务证据，M3 保持待启动。
+
+后续在同一草稿 PR 补充了隔离环境实际墙钟补窗、PubMed 官方小样本及提供方文档核查。原矩阵、验收定义和回执沿用。生产 RTO、真实饱和窗完整性及提供方沙盒仍需独立验收。[实证增补与复现](real-evidence/README.md)

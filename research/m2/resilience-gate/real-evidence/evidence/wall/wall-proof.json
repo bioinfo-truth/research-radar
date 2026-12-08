@@ -1,0 +1,162 @@
+{
+  "clock": "PostgreSQL clock_timestamp() on the isolated runtime, recorded in UTC",
+  "clock_calibration": "Uncalibrated against an external clock. Stop and recovery are bounded by observed markers.",
+  "report_rounding_s": 0.1,
+  "scheduler_poll_interval_s": 0.25,
+  "snapshot_sha256": "14e7a553e5905df75af5510662ddf22a5618327995188c327557965ab70df213",
+  "stopped_to_recovery_boot_s_range": [
+    32.8,
+    33.5
+  ],
+  "trace": [
+    {
+      "actor": "scheduler",
+      "at": "2026-12-08T10:50:13.586+00:00",
+      "event": "boot",
+      "subject": "calendar"
+    },
+    {
+      "actor": "scheduler",
+      "at": "2026-12-08T10:50:21.070+00:00",
+      "event": "discovered",
+      "subject": "2025-01-05"
+    },
+    {
+      "actor": "scheduler",
+      "at": "2026-12-08T10:50:21.074+00:00",
+      "event": "claimed",
+      "subject": "2025-01-05"
+    },
+    {
+      "actor": "scheduler",
+      "at": "2026-12-08T10:50:22.202+00:00",
+      "event": "complete",
+      "subject": "2025-01-05"
+    },
+    {
+      "actor": "controller",
+      "at": "2026-12-08T10:50:22.669+00:00",
+      "event": "stop_requested",
+      "subject": "calendar"
+    },
+    {
+      "actor": "process",
+      "at": "2026-12-08T10:50:22.976+00:00",
+      "event": "graceful_exit",
+      "subject": "calendar"
+    },
+    {
+      "actor": "controller",
+      "at": "2026-12-08T10:50:23.407+00:00",
+      "event": "stop_confirmed",
+      "subject": "calendar"
+    },
+    {
+      "actor": "controller",
+      "at": "2026-12-08T10:50:55.294+00:00",
+      "event": "outage_observed",
+      "subject": "calendar"
+    },
+    {
+      "actor": "controller",
+      "at": "2026-12-08T10:50:55.680+00:00",
+      "event": "restart_requested",
+      "subject": "calendar"
+    },
+    {
+      "actor": "scheduler",
+      "at": "2026-12-08T10:50:56.167+00:00",
+      "event": "boot",
+      "subject": "calendar"
+    },
+    {
+      "actor": "scheduler",
+      "at": "2026-12-08T10:50:56.172+00:00",
+      "event": "discovered",
+      "subject": "2025-01-06"
+    },
+    {
+      "actor": "scheduler",
+      "at": "2026-12-08T10:50:56.172+00:00",
+      "event": "discovered",
+      "subject": "2025-01-07"
+    },
+    {
+      "actor": "scheduler",
+      "at": "2026-12-08T10:50:56.173+00:00",
+      "event": "claimed",
+      "subject": "2025-01-06"
+    },
+    {
+      "actor": "scheduler",
+      "at": "2026-12-08T10:50:57.256+00:00",
+      "event": "complete",
+      "subject": "2025-01-06"
+    },
+    {
+      "actor": "scheduler",
+      "at": "2026-12-08T10:50:57.262+00:00",
+      "event": "claimed",
+      "subject": "2025-01-07"
+    },
+    {
+      "actor": "scheduler",
+      "at": "2026-12-08T10:50:58.355+00:00",
+      "event": "complete",
+      "subject": "2025-01-07"
+    },
+    {
+      "actor": "controller",
+      "at": "2026-12-08T10:50:59.185+00:00",
+      "event": "post_recovery_stop_requested",
+      "subject": "calendar"
+    },
+    {
+      "actor": "process",
+      "at": "2026-12-08T10:50:59.389+00:00",
+      "event": "graceful_exit",
+      "subject": "calendar"
+    },
+    {
+      "actor": "controller",
+      "at": "2026-12-08T10:50:59.848+00:00",
+      "event": "post_recovery_stop_confirmed",
+      "subject": "calendar"
+    },
+    {
+      "actor": "scheduler",
+      "at": "2026-12-08T10:51:00.348+00:00",
+      "event": "boot",
+      "subject": "calendar"
+    }
+  ],
+  "windows": [
+    {
+      "complete_after_recovery_boot_s": null,
+      "completed_utc": "2026-12-08T10:50:22.202+00:00",
+      "discovered_utc": "2026-12-08T10:50:21.070+00:00",
+      "dispatch_after_due_s": 0.0,
+      "dispatched_utc": "2026-12-08T10:50:21.074+00:00",
+      "logical_day": "2025-01-05",
+      "scheduled_utc": "2026-12-08T10:50:21.037+00:00"
+    },
+    {
+      "complete_after_recovery_boot_s": 1.1,
+      "completed_utc": "2026-12-08T10:50:57.256+00:00",
+      "discovered_utc": "2026-12-08T10:50:56.172+00:00",
+      "dispatch_after_due_s": 16.1,
+      "dispatched_utc": "2026-12-08T10:50:56.173+00:00",
+      "logical_day": "2025-01-06",
+      "scheduled_utc": "2026-12-08T10:50:40.037+00:00"
+    },
+    {
+      "complete_after_recovery_boot_s": 2.2,
+      "completed_utc": "2026-12-08T10:50:58.355+00:00",
+      "discovered_utc": "2026-12-08T10:50:56.172+00:00",
+      "dispatch_after_due_s": 3.2,
+      "dispatched_utc": "2026-12-08T10:50:57.262+00:00",
+      "logical_day": "2025-01-07",
+      "scheduled_utc": "2026-12-08T10:50:54.037+00:00"
+    }
+  ]
+}

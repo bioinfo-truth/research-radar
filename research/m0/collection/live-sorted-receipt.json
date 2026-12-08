@@ -1,0 +1,520 @@
+{
+  "counts": {
+    "evidence_links": 59,
+    "observations": 50,
+    "papers": 28,
+    "windows": 6
+  },
+  "cross_source": {
+    "distinct_papers": 28,
+    "provenance_observations": 50,
+    "shared_canonical_pmids": 22,
+    "shared_id_set_sha256": "5d8a370f270d61febf397d8ec6c493f565b2a340a5142cdaa7c0ef050c0b1d67",
+    "status": "passed"
+  },
+  "europe_pmc_sort": "publication-date",
+  "finished_utc": "2026-12-08T04:51:46.191695+00:00",
+  "harness_sha256": "630cd24fdf8d6b046771ca259e1ef1f7afb9496b6d9a44fc47c46b7261e47993",
+  "max_hits_per_window": 100,
+  "page_size": 8,
+  "providers": {
+    "europe_pmc": {
+      "new_date_records": 12,
+      "overlap_records": 1,
+      "status": "passed",
+      "windows": {
+        "history_first": {
+          "body_sha256": [
+            "f1784060939e65818f73aabdddcc0f48fbe79f8b26f78d46a42b799ec49c12ea",
+            "783bac94b947411a1d930f9379575d90a04457f0230e1b3af965f5fcca153be2"
+          ],
+          "checkpoint_after": "2025-01-18",
+          "checkpoint_before": null,
+          "delta": {
+            "evidence_links": 10,
+            "observations": 10,
+            "papers": 3,
+            "windows": 1
+          },
+          "id_set_sha256": "466bd8e1d3336163f9d92a778db23f16552d13eea7f8755c71755ee8897157e1",
+          "pages": 2,
+          "unique_source_records": 10,
+          "window": "[2025-01-15,2025-01-18)"
+        },
+        "history_reference": {
+          "body_sha256": [
+            "32e43dc5446a6f01533af5d1212f27ee01fbf48f94be26442f45733bab8ce02b",
+            "df1727551bbe250ddac21028213747e95c7bcf4e484f400d677561e3b1f73f4b"
+          ],
+          "id_set_sha256": "09c5582ac5ef73d9e0f241c539ec15f736d6554f28097e6925d99c8fedeeac19",
+          "pages": 2,
+          "unique_source_records": 14,
+          "window": "[2025-01-15,2025-01-21)"
+        },
+        "history_second": {
+          "body_sha256": [
+            "91f70c6e0e4383c9bc576e108b6eac0200c64a66d11f2a76402e9a6eb0a3994b"
+          ],
+          "checkpoint_after": "2025-01-21",
+          "checkpoint_before": "2025-01-18",
+          "delta": {
+            "evidence_links": 4,
+            "observations": 4,
+            "papers": 0,
+            "windows": 1
+          },
+          "id_set_sha256": "ea36f2e6d6341a735a3d6ea85675665ab7dde92f6662488eb418bc548d05346c",
+          "pages": 1,
+          "unique_source_records": 4,
+          "window": "[2025-01-18,2025-01-21)"
+        },
+        "incremental_lookback": {
+          "body_sha256": [
+            "8d2162947e8a177e948a54783147505fa88a2064684f763e7b9a1a125687dd13",
+            "4252398207e32a4c2af91d6b78ad15a9cb1bc9440ee18fecf903e28c6eaed40b"
+          ],
+          "checkpoint_after": "2025-01-23",
+          "checkpoint_before": "2025-01-21",
+          "delta": {
+            "evidence_links": 13,
+            "observations": 12,
+            "papers": 1,
+            "windows": 1
+          },
+          "id_set_sha256": "06a7c9ce901c8404e092ac70c891f0aaa276aec3d91c691fbae40efbdeac8182",
+          "pages": 2,
+          "unique_source_records": 13,
+          "window": "[2025-01-19,2025-01-23)"
+        },
+        "new_dates_reference": {
+          "body_sha256": [
+            "a22b5227c7bf8b2e116b977d5fd32cdac70e1e2d08493307a250f07cd8953d2a",
+            "9d4336d8d058f17185952015b37deae8997aa86b1c4df13bbc7e2e95180bca22"
+          ],
+          "id_set_sha256": "282838308325638ca57b6a42605d944bff30f9b427e96ce4d840286b2ce95cc6",
+          "pages": 2,
+          "unique_source_records": 12,
+          "window": "[2025-01-21,2025-01-23)"
+        },
+        "same_window_replay": {
+          "body_sha256": [
+            "8d2162947e8a177e948a54783147505fa88a2064684f763e7b9a1a125687dd13",
+            "4252398207e32a4c2af91d6b78ad15a9cb1bc9440ee18fecf903e28c6eaed40b"
+          ],
+          "checkpoint_after": "2025-01-23",
+          "checkpoint_before": "2025-01-23",
+          "delta": {
+            "evidence_links": 0,
+            "observations": 0,
+            "papers": 0,
+            "windows": 0
+          },
+          "id_set_sha256": "06a7c9ce901c8404e092ac70c891f0aaa276aec3d91c691fbae40efbdeac8182",
+          "pages": 2,
+          "unique_source_records": 13,
+          "window": "[2025-01-19,2025-01-23)"
+        }
+      }
+    },
+    "pubmed": {
+      "new_date_records": 3,
+      "overlap_records": 8,
+      "status": "passed",
+      "windows": {
+        "history_first": {
+          "body_sha256": [
+            "bce466714d5e62edb07e913db3450f217362817fba11c4dd3a7aae4fba01568b",
+            "46726a946427bad54f0807be590f738b8338ecc7776e10a98b9aee4329986ce1"
+          ],
+          "checkpoint_after": "2025-01-18",
+          "checkpoint_before": null,
+          "delta": {
+            "evidence_links": 12,
+            "observations": 12,
+            "papers": 12,
+            "windows": 1
+          },
+          "id_set_sha256": "9cf044bdbd25e3ed42d775dbfdbc2cfec6d821ab2c564aaf935e62c0e4f0e4c8",
+          "pages": 2,
+          "unique_source_records": 12,
+          "window": "[2025-01-15,2025-01-18)"
+        },
+        "history_reference": {
+          "body_sha256": [
+            "019544ccb1bcb17d52bfd2f863b617d01842a7767644cd9a907845428a884141",
+            "625b2ab4765df29533343a0f180fd3c9ddeeeb6633d1f283a06ba68ab3ac9274",
+            "8fc72cb0268a5ef18f14dcfbc9a0ea782fec73274e70a7e39d2b1c988fcd70cd"
+          ],
+          "id_set_sha256": "01fc52a97d0e3b018f9856503fd2c6582765a2e5a93e49d75d4c1b57166bf4e9",
+          "pages": 3,
+          "unique_source_records": 21,
+          "window": "[2025-01-15,2025-01-21)"
+        },
+        "history_second": {
+          "body_sha256": [
+            "2890f6653b381707b50cce24158286b119b8e76bbf04f0b0afdcc97515d6299f",
+            "71d834cfd48536ca40aef5c016433b0d9e8859cffe750cc76d4acb0d46c438b3"
+          ],
+          "checkpoint_after": "2025-01-21",
+          "checkpoint_before": "2025-01-18",
+          "delta": {
+            "evidence_links": 9,
+            "observations": 9,
+            "papers": 9,
+            "windows": 1
+          },
+          "id_set_sha256": "1f5ddacca6029023ba6c83edd9f492869d154c556b82b79092f533cf5e4c3081",
+          "pages": 2,
+          "unique_source_records": 9,
+          "window": "[2025-01-18,2025-01-21)"
+        },
+        "incremental_lookback": {
+          "body_sha256": [
+            "e6f09fbd23629a7487054f0d4e19f2473f7da4d6be8e9780462ee9f1b9bf29ab",
+            "57a2f9e30e68d2bafaa23fb93e4bb55003d87da57b687a7a83b241c10f2dd7e9"
+          ],
+          "checkpoint_after": "2025-01-23",
+          "checkpoint_before": "2025-01-21",
+          "delta": {
+            "evidence_links": 11,
+            "observations": 3,
+            "papers": 3,
+            "windows": 1
+          },
+          "id_set_sha256": "4b5854b22956ad21a1d9a4ff7f74aa08a608757d795d0c9e4debca389878e93f",
+          "pages": 2,
+          "unique_source_records": 11,
+          "window": "[2025-01-19,2025-01-23)"
+        },
+        "new_dates_reference": {
+          "body_sha256": [
+            "de3fdd82309d1a1d2f3f34379fc2ade915af9869ccd080adf2da6c0be2444b13"
+          ],
+          "id_set_sha256": "24523778c5de194c05f5e1496bd5d583a5dd33d0633b51116a47738f359090c9",
+          "pages": 1,
+          "unique_source_records": 3,
+          "window": "[2025-01-21,2025-01-23)"
+        },
+        "same_window_replay": {
+          "body_sha256": [
+            "e6f09fbd23629a7487054f0d4e19f2473f7da4d6be8e9780462ee9f1b9bf29ab",
+            "57a2f9e30e68d2bafaa23fb93e4bb55003d87da57b687a7a83b241c10f2dd7e9"
+          ],
+          "checkpoint_after": "2025-01-23",
+          "checkpoint_before": "2025-01-23",
+          "delta": {
+            "evidence_links": 0,
+            "observations": 0,
+            "papers": 0,
+            "windows": 0
+          },
+          "id_set_sha256": "4b5854b22956ad21a1d9a4ff7f74aa08a608757d795d0c9e4debca389878e93f",
+          "pages": 2,
+          "unique_source_records": 11,
+          "window": "[2025-01-19,2025-01-23)"
+        }
+      }
+    }
+  },
+  "query_version": "sleep-memory-created-v1",
+  "requests": [
+    {
+      "attempt": 1,
+      "body_sha256": "bce466714d5e62edb07e913db3450f217362817fba11c4dd3a7aae4fba01568b",
+      "bytes": 343,
+      "page": 1,
+      "request_sha256": "d67eabe05ab17e7a87ee2ba5a570a62f40072775c7af87b3a541896a1635456d",
+      "source": "pubmed",
+      "status": 200,
+      "window": "[2025-01-15,2025-01-18)"
+    },
+    {
+      "attempt": 1,
+      "body_sha256": "46726a946427bad54f0807be590f738b8338ecc7776e10a98b9aee4329986ce1",
+      "bytes": 299,
+      "page": 2,
+      "request_sha256": "33108a591ee0a812175439259ab578127acfa56d143ff5b9e64811e6406642e9",
+      "source": "pubmed",
+      "status": 200,
+      "window": "[2025-01-15,2025-01-18)"
+    },
+    {
+      "attempt": 1,
+      "body_sha256": "2890f6653b381707b50cce24158286b119b8e76bbf04f0b0afdcc97515d6299f",
+      "bytes": 342,
+      "page": 1,
+      "request_sha256": "601eb8d1953975877bc6d68e6fc111f42beb2d6e59db06c77ae1137120f8b2b3",
+      "source": "pubmed",
+      "status": 200,
+      "window": "[2025-01-18,2025-01-21)"
+    },
+    {
+      "attempt": 1,
+      "body_sha256": "71d834cfd48536ca40aef5c016433b0d9e8859cffe750cc76d4acb0d46c438b3",
+      "bytes": 265,
+      "page": 2,
+      "request_sha256": "7593d6e83e06e37d1d4c50830d28290228f2e1d2cf9ca7487f27b92709619100",
+      "source": "pubmed",
+      "status": 200,
+      "window": "[2025-01-18,2025-01-21)"
+    },
+    {
+      "attempt": 1,
+      "body_sha256": "019544ccb1bcb17d52bfd2f863b617d01842a7767644cd9a907845428a884141",
+      "bytes": 343,
+      "page": 1,
+      "request_sha256": "39ac3a05494385bcf763254b4772e33407b371c0c6e7f6ba510a58767cbdec6d",
+      "source": "pubmed",
+      "status": 200,
+      "window": "[2025-01-15,2025-01-21)"
+    },
+    {
+      "attempt": 1,
+      "body_sha256": "625b2ab4765df29533343a0f180fd3c9ddeeeb6633d1f283a06ba68ab3ac9274",
+      "bytes": 343,
+      "page": 2,
+      "request_sha256": "c3aa7e4cf1784071c78f87d2e20f5dd5c4506195d3b36a4f03f361dbe36a0295",
+      "source": "pubmed",
+      "status": 200,
+      "window": "[2025-01-15,2025-01-21)"
+    },
+    {
+      "attempt": 1,
+      "body_sha256": "8fc72cb0268a5ef18f14dcfbc9a0ea782fec73274e70a7e39d2b1c988fcd70cd",
+      "bytes": 311,
+      "page": 3,
+      "request_sha256": "c4ad026e755138df7896f7b5359469680b611eafe957a8693e49c5e34d1fb579",
+      "source": "pubmed",
+      "status": 200,
+      "window": "[2025-01-15,2025-01-21)"
+    },
+    {
+      "attempt": 1,
+      "body_sha256": "e6f09fbd23629a7487054f0d4e19f2473f7da4d6be8e9780462ee9f1b9bf29ab",
+      "bytes": 343,
+      "page": 1,
+      "request_sha256": "8a06fcf59dadda63e4cd66dc9fa07d010d1b80969b0e41cef20f16519649d15c",
+      "source": "pubmed",
+      "status": 200,
+      "window": "[2025-01-19,2025-01-23)"
+    },
+    {
+      "attempt": 1,
+      "body_sha256": "57a2f9e30e68d2bafaa23fb93e4bb55003d87da57b687a7a83b241c10f2dd7e9",
+      "bytes": 288,
+      "page": 2,
+      "request_sha256": "789d3ee4a4ac19d377d1bf43b0b1d8b9f879c4d272e08852d1222115202386b0",
+      "source": "pubmed",
+      "status": 200,
+      "window": "[2025-01-19,2025-01-23)"
+    },
+    {
+      "attempt": 1,
+      "body_sha256": "de3fdd82309d1a1d2f3f34379fc2ade915af9869ccd080adf2da6c0be2444b13",
+      "bytes": 287,
+      "page": 1,
+      "request_sha256": "31ad1ff0f4dd6ab42d0f7875f7ee2be22413bcf8b08851fbe8b6d534345a787f",
+      "source": "pubmed",
+      "status": 200,
+      "window": "[2025-01-21,2025-01-23)"
+    },
+    {
+      "attempt": 1,
+      "body_sha256": "e6f09fbd23629a7487054f0d4e19f2473f7da4d6be8e9780462ee9f1b9bf29ab",
+      "bytes": 343,
+      "page": 1,
+      "request_sha256": "8a06fcf59dadda63e4cd66dc9fa07d010d1b80969b0e41cef20f16519649d15c",
+      "source": "pubmed",
+      "status": 200,
+      "window": "[2025-01-19,2025-01-23)"
+    },
+    {
+      "attempt": 1,
+      "body_sha256": "57a2f9e30e68d2bafaa23fb93e4bb55003d87da57b687a7a83b241c10f2dd7e9",
+      "bytes": 288,
+      "page": 2,
+      "request_sha256": "789d3ee4a4ac19d377d1bf43b0b1d8b9f879c4d272e08852d1222115202386b0",
+      "source": "pubmed",
+      "status": 200,
+      "window": "[2025-01-19,2025-01-23)"
+    },
+    {
+      "attempt": 1,
+      "body_sha256": "f1784060939e65818f73aabdddcc0f48fbe79f8b26f78d46a42b799ec49c12ea",
+      "bytes": 1466,
+      "page": 1,
+      "request_sha256": "335d681fb3f83f959ec86f3566899b6f24d0aef9561591ccfdb1c000b6652b3e",
+      "source": "europe_pmc",
+      "status": 200,
+      "window": "[2025-01-15,2025-01-18)"
+    },
+    {
+      "attempt": 1,
+      "page": 2,
+      "request_sha256": "fa81cf9017be72bffe049040783fde42b234b51bef2c73d989e767c44d085806",
+      "retry_wait_seconds": 1,
+      "source": "europe_pmc",
+      "status": "TimeoutError",
+      "window": "[2025-01-15,2025-01-18)"
+    },
+    {
+      "attempt": 2,
+      "body_sha256": "783bac94b947411a1d930f9379575d90a04457f0230e1b3af965f5fcca153be2",
+      "bytes": 763,
+      "page": 2,
+      "request_sha256": "fa81cf9017be72bffe049040783fde42b234b51bef2c73d989e767c44d085806",
+      "source": "europe_pmc",
+      "status": 200,
+      "window": "[2025-01-15,2025-01-18)"
+    },
+    {
+      "attempt": 1,
+      "body_sha256": "91f70c6e0e4383c9bc576e108b6eac0200c64a66d11f2a76402e9a6eb0a3994b",
+      "bytes": 741,
+      "page": 1,
+      "request_sha256": "387200312098b36b7f12c5b96f9f5e02af03563e3a999689fc66ea42266f4e43",
+      "source": "europe_pmc",
+      "status": 200,
+      "window": "[2025-01-18,2025-01-21)"
+    },
+    {
+      "attempt": 1,
+      "page": 1,
+      "request_sha256": "e3db29c8e5ddb4f3ed89f5107d0b2b79bb8af294e85455a666fdf54ca0f9b90f",
+      "retry_wait_seconds": 1,
+      "source": "europe_pmc",
+      "status": "TimeoutError",
+      "window": "[2025-01-15,2025-01-21)"
+    },
+    {
+      "attempt": 2,
+      "page": 1,
+      "request_sha256": "e3db29c8e5ddb4f3ed89f5107d0b2b79bb8af294e85455a666fdf54ca0f9b90f",
+      "retry_wait_seconds": 2,
+      "source": "europe_pmc",
+      "status": "TimeoutError",
+      "window": "[2025-01-15,2025-01-21)"
+    },
+    {
+      "attempt": 3,
+      "body_sha256": "32e43dc5446a6f01533af5d1212f27ee01fbf48f94be26442f45733bab8ce02b",
+      "bytes": 1538,
+      "page": 1,
+      "request_sha256": "e3db29c8e5ddb4f3ed89f5107d0b2b79bb8af294e85455a666fdf54ca0f9b90f",
+      "source": "europe_pmc",
+      "status": 200,
+      "window": "[2025-01-15,2025-01-21)"
+    },
+    {
+      "attempt": 1,
+      "page": 2,
+      "request_sha256": "04e7749503eeb6782a2b8ba3f08b3cdf36c06baa25de806bab95368c6ec91822",
+      "retry_wait_seconds": 1,
+      "source": "europe_pmc",
+      "status": "TimeoutError",
+      "window": "[2025-01-15,2025-01-21)"
+    },
+    {
+      "attempt": 2,
+      "page": 2,
+      "request_sha256": "04e7749503eeb6782a2b8ba3f08b3cdf36c06baa25de806bab95368c6ec91822",
+      "retry_wait_seconds": 2,
+      "source": "europe_pmc",
+      "status": "TimeoutError",
+      "window": "[2025-01-15,2025-01-21)"
+    },
+    {
+      "attempt": 3,
+      "body_sha256": "df1727551bbe250ddac21028213747e95c7bcf4e484f400d677561e3b1f73f4b",
+      "bytes": 1177,
+      "page": 2,
+      "request_sha256": "04e7749503eeb6782a2b8ba3f08b3cdf36c06baa25de806bab95368c6ec91822",
+      "source": "europe_pmc",
+      "status": 200,
+      "window": "[2025-01-15,2025-01-21)"
+    },
+    {
+      "attempt": 1,
+      "body_sha256": "8d2162947e8a177e948a54783147505fa88a2064684f763e7b9a1a125687dd13",
+      "bytes": 1381,
+      "page": 1,
+      "request_sha256": "988e66692d2a30c0694b43580c5851859ff352e029c6e0b2609a5ee8d76df485",
+      "source": "europe_pmc",
+      "status": 200,
+      "window": "[2025-01-19,2025-01-23)"
+    },
+    {
+      "attempt": 1,
+      "body_sha256": "4252398207e32a4c2af91d6b78ad15a9cb1bc9440ee18fecf903e28c6eaed40b",
+      "bytes": 986,
+      "page": 2,
+      "request_sha256": "2441ae763678147046e46e2c9c1729f44a022a367d88f304935114067b3f1859",
+      "source": "europe_pmc",
+      "status": 200,
+      "window": "[2025-01-19,2025-01-23)"
+    },
+    {
+      "attempt": 1,
+      "body_sha256": "a22b5227c7bf8b2e116b977d5fd32cdac70e1e2d08493307a250f07cd8953d2a",
+      "bytes": 1381,
+      "page": 1,
+      "request_sha256": "b97a8f411d0d3dbf195ba0f1ca19a9646959819de618f4b3f89d2a61116bdbd2",
+      "source": "europe_pmc",
+      "status": 200,
+      "window": "[2025-01-21,2025-01-23)"
+    },
+    {
+      "attempt": 1,
+      "page": 2,
+      "request_sha256": "a917435a2865cd04adbb6a55bcb8cf516ac7c5d4cc57649c9aa43c0c4be6d3f8",
+      "retry_wait_seconds": 1,
+      "source": "europe_pmc",
+      "status": "TimeoutError",
+      "window": "[2025-01-21,2025-01-23)"
+    },
+    {
+      "attempt": 2,
+      "body_sha256": "9d4336d8d058f17185952015b37deae8997aa86b1c4df13bbc7e2e95180bca22",
+      "bytes": 865,
+      "page": 2,
+      "request_sha256": "a917435a2865cd04adbb6a55bcb8cf516ac7c5d4cc57649c9aa43c0c4be6d3f8",
+      "source": "europe_pmc",
+      "status": 200,
+      "window": "[2025-01-21,2025-01-23)"
+    },
+    {
+      "attempt": 1,
+      "page": 1,
+      "request_sha256": "988e66692d2a30c0694b43580c5851859ff352e029c6e0b2609a5ee8d76df485",
+      "retry_wait_seconds": 1,
+      "source": "europe_pmc",
+      "status": "TimeoutError",
+      "window": "[2025-01-19,2025-01-23)"
+    },
+    {
+      "attempt": 2,
+      "body_sha256": "8d2162947e8a177e948a54783147505fa88a2064684f763e7b9a1a125687dd13",
+      "bytes": 1381,
+      "page": 1,
+      "request_sha256": "988e66692d2a30c0694b43580c5851859ff352e029c6e0b2609a5ee8d76df485",
+      "source": "europe_pmc",
+      "status": 200,
+      "window": "[2025-01-19,2025-01-23)"
+    },
+    {
+      "attempt": 1,
+      "body_sha256": "4252398207e32a4c2af91d6b78ad15a9cb1bc9440ee18fecf903e28c6eaed40b",
+      "bytes": 986,
+      "page": 2,
+      "request_sha256": "2441ae763678147046e46e2c9c1729f44a022a367d88f304935114067b3f1859",
+      "source": "europe_pmc",
+      "status": 200,
+      "window": "[2025-01-19,2025-01-23)"
+    }
+  ],
+  "response_count_by_status": {
+    "200": 23,
+    "TimeoutError": 7
+  },
+  "started_utc": "2026-12-08T04:47:31.741807+00:00"
+}

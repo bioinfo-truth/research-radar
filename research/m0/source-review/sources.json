@@ -1,0 +1,77 @@
+{
+  "review_date": "2026-12-08",
+  "repositories": [
+    {
+      "repository": "ChangLabSNU/PaperSorter",
+      "branch": "main",
+      "visibility": "public",
+      "commit": "995d2594a207f53d3144d69d12140c319510db5c",
+      "commit_date": "2025-12-11",
+      "package_version": "0.9.0",
+      "version_file": "pyproject.toml",
+      "license": "MIT",
+      "license_file": "LICENSE.txt",
+      "license_sha256": "8a7ea6cae1faf65348104457cb81db1c558ae423d9576585ad03eb1e33a8e96f"
+    },
+    {
+      "repository": "CTTIR/researchD",
+      "branch": "main",
+      "visibility": "public",
+      "commit": "3ad29577471d7085b0ac58308dbeed3099fcbcbb",
+      "commit_date": "2026-11-14",
+      "package_version": "0.1.0",
+      "version_file": "VERSION",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "license_sha256": "2e30d1ad0d89e5c29db0ca0871ca05d56c0431e5bac81188f7f8db28ad472a8d"
+    },
+    {
+      "repository": "zrbyte/paper-firehose",
+      "branch": "main",
+      "visibility": "public",
+      "commit": "fd4fc53af251ecf8eb22c140711367c1b6ee4a97",
+      "commit_date": "2026-12-07",
+      "package_version": "0.6.0",
+      "version_file": "pyproject.toml",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "license_sha256": "345094291bd576a8fc6fa08e015ac394212f09de6850371ad93c3a4f95c15025"
+    },
+    {
+      "repository": "theislab/paperbee",
+      "branch": "main",
+      "visibility": "public",
+      "commit": "b1abaadb15488bbd19d30383c652195fc14bc1fd",
+      "commit_date": "2026-01-13",
+      "package_version": "1.2.1",
+      "version_file": "pyproject.toml",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "license_sha256": "9699a7e7b8fd78f89036488b605ed5c89202a58334105aff9bd56485c380b022"
+    },
+    {
+      "repository": "ryanjosephkamp/resmon",
+      "branch": "main",
+      "visibility": "public",
+      "commit": "80a7a2dbce3b74cee811ed5d6fca8294bd163f83",
+      "commit_date": "2026-11-11",
+      "package_version": "1.0.0",
+      "version_file": "resmon_scripts/frontend/package.json",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "license_sha256": "c090cc9b6b3155d41ce3872f9df4bdc1532988241b7f2bca709fa90e115d8219"
+    },
+    {
+      "repository": "JonasHeinickeBio/pyEuropePMC",
+      "branch": "main",
+      "visibility": "public",
+      "commit": "f046b7a98139885c146540d2b97addddab02d64a",
+      "commit_date": "2026-11-08",
+      "package_version": "4.8.0",
+      "version_file": "pyproject.toml",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "license_sha256": "15b3dfec4a7e9c2d33472f770b142749b38383fef3923ace045f993374784db2"
+    }
+  ]
+}

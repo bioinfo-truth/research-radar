@@ -1,0 +1,6 @@
+{
+  "internal_network": true,
+  "published_host_ports": 0,
+  "readiness_attempts": 1,
+  "readiness_workflow_completed": true
+}

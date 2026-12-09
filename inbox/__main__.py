@@ -17,7 +17,9 @@ from .worker import Worker
 
 CSS = Path(__file__).with_name("style.css").read_bytes()
 MESSAGES = {"saved": "主题已保存。", "queued": "回溯已排队，请刷新采集记录查看结果。",
-            "retried": "任务已重新排队。", "decided": "筛选决定已保存。", "demo": "已载入公开示例。"}
+            "retried": "任务已重新排队。", "decided": "筛选决定已保存。", "demo": "已载入公开示例。",
+            "seed": "课题种子已保存。", "citation": "一层引文采集已排队，请刷新查看逐组结果。",
+            "citation-retried": "引文采集已重新排队。"}
 
 
 def selected(value):
@@ -107,8 +109,17 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/retry":
                 store.retry(int(data["run_id"]))
                 notice = "retried"
+            elif path == "/seed":
+                store.add_seed(data)
+                notice = "seed"
+            elif path == "/citations":
+                store.enqueue_citation(expected_version=int(data["version"]))
+                notice = "citation"
+            elif path == "/citation-retry":
+                store.retry_citation(int(data["run_id"]))
+                notice = "citation-retried"
             elif path == "/decision":
-                store.decide(data["pmid"], data["decision"])
+                store.decide(data["work"], data["decision"])
                 notice = "decided"
             else:
                 self.send_error(404)

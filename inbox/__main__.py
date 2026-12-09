@@ -12,18 +12,20 @@ from urllib.parse import parse_qs, urlsplit
 from .demo import DEMO
 from .pubmed import PubMed
 from .store import Store
-from .web import LABELS, inbox_url, page
+from .triage_model import LocalModel
+from .web import FILTERS, inbox_url, page
 from .worker import Worker
 
 CSS = Path(__file__).with_name("style.css").read_bytes()
 MESSAGES = {"saved": "主题已保存。", "queued": "回溯已排队，请刷新采集记录查看结果。",
             "retried": "任务已重新排队。", "decided": "筛选决定已保存。", "demo": "已载入公开示例。",
             "seed": "课题种子已保存。", "citation": "一层引文采集已排队，请刷新查看逐组结果。",
-            "citation-retried": "引文采集已重新排队。"}
+            "citation-retried": "引文采集已重新排队。", "triage": "阅读建议已修订。",
+            "triage-retried": "失败的自动初筛已重新排队。"}
 
 
 def selected(value):
-    return value if value in LABELS else "all"
+    return value if value in FILTERS else "all"
 
 
 class InboxServer(ThreadingHTTPServer):
@@ -55,8 +57,10 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def render(self, view, message="", error=False, *, history=False):
-        body = page(self.server.store, view, self.server.token, message, error, self.server.worker.interval,
-                    history=history)
+        worker = self.server.worker
+        body = page(self.server.store, view, self.server.token, message, error, worker.interval,
+                    history=history, model_version=worker.model.version if worker.model else None,
+                    offline=worker.offline)
         self.send_content(body.encode(), "text/html; charset=utf-8", 400 if error else 200)
 
     def do_GET(self):
@@ -97,6 +101,8 @@ class Handler(BaseHTTPRequestHandler):
         store = self.server.store
         try:
             path = urlsplit(self.path).path
+            if self.server.worker.offline and path in ("/backfill", "/retry", "/citations", "/citation-retry"):
+                raise ValueError("离线模式已暂停网络采集。")
             if path == "/topic":
                 store.save(data, expected_version=int(data["version"]))
                 notice = "saved"
@@ -121,6 +127,14 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/decision":
                 store.decide(data["work"], data["decision"])
                 notice = "decided"
+            elif path == "/triage":
+                tier = "auto" if data.get("reset") == "1" else data["tier"]
+                store.revise_triage(data["work"], int(data["version"]), tier, data.get("reason", ""))
+                notice = "triage"
+            elif path == "/triage-retry":
+                model = self.server.worker.model
+                store.retry_triage(int(data["version"]), model.version if model else None)
+                notice = "triage-retried"
             else:
                 self.send_error(404)
                 return
@@ -142,9 +156,20 @@ def main():
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--interval-seconds", type=int, default=0, help="enable periodic checks (0 disables)")
     parser.add_argument("--demo", action="store_true", help="save the public example topic in a new inbox")
+    parser.add_argument("--offline", action="store_true", help="disable all network collection")
+    parser.add_argument("--model-url", help="loopback llama-server URL, e.g. http://127.0.0.1:18177")
+    parser.add_argument("--model-name", help="exact model alias including its revision")
     options = parser.parse_args()
     if options.interval_seconds < 0 or not 0 <= options.port <= 65535:
         parser.error("invalid interval or port")
+    if options.offline and options.interval_seconds:
+        parser.error("--offline cannot be combined with periodic collection")
+    if bool(options.model_url) != bool(options.model_name):
+        parser.error("--model-url and --model-name must be specified together")
+    try:
+        model = LocalModel(options.model_url, options.model_name) if options.model_url else None
+    except ValueError as error:
+        parser.error(str(error))
     options.db = options.db.expanduser().resolve()
     options.db.parent.mkdir(parents=True, exist_ok=True)
     with options.db.with_suffix(options.db.suffix + ".lock").open("a") as lock:
@@ -158,7 +183,7 @@ def main():
                 initial = not store.topic(db)
             if initial:
                 store.save(DEMO, expected_version=0)
-        worker = Worker(store, PubMed(), options.interval_seconds)
+        worker = Worker(store, PubMed(), options.interval_seconds, model=model, offline=options.offline)
         with InboxServer(options.port, store, worker) as server:
             thread = Thread(target=worker.run, daemon=True, name="pubmed-worker")
             thread.start()

@@ -7,7 +7,7 @@ import time
 from dataclasses import dataclass
 from http.client import IncompleteRead
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlencode
+from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import Request, build_opener
 
 from .store import normalize_doi
@@ -255,7 +255,13 @@ class CitationClient:
                 f"openalex:publication_year={work['publication_year']}")
         else:
             published, basis = "", "openalex:none"
-        location = (work.get("primary_location") or {}).get("source") or {}
+        location = work.get("primary_location") or {}
+        landing_page = location.get("landing_page_url") or ""
+        try:
+            landing = urlsplit(landing_page)
+            valid_landing = landing.scheme in ("http", "https") and landing.hostname
+        except (TypeError, ValueError):
+            valid_landing = False
         return Record(
             source="openalex",
             source_key=identifier,
@@ -264,8 +270,8 @@ class CitationClient:
             title=clean_title(work.get("title")),
             date=published,
             date_basis=basis,
-            journal=location.get("display_name") or "",
-            url=f"https://openalex.org/{identifier}",
+            journal=(location.get("source") or {}).get("display_name") or "",
+            url=landing_page if valid_landing else f"https://openalex.org/{identifier}",
         )
 
     def _openalex_page(self, handle, direction, cursor):

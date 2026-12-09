@@ -108,11 +108,13 @@ def collect_citations(store, client, run):
 
 
 class Worker:
-    def __init__(self, store, client, interval, citations=None):
+    def __init__(self, store, client, interval, citations=None, *, model=None, offline=False):
         self.store = store
         self.client = client
         self.citations = citations or CitationClient()
         self.interval = interval
+        self.model = model
+        self.offline = offline
         self.wake = Event()
         self.stop = Event()
 
@@ -123,7 +125,7 @@ class Worker:
             if self.interval and time.monotonic() >= next_tick:
                 self.store.enqueue("incremental")
                 next_tick = time.monotonic() + self.interval
-            job = self.store.claim()
+            job = None if self.offline else self.store.claim()
             if job:
                 try:
                     collect(self.store, self.client, job)
@@ -139,8 +141,9 @@ class Worker:
                 except Exception:
                     logging.exception("Collection failed for run %s", job["id"])
                     self.store.fail(job["id"], "采集出现内部错误，可继续此任务。")
+                self.store.refresh_triage()
                 continue
-            citation = self.store.claim_citation()
+            citation = None if self.offline else self.store.claim_citation()
             if citation:
                 try:
                     collect_citations(self.store, self.citations, citation)
@@ -154,9 +157,11 @@ class Worker:
                 except Exception:
                     logging.exception("Citation run failed: %s", citation["id"])
                     self.store.fail_citation(citation["id"], "引文采集出现内部错误，可继续此任务。")
+                self.store.refresh_triage()
                 continue
-            if not job and not citation:
-                self.wake.wait(min(1, max(0, next_tick - time.monotonic())) if self.interval else 1)
+            if self.model and self.store.screen_one(self.model):
+                continue
+            self.wake.wait(min(1, max(0, next_tick - time.monotonic())) if self.interval else 1)
 
     @staticmethod
     def _readonly(error):

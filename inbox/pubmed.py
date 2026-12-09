@@ -27,6 +27,7 @@ class Paper:
     date: str
     sort_date: str
     journal: str
+    doi: str | None = None
 
 
 class PubMed:
@@ -99,7 +100,11 @@ class PubMed:
                 journal = row.get("source") or ""
                 check(all(isinstance(field, str) for field in (published, sort_date, journal)),
                       "PubMed 返回了无效书目字段")
-                papers.append(Paper(pmid, title, published, sort_date[:10], journal))
+                article_ids = row.get("articleids")
+                doi = next((item["value"] for item in article_ids
+                            if isinstance(item, dict) and item.get("idtype") == "doi"
+                            and isinstance(item.get("value"), str)), None) if isinstance(article_ids, list) else None
+                papers.append(Paper(pmid, title, published, sort_date[:10], journal, doi))
             return papers, sha
         except (KeyError, TypeError, ValueError, AttributeError) as error:
             raise IncompleteWindow("PubMed 返回了无效书目") from error

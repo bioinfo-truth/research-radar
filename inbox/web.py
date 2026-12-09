@@ -9,7 +9,17 @@ from .pubmed import ONE_DAY
 
 LABELS = {"pending": "待筛", "included": "收录", "skipped": "略过"}
 STATES = {"queued": "排队", "running": "采集中", "complete": "完成", "failed": "失败"}
+TASK_STATES = {"queued": "排队", "running": "采集中", "complete": "完成", "empty": "空结果",
+               "incomplete": "覆盖不足", "truncated": "截断", "failed": "失败"}
+CITATION_STATES = {"queued": "排队", "running": "采集中", "complete": "完成",
+                   "partial": "部分完成", "failed": "失败"}
 KINDS = {"backfill": "回溯", "incremental": "定时更新"}
+SOURCES = {"europepmc": "Europe PMC", "openalex": "OpenAlex"}
+DIRECTIONS = {"backward": "后向参考文献", "forward": "前向引用"}
+BUCKETS = {"historical": "历史补充", "window": "窗内新增", "after": "晚于窗口", "unknown": "日期待核"}
+BASES = {"pubmed:pubdate": "PubMed 发表日期",
+         "europepmc:firstPublicationDate": "Europe PMC 首次发表日期",
+         "openalex:publication_date": "OpenAlex 发表日期"}
 
 
 def inbox_url(decision="all", *, history=False, notice=None):
@@ -27,6 +37,18 @@ def hidden(name, value):
 
 def window(row):
     return f'{row["start"]} 至 {date.fromisoformat(row["end"]) - ONE_DAY}'
+
+
+def cited_window(row):
+    return f'{row["start"]} 至 {row["end"]}'
+
+
+def basis_label(basis):
+    if basis.startswith("europepmc:pubYear="):
+        return f'Europe PMC 仅年份 {basis.split("=", 1)[1]}'
+    if basis.startswith("openalex:publication_year="):
+        return f'OpenAlex 仅年份 {basis.split("=", 1)[1]}'
+    return BASES.get(basis, basis or "日期依据未记录")
 
 
 def topic_form(topic, token):
@@ -47,6 +69,103 @@ def topic_form(topic, token):
       <button class="quiet" type="submit">保存主题</button>
     </form>
     """
+
+
+def seed_panel(topic, seeds, token):
+    items = []
+    for seed in seeds:
+        identifiers = " · ".join(value for value in (
+            f'PMID {seed["pmid"]}' if seed["pmid"] else "",
+            f'DOI {seed["doi"]}' if seed["doi"] else "") if value)
+        tracking = ""
+        if seed["tracking"]:
+            tracking = f'<p class="tracking">长期跟踪：{escape(seed["tracking_reason"])}</p>'
+        items.append(f"""
+          <li>
+            <a href="{escape(seed["url"])}">{escape(seed["title"])}</a>
+            <p class="metadata">{escape(identifiers)} · {escape(seed["direction"])}</p>
+            <p class="reason">入选理由：{escape(seed["reason"])}</p>
+            {tracking}
+          </li>""")
+    listing = f'<ul class="seeds">{"".join(items)}</ul>' if items else (
+        '<p class="muted">尚未保存种子。添加课题调研产出的关键文献后即可采集一层引文。</p>')
+    form = ""
+    if topic:
+        form = f"""
+        <details class="seed-form">
+          <summary>添加种子</summary>
+          <form action="/seed" method="post">
+            {token}
+            <label>PMID<input name="pmid" inputmode="numeric" pattern="[0-9]*" maxlength="12"></label>
+            <label>DOI<input name="doi" maxlength="200"></label>
+            <label>题名<textarea name="title" rows="2" required maxlength="600"></textarea></label>
+            <label>研究方向<input name="direction" required maxlength="300"></label>
+            <label>入选理由<textarea name="reason" rows="2" required maxlength="1000"></textarea></label>
+            <label>来源链接<input name="url" type="url" maxlength="500"></label>
+            <label class="check"><input type="checkbox" name="tracking" value="1"> 长期跟踪</label>
+            <label>跟踪理由<textarea name="tracking_reason" rows="2" maxlength="1000"></textarea></label>
+            <button class="quiet" type="submit">保存种子</button>
+          </form>
+        </details>"""
+    revision = f'<span class="version">v{topic["version"]}</span>' if topic else ""
+    return f"""
+      <section class="panel">
+        <div class="panel-heading"><h2>课题种子</h2>{revision}</div>
+        {listing}
+        {form}
+      </section>
+    """
+
+
+def citation_history(runs, token):
+    if not runs:
+        return '<p class="muted">暂无引文采集记录。</p>'
+    entries = []
+    for run in runs:
+        receipt = ""
+        if run["state"] in ("complete", "partial", "failed"):
+            receipt = (f'候选 {run["candidates"] or 0} · 新增 {run["new_count"] or 0}'
+                       f' · 身份冲突 {run["conflict_count"] or 0}')
+        rows = []
+        for task in run["tasks"]:
+            seed = task["seed_pmid"] or task["seed_title"]
+            error = f'<div class="error">{escape(task["error"])}</div>' if task["error"] else ""
+            rows.append(f"""
+              <tr>
+                <td>{escape(str(seed))}</td>
+                <td>{SOURCES[task["source"]]}</td>
+                <td>{DIRECTIONS[task["direction"]]}</td>
+                <td><span class="run-state {task["state"]}">{TASK_STATES[task["state"]]}</span></td>
+                <td>{task["fetched"]} / {task["unique_count"]} / {task["new_count"]}</td>
+                <td>{task["total"] if task["total"] is not None else "—"}</td>
+                <td>{error}</td>
+              </tr>""")
+        retry = ""
+        if run["state"] in ("failed", "partial"):
+            retry = f"""
+              <form method="post" action="/citation-retry">
+                {token}{hidden("run_id", run["id"])}
+                <button class="quiet compact" type="submit">继续采集</button>
+              </form>"""
+        error = f'<p class="error">{escape(run["error"])}</p>' if run["error"] else ""
+        entries.append(f"""
+          <li>
+            <div class="run-line"><strong>引文采集 · v{run["version"]}</strong>
+              <span class="run-state {run["state"]}">{CITATION_STATES[run["state"]]}</span></div>
+            <div>{run["start"]} 至 {run["end"]} · #{run["id"]}</div>
+            <div>{escape(run["created_at"])} UTC</div>
+            <div>{receipt}</div>{error}
+            <details><summary>{len(rows)} 组查询明细</summary>
+              <div class="table-wrap"><table class="tasks">
+                <thead><tr><th>种子</th><th>来源</th><th>方向</th><th>状态</th>
+                  <th>采回/去重/新增</th><th>报告数</th><th></th></tr></thead>
+                <tbody>{"".join(rows)}</tbody>
+              </table></div>
+            </details>
+            {retry}
+          </li>
+        """)
+    return '<ol class="runs">' + "".join(entries) + "</ol>"
 
 
 def run_history(runs, token):
@@ -82,35 +201,61 @@ def run_history(runs, token):
 
 
 def article(paper, paths, selected, token, history):
-    pmid = escape(paper["pmid"])
-    status = paper["decision"]
+    work_id = paper["id"]
+    identifiers = " · ".join(value for value in (
+        f'PMID {escape(paper["pmid"])}' if paper["pmid"] else "",
+        f'DOI {escape(paper["doi"])}' if paper["doi"] else "",
+        f'来源标识 {escape(paper["source_key"])}' if paper["source_key"] and not paper["pmid"]
+        and not paper["doi"] else "") if value)
     date_text = escape(paper["date"] or "日期未提供")
+    basis = f'（{escape(basis_label(paper["date_basis"]))}）' if paper["date_basis"] else ""
     journal = f' · {escape(paper["journal"])}' if paper["journal"] else ""
+    status = paper["decision"]
     buttons = []
     for choice, label in LABELS.items():
         if choice != status:
             text = "恢复待筛" if choice == "pending" else label
             buttons.append(f'<button class="quiet compact" name="decision" value="{choice}">{text}</button>')
-    trail = [
-        f'PubMed 检索 · {KINDS[row["kind"]]} · v{row["version"]} · {window(row)}'
-        for row in paths
-    ]
+    trail = []
+    for row in paths:
+        if row["kind"] == "pubmed":
+            trail.append(f'PubMed 检索 · {KINDS[row["run_kind"]]} · v{row["version"]} · {window(row)}')
+        else:
+            seed = row["seed_pmid"] or row["seed_title"]
+            trail.append(f'{SOURCES[row["source"]]} · {DIRECTIONS[row["direction"]]} · '
+                         f'种子 {escape(str(seed))} · v{row["version"]} · {cited_window(row)}')
     other = ""
     if len(trail) > 1:
         items = "".join(f"<li>{value}</li>" for value in trail[1:])
         other = f'<details><summary>另有 {len(trail) - 1} 条发现路径</summary><ul>{items}</ul></details>'
+    badges = []
+    if paper["bucket"]:
+        badges.append(f'<span class="badge {paper["bucket"]}">{BUCKETS[paper["bucket"]]}</span>')
+    elif paths:
+        badges.append('<span class="badge">PubMed 回溯</span>')
+    sources = sorted({SOURCES[row["source"]] for row in paths if row["kind"] == "citation"})
+    for source in sources:
+        badges.append(f'<span class="badge source">{escape(source)}</span>')
+    conflict = ""
+    if paper["identity"] == "review":
+        conflict = f'<p class="conflict">身份冲突待核：{escape(paper["identity_note"] or "标识指向不一致")}</p>'
+    href = escape(paper["url"] or (
+        f'https://doi.org/{paper["doi"]}' if paper["doi"] else
+        f'https://pubmed.ncbi.nlm.nih.gov/{paper["pmid"]}/' if paper["pmid"] else "#"))
     return f"""
       <li class="paper">
         <div class="paper-copy">
-          <h3><a href="https://pubmed.ncbi.nlm.nih.gov/{pmid}/">{escape(paper["title"])}</a></h3>
-          <p class="metadata">{date_text}{journal} · PMID {pmid}</p>
-          <p class="path">{trail[0]}</p>
+          <h3><a href="{href}">{escape(paper["title"] or "（来源未提供题名）")}</a></h3>
+          <p class="metadata">{date_text}{basis}{journal} · {identifiers}</p>
+          <p class="badges">{"".join(badges)}</p>
+          {conflict}
+          <p class="path">{trail[0] if trail else "来源路径未记录"}</p>
           {other}
         </div>
         <div class="triage">
           <span class="decision {status}">{LABELS[status]}</span>
           <form action="/decision" method="post">
-            {token}{hidden("pmid", pmid)}{hidden("filter", selected)}
+            {token}{hidden("work", work_id)}{hidden("filter", selected)}
             {hidden("scope", "history" if history else "current")}
             {"".join(buttons)}
           </form>
@@ -121,6 +266,8 @@ def article(paper, paths, selected, token, history):
 
 def page(store, selected, csrf, message="", error=False, interval=0, *, history=False):
     topic, counts, papers, runs, paths, collected = store.view(selected, history=history)
+    seeds = store.seeds() if topic else []
+    citation_runs = store.citation_runs()
     token = hidden("csrf", csrf)
     revision = f'v{topic["version"]}' if topic else ""
     version = f'<span class="version">{revision}</span>' if topic and not history else ""
@@ -129,7 +276,8 @@ def page(store, selected, csrf, message="", error=False, interval=0, *, history=
         name = "历史累计文献"
     elif topic:
         name = escape(topic["name"])
-    active = any(run["state"] in ("queued", "running") for run in runs)
+    active = any(run["state"] in ("queued", "running") for run in runs) or any(
+        run["state"] in ("queued", "running") for run in citation_runs)
     start = ""
     if topic and not history:
         disabled = "disabled" if active else ""
@@ -137,6 +285,15 @@ def page(store, selected, csrf, message="", error=False, interval=0, *, history=
           <form action="/backfill" method="post">
             {token}{hidden("version", topic["version"])}
             <button class="primary" type="submit" {disabled}>按已保存窗口回溯</button>
+          </form>
+        """
+    citation = ""
+    if topic and not history:
+        disabled = "disabled" if active or not seeds else ""
+        citation = f"""
+          <form action="/citations" method="post">
+            {token}{hidden("version", topic["version"])}
+            <button class="quiet" type="submit" {disabled}>采集一层引文</button>
           </form>
         """
     alert = ""
@@ -153,7 +310,7 @@ def page(store, selected, csrf, message="", error=False, interval=0, *, history=
         current = 'aria-current="page"' if history == cumulative else ""
         href = escape(inbox_url(history=cumulative))
         scopes.append(f'<a href="{href}" {current}>{label}</a>')
-    rows = "".join(article(p, paths[p["pmid"]], selected, token, history) for p in papers)
+    rows = "".join(article(p, paths[p["id"]], selected, token, history) for p in papers)
     if rows:
         inbox = f'<ul class="paper-list">{rows}</ul>'
     else:
@@ -164,11 +321,11 @@ def page(store, selected, csrf, message="", error=False, interval=0, *, history=
         elif not topic:
             action = "保存主题并发起回溯后，PubMed 书目会出现在这里。"
         elif not collected:
-            action = f"{revision} 尚未完成回溯。完成后将显示该版本命中的文献。"
+            action = f"{revision} 尚未完成回溯或引文采集，完成后将显示候选文献。"
         else:
             action = f"{revision} 已完成采集，暂无命中文献。"
         inbox = f'<p class="empty">{action}</p>'
-    hint = '<p class="scope-hint">汇总各版本命中。发现路径标明检索版本，筛选决定按 PMID 保留。</p>' if history else ""
+    hint = '<p class="scope-hint">汇总各版本命中。发现路径标明检索版本、来源、种子和方向，筛选决定按文献保留。</p>' if history else ""
     heading = "历次命中" if history else "当前版本命中"
     refresh = escape(inbox_url(selected, history=history))
     schedule = f"定时更新每 {interval:,} 秒检查一次，首次回溯完成后启用。" if interval else "定时更新未启用。"
@@ -190,7 +347,7 @@ def page(store, selected, csrf, message="", error=False, interval=0, *, history=
   <main class="shell">
     <header class="topic-heading">
       <div><h1>{name}</h1>{version}</div>
-      {start}
+      {start}{citation}
     </header>
     {alert}
     <nav class="scope-nav" aria-label="文献范围">{"".join(scopes)}</nav>
@@ -205,8 +362,14 @@ def page(store, selected, csrf, message="", error=False, interval=0, *, history=
           <div class="panel-heading"><h2>当前主题设置</h2>{demo}</div>
           {topic_form(topic, token)}
         </section>
+        {seed_panel(topic, seeds, token)}
         <section class="panel">
-          <div class="panel-heading"><h2>采集记录</h2><a href="{refresh}">刷新</a></div>
+          <div class="panel-heading"><h2>一层引文采集</h2><a href="{refresh}">刷新</a></div>
+          <p class="muted">一次触发 Europe PMC 与 OpenAlex 的参考文献及前向引用。查询固定当前版本、种子和窗口；失败或数据不足会逐组记录。</p>
+          {citation_history(citation_runs, token)}
+        </section>
+        <section class="panel">
+          <div class="panel-heading"><h2>PubMed 采集记录</h2><a href="{refresh}">刷新</a></div>
           <p class="muted">{schedule}</p>
           {run_history(runs, token)}
         </section>

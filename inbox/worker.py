@@ -1,14 +1,17 @@
-"""Collect and resume a pinned PubMed window, with an optional wall-clock tick."""
+"""Collect PubMed windows and one-hop citations, resuming committed work."""
 
 import json
 import logging
+import sqlite3
 import time
 from datetime import date
 from threading import Event
 
 from research.m0.collection.verify import IncompleteWindow
 
+from .citations import MAX_RECORDS, CitationError, CitationClient
 from .pubmed import BATCH_SIZE
+from .store import FINISHED_TASKS
 
 
 def collect(store, client, job):
@@ -26,10 +29,75 @@ def collect(store, client, job):
     store.complete(run_id)
 
 
+def _outcome(state):
+    total = state.get("total")
+    if state.get("truncated"):
+        return "truncated"
+    if state.get("degraded"):
+        return "incomplete"
+    if total is None or state["fetched"] < total:
+        return "incomplete"
+    return "complete"
+
+
+def collect_citations(store, client, run):
+    """Run each (seed, source, direction) query; a failed query is recorded and skipped."""
+    run_id = run["id"]
+    stopped = set()
+    for task in store.citation_tasks(run_id):
+        source, direction = task["source"], task["direction"]
+        if task["state"] in FINISHED_TASKS or task["state"] == "failed" or source in stopped:
+            continue
+        seed_id = task["seed_id"]
+        state = json.loads(task["cursor"]) if task["cursor"] else None
+        try:
+            if state is None:
+                seed = {"pmid": task["seed_pmid"], "doi": task["seed_doi"]}
+                handle = client.handle(seed, source, direction)
+                state = {"handle": handle, "next": None, "fetched": 0,
+                         "total": None, "truncated": False, "done": False}
+                store.save_citation_cursor(run_id, seed_id, source, direction, state)
+            if not state.get("done"):
+                while True:
+                    page = client.page(source, state["handle"], direction, state.get("next"))
+                    state["fetched"] += len(page.records)
+                    if page.total is not None:
+                        state["total"] = page.total
+                    if page.truncated:
+                        state["truncated"] = True
+                    if page.degraded:
+                        state["degraded"] = True
+                        state["note"] = "书目补全未完成，部分候选缺少 DOI 或可核实日期。"
+                    if page.next_cursor is None or state["fetched"] >= MAX_RECORDS:
+                        if page.next_cursor is not None:
+                            state["truncated"] = True
+                        state["done"] = True
+                        state["next"] = None
+                    else:
+                        state["next"] = page.next_cursor
+                    store.stage_citation(run_id, seed_id, source, direction, page.records, state)
+                    if state["done"]:
+                        break
+            store.publish_citation_task(run_id, seed_id, source, direction, _outcome(state),
+                                       state.get("note"))
+        except CitationError as error:
+            store.fail_citation_task(run_id, seed_id, source, direction, str(error))
+            if error.kind == "auth":
+                store.stop_citation_source(run_id, source, "来源拒绝访问，已停止同类请求。")
+                stopped.add(source)
+        except Exception:
+            logging.exception("Citation task failed for run %s %s %s %s",
+                              run_id, seed_id, source, direction)
+            store.fail_citation_task(run_id, seed_id, source, direction,
+                                     "引文采集出现内部错误，可继续此任务。")
+    store.finish_citation(run_id)
+
+
 class Worker:
-    def __init__(self, store, client, interval):
+    def __init__(self, store, client, interval, citations=None):
         self.store = store
         self.client = client
+        self.citations = citations or CitationClient()
         self.interval = interval
         self.wake = Event()
         self.stop = Event()
@@ -42,13 +110,41 @@ class Worker:
                 self.store.enqueue("incremental")
                 next_tick = time.monotonic() + self.interval
             job = self.store.claim()
-            if not job:
-                self.wake.wait(min(1, max(0, next_tick - time.monotonic())) if self.interval else 1)
+            if job:
+                try:
+                    collect(self.store, self.client, job)
+                except IncompleteWindow as error:
+                    self.store.fail(job["id"], str(error))
+                except sqlite3.OperationalError as error:
+                    if self._readonly(error):
+                        logging.error("Database is read-only; stopping collection: %s", error)
+                        self.stop.set()
+                        break
+                    logging.exception("Collection failed for run %s", job["id"])
+                    self.store.fail(job["id"], "采集出现内部错误，可继续此任务。")
+                except Exception:
+                    logging.exception("Collection failed for run %s", job["id"])
+                    self.store.fail(job["id"], "采集出现内部错误，可继续此任务。")
                 continue
-            try:
-                collect(self.store, self.client, job)
-            except IncompleteWindow as error:
-                self.store.fail(job["id"], str(error))
-            except Exception:
-                logging.exception("Collection failed for run %s", job["id"])
-                self.store.fail(job["id"], "采集出现内部错误，可继续此任务。")
+            citation = self.store.claim_citation()
+            if citation:
+                try:
+                    collect_citations(self.store, self.citations, citation)
+                except sqlite3.OperationalError as error:
+                    if self._readonly(error):
+                        logging.error("Database is read-only; stopping collection: %s", error)
+                        self.stop.set()
+                        break
+                    logging.exception("Citation run failed: %s", citation["id"])
+                    self.store.fail_citation(citation["id"], "引文采集出现内部错误，可继续此任务。")
+                except Exception:
+                    logging.exception("Citation run failed: %s", citation["id"])
+                    self.store.fail_citation(citation["id"], "引文采集出现内部错误，可继续此任务。")
+                continue
+            if not job and not citation:
+                self.wake.wait(min(1, max(0, next_tick - time.monotonic())) if self.interval else 1)
+
+    @staticmethod
+    def _readonly(error):
+        message = str(error).lower()
+        return "readonly" in message or "read-only" in message

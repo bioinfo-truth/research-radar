@@ -13,6 +13,8 @@ from .citations import MAX_RECORDS, CitationError, CitationClient
 from .pubmed import BATCH_SIZE
 from .store import FINISHED_TASKS
 
+MAX_PAGES = 100
+
 
 def collect(store, client, job):
     run_id = job["id"]
@@ -55,26 +57,38 @@ def collect_citations(store, client, run):
                 seed = {"pmid": task["seed_pmid"], "doi": task["seed_doi"]}
                 handle = client.handle(seed, source, direction)
                 state = {"handle": handle, "next": None, "fetched": 0,
-                         "total": None, "truncated": False, "done": False}
+                         "total": None, "truncated": False, "done": False, "pages": 0}
                 store.save_citation_cursor(run_id, seed_id, source, direction, state)
             if not state.get("done"):
                 while True:
                     page = client.page(source, state["handle"], direction, state.get("next"))
+                    state["pages"] = state.get("pages", 0) + 1
                     state["fetched"] += len(page.records)
                     if page.total is not None:
                         state["total"] = page.total
                     if page.truncated:
                         state["truncated"] = True
+                    if page.next_cursor is not None and page.next_cursor == state.get("next"):
+                        state["truncated"] = True
+                        state["note"] = "来源分页游标重复，已停止本组查询。"
+                        state["done"] = True
+                        state["next"] = None
+                    elif state["pages"] >= MAX_PAGES and page.next_cursor is not None:
+                        state["truncated"] = True
+                        state["note"] = f"分页超过 {MAX_PAGES} 页上限，已停止本组查询。"
+                        state["done"] = True
+                        state["next"] = None
                     if page.degraded:
                         state["degraded"] = True
                         state["note"] = "书目补全未完成，部分候选缺少 DOI 或可核实日期。"
-                    if page.next_cursor is None or state["fetched"] >= MAX_RECORDS:
-                        if page.next_cursor is not None:
-                            state["truncated"] = True
-                        state["done"] = True
-                        state["next"] = None
-                    else:
-                        state["next"] = page.next_cursor
+                    if not state["done"]:
+                        if page.next_cursor is None or state["fetched"] >= MAX_RECORDS:
+                            if page.next_cursor is not None:
+                                state["truncated"] = True
+                            state["done"] = True
+                            state["next"] = None
+                        else:
+                            state["next"] = page.next_cursor
                     store.stage_citation(run_id, seed_id, source, direction, page.records, state)
                     if state["done"]:
                         break

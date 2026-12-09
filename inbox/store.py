@@ -328,6 +328,8 @@ class Store:
             raise ValueError("标记长期跟踪时请填写跟踪理由。")
         if len(tracking_reason.encode()) > 2000:
             raise ValueError("跟踪理由超出长度限制。")
+        if url and not url.lower().startswith(("http://", "https://")):
+            raise ValueError("来源链接必须是 http 或 https 地址。")
         if not url:
             url = PUBMED_URL.format(pmid) if pmid else f"https://doi.org/{doi}"
         with self.connection(write=True) as db:
@@ -474,6 +476,15 @@ class Store:
         for table in ("discovery", "citation_path"):
             db.execute(f"UPDATE OR IGNORE {table} SET work_id=? WHERE work_id=?", (target_id, other_id))
             db.execute(f"DELETE FROM {table} WHERE work_id=?", (other_id,))
+        date_value, date_basis, sort_date = target["date"], target["date_basis"], target["sort_date"]
+        if other["date"] and (not date_value or (len(other["date"]) == 10 and len(date_value) != 10)):
+            date_value, date_basis = other["date"], other["date_basis"]
+            sort_date = other["sort_date"] or date_value
+        db.execute(
+            """UPDATE work SET title=?,date=?,date_basis=?,sort_date=?,journal=?,url=? WHERE id=?""",
+            (target["title"] or other["title"], date_value, date_basis, sort_date,
+             target["journal"] or other["journal"], target["url"] or other["url"], target_id),
+        )
         note = target["identity_note"]
         decision = target["decision"]
         if decision == "pending" and other["decision"] != "pending":
@@ -501,7 +512,8 @@ class Store:
                 if work and work["id"] not in [candidate["id"] for candidate in candidates]:
                     candidates.append(work)
         if not candidates:
-            return self._new_work(db, record), True, False
+            work_id = self._new_work(db, record)
+            return work_id, True, False, [work_id]
 
         pmids, dois = set(), set()
         for candidate in candidates:
@@ -534,7 +546,11 @@ class Store:
                     "UPDATE work SET identity='review', identity_note=? WHERE id=?",
                     (detail, candidate["id"]),
                 )
-            return target["id"], False, True
+            if not db.execute("SELECT 1 FROM identifier WHERE kind='source' AND value=?",
+                              (source_value,)).fetchone():
+                db.execute("INSERT INTO identifier(kind,value,work_id) VALUES ('source',?,?)",
+                           (source_value, target["id"]))
+            return target["id"], False, True, [candidate["id"] for candidate in candidates]
 
         target_id = min(candidate["id"] for candidate in candidates)
         for candidate in candidates:
@@ -547,7 +563,7 @@ class Store:
                 db.execute("INSERT INTO identifier(kind,value,work_id) VALUES (?,?,?)",
                            (kind, value, target_id))
         self._merge_metadata(db, db.execute("SELECT * FROM work WHERE id=?", (target_id,)).fetchone(), record)
-        return target_id, False, False
+        return target_id, False, False, [target_id]
 
     def complete(self, run_id):
         with self.connection(write=True) as db:
@@ -711,12 +727,13 @@ class Store:
             new_count = 0
             for row in rows:
                 record = _StagedRecord(row, source)
-                work_id, created, conflict = self._resolve(db, record, run_id)
+                work_id, created, conflict, linked = self._resolve(db, record, run_id)
                 new_count += int(created)
-                db.execute(
-                    """INSERT OR IGNORE INTO citation_path(run_id,work_id,seed_id,source,direction)
-                       VALUES (?,?,?,?,?)""", (run_id, work_id, seed_id, source, direction),
-                )
+                for linked_id in linked:
+                    db.execute(
+                        """INSERT OR IGNORE INTO citation_path(run_id,work_id,seed_id,source,direction)
+                           VALUES (?,?,?,?,?)""", (run_id, linked_id, seed_id, source, direction),
+                    )
             if state == "complete" and not rows:
                 state = "empty"
             db.execute(
@@ -840,6 +857,7 @@ class Store:
             ).fetchall()
             discoveries = {}
             citation_works = set()
+            citation_windows = {}
             for row in pubmed_paths:
                 discoveries.setdefault(row["work_id"], []).append({
                     "kind": "pubmed", "version": row["version"], "run_kind": row["kind"],
@@ -847,6 +865,9 @@ class Store:
                 })
             for row in citation_paths:
                 citation_works.add(row["work_id"])
+                previous = citation_windows.get(row["work_id"])
+                if previous is None or row["run_id"] > previous[2]:
+                    citation_windows[row["work_id"]] = (row["start"], row["end"], row["run_id"])
                 discoveries.setdefault(row["work_id"], []).append({
                     "kind": "citation", "version": row["version"], "source": row["source"],
                     "direction": row["direction"], "seed_id": row["seed_id"],
@@ -856,9 +877,10 @@ class Store:
             papers = []
             for row in rows:
                 paper = dict(row)
-                if row["id"] in citation_works and topic:
+                window = citation_windows.get(row["id"])
+                if window:
                     paper["bucket"] = bucket_for(
-                        row["date"], date.fromisoformat(topic["start"]), date.fromisoformat(topic["end"]))
+                        row["date"], date.fromisoformat(window[0]), date.fromisoformat(window[1]))
                 else:
                     paper["bucket"] = ""
                 if decision in ("all", paper["decision"]):

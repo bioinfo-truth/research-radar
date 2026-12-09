@@ -155,7 +155,8 @@ class CitationClient:
             + urlencode({"format": "json", "pageSize": PAGE_SIZE, "page": page}),
             f"Europe PMC {endpoint}",
         )
-        total = int(payload.get("hitCount") or 0)
+        raw_total = payload.get("hitCount")
+        total = None if raw_total is None else int(raw_total)
         key = "referenceList" if direction == "backward" else "citationList"
         inner = "reference" if direction == "backward" else "citation"
         rows = (payload.get(key) or {}).get(inner) or []
@@ -199,8 +200,13 @@ class CitationClient:
                 url=f"https://europepmc.org/article/{quote(str(source_id))}/{quote(str(local_id))}",
             ))
         offset = (page - 1) * PAGE_SIZE
-        next_cursor = page + 1 if rows and offset + len(rows) < total else None
-        truncated = total > MAX_RECORDS and offset + len(rows) >= MAX_RECORDS
+        if rows and total is None:
+            next_cursor = page + 1 if len(rows) >= PAGE_SIZE else None
+        elif rows:
+            next_cursor = page + 1 if offset + len(rows) < total else None
+        else:
+            next_cursor = None
+        truncated = total is not None and total > MAX_RECORDS and offset + len(rows) >= MAX_RECORDS
         if truncated:
             next_cursor = None
         return Page(tuple(records), next_cursor, total, truncated, degraded)
@@ -232,7 +238,8 @@ class CitationClient:
         if direction == "backward":
             references = [str(value).rsplit("/", 1)[-1] for value in work.get("referenced_works") or []]
             handle["references"] = references
-            handle["ref_count"] = int(work.get("referenced_works_count") or len(references))
+            count = work.get("referenced_works_count")
+            handle["ref_count"] = None if count is None else int(count)
         return handle
 
     @staticmethod
@@ -265,11 +272,13 @@ class CitationClient:
         work = handle["work"]
         if direction == "backward":
             references = handle.get("references") or []
-            ref_count = int(handle.get("ref_count") or len(references))
+            raw_count = handle.get("ref_count")
+            ref_count = None if raw_count is None else int(raw_count)
             index = int(cursor or 0)
             batch = references[index * OPENALEX_BATCH:(index + 1) * OPENALEX_BATCH]
             if not batch:
-                return Page(tuple(), None, ref_count, len(references) < ref_count)
+                return Page(tuple(), None, ref_count,
+                            bool(ref_count is not None and len(references) < ref_count))
             url = OPENALEX_BASE + "works?" + urlencode({
                 "filter": "openalex:" + "|".join(batch),
                 "per-page": OPENALEX_BATCH,
@@ -278,8 +287,9 @@ class CitationClient:
             payload = self._get(url, "OpenAlex 参考文献书目")
             records = tuple(self._openalex_record(work) for work in payload.get("results") or [])
             next_cursor = index + 1 if (index + 1) * OPENALEX_BATCH < len(references) else None
-            truncated = ref_count > len(references) or (
-                ref_count > MAX_RECORDS and (index + 1) * OPENALEX_BATCH >= MAX_RECORDS)
+            truncated = (ref_count is not None and ref_count > len(references)) or (
+                ref_count is not None and ref_count > MAX_RECORDS
+                and (index + 1) * OPENALEX_BATCH >= MAX_RECORDS)
             if truncated:
                 next_cursor = None
             return Page(records, next_cursor, ref_count, truncated)
@@ -293,13 +303,11 @@ class CitationClient:
             params["mailto"] = self.mailto
         payload = self._get(OPENALEX_BASE + "works?" + urlencode(params), "OpenAlex 前向引用")
         meta = payload.get("meta") or {}
-        total = int(meta.get("count") or 0)
+        raw_count = meta.get("count")
+        total = None if raw_count is None else int(raw_count)
         records = tuple(self._openalex_record(row) for row in payload.get("results") or [])
         next_cursor = meta.get("next_cursor")
-        truncated = total > MAX_RECORDS and len(records) + int(payload.get("meta", {}).get("offset", 0) or 0) >= MAX_RECORDS
-        if truncated:
-            next_cursor = None
-        return Page(records, next_cursor, total, truncated)
+        return Page(records, next_cursor, total, False)
 
     # -- public interface ---------------------------------------------------
     def handle(self, seed, source, direction):

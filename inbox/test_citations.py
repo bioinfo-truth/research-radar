@@ -7,7 +7,7 @@ from datetime import date
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from .citations import CitationError, Page, Record
+from .citations import CitationClient, CitationError, Page, Record
 from .demo import DEMO
 from .pubmed import PubMed
 from .store import Store, bucket_for, normalize_doi
@@ -90,6 +90,27 @@ class FakeCitations:
                     spec.get("truncated", False), spec.get("degraded", False))
 
 
+class CitationParsingTest(unittest.TestCase):
+    def test_missing_reported_totals_are_unknown(self):
+        client = CitationClient(enrich_europepmc=False)
+
+        def respond(payload):
+            client._get = lambda url, label: payload
+
+        respond({"referenceList": {"reference": [
+            {"source": "MED", "id": "1", "title": "A", "pubYear": 2020}]}})
+        page = client._europe_page({"epmc_source": "MED", "epmc_id": "1"}, "backward", None)
+        self.assertIsNone(page.total)
+        self.assertEqual(len(page.records), 1)
+
+        respond({"meta": {"next_cursor": None}, "results": [
+            {"id": "https://openalex.org/W1", "ids": {}, "title": "B",
+             "publication_date": "2020-01-01"}]})
+        page = client._openalex_page({"work": "W1"}, "forward", None)
+        self.assertIsNone(page.total)
+        self.assertEqual(len(page.records), 1)
+
+
 class CitationTest(unittest.TestCase):
     def setUp(self):
         directory = TemporaryDirectory()
@@ -159,6 +180,9 @@ class CitationTest(unittest.TestCase):
         self.assertEqual(len(tasks), 8)
         self.assertEqual({task["seed_id"] for task in tasks},
                          {row["id"] for row in self.store.seeds()})
+        with self.assertRaisesRegex(ValueError, "http"):
+            self.store.add_seed({"pmid": "999", "title": "Bad link", "direction": "D",
+                                 "reason": "R", "url": "javascript:alert(1)"})
         with self.assertRaisesRegex(ValueError, "已在当前主题版本"):
             self.add_seed(100)
         with self.assertRaisesRegex(ValueError, "已有采集任务"):
@@ -208,8 +232,8 @@ class CitationTest(unittest.TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM work").fetchone()[0], 3)
 
     def test_identity_conflict_is_visible_and_not_merged(self):
-        self.add_seed(100)
-        self.add_seed(200)
+        seed_a = self.add_seed(100)
+        seed_b = self.add_seed(200)
         client = FakeCitations()
         client.add(100, "europepmc", "backward", [{"records": (
             record("europepmc", "MED:1000", pmid="1000"),
@@ -218,7 +242,7 @@ class CitationTest(unittest.TestCase):
             record("openalex", "W2", pmid="2000", doi="10.1000/conflict"),
         ), "total": 1}])
         # A third path asserts PMID 1000 and the DOI that already belongs to PMID 2000.
-        self.add_seed(300)
+        seed_c = self.add_seed(300)
         client.add(300, "europepmc", "backward", [{"records": (
             record("europepmc", "MED:3000", pmid="1000", doi="10.1000/conflict"),
         ), "total": 1}])
@@ -232,7 +256,14 @@ class CitationTest(unittest.TestCase):
         by_pmid = {paper["pmid"]: paper for paper in papers}
         self.assertIsNone(by_pmid["1000"]["doi"])
         self.assertEqual(by_pmid["2000"]["doi"], "10.1000/conflict")
-        self.assertEqual(len(paths[by_pmid["1000"]["id"]]), 2)
+        first, second = by_pmid["1000"]["id"], by_pmid["2000"]["id"]
+        self.assertEqual({path["seed_id"] for path in paths[first]}, {seed_a, seed_c})
+        self.assertEqual({path["seed_id"] for path in paths[second]}, {seed_b, seed_c})
+        with self.store.connection() as db:
+            owner = db.execute(
+                "SELECT work_id FROM identifier WHERE kind='source' AND value='europepmc:MED:3000'"
+            ).fetchone()
+            self.assertEqual(owner["work_id"], first)
         self.assertEqual(self.run_citations(client)["new_count"], 0)
         self.assertIn("身份冲突待核", page(self.store, "all", "csrf"))
 
@@ -355,6 +386,70 @@ collect_citations(store, client, store.claim_citation())
         with store.connection() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM citation_staging").fetchone()[0], 2)
             self.assertEqual(db.execute("SELECT count(*) FROM citation_path").fetchone()[0], 2)
+
+    def test_missing_reported_total_is_incomplete_not_complete_or_empty(self):
+        self.add_seed(100)
+        client = FakeCitations()
+        client.add(100, "europepmc", "backward", [{"records": (
+            record("europepmc", "MED:1", pmid="1"),), "total": None}])
+        client.add(100, "europepmc", "forward", [{"records": (), "total": None}])
+        run = self.run_citations(client)
+        self.assertEqual(run["state"], "partial")
+        tasks = {(task["source"], task["direction"]): task for task in run["tasks"]}
+        self.assertEqual(tasks[("europepmc", "backward")]["state"], "incomplete")
+        self.assertEqual(tasks[("europepmc", "backward")]["new_count"], 1)
+        self.assertEqual(tasks[("europepmc", "forward")]["state"], "incomplete")
+
+    def test_repeating_pagination_cursor_is_stopped(self):
+        class Looping(FakeCitations):
+            def page(self, source, handle, direction, cursor):
+                self.calls.append((source, handle["key"], direction, cursor))
+                return Page((record("europepmc", "MED:1", pmid="1"),), 0, 1)
+
+        self.add_seed(100)
+        client = Looping()
+        client.add(100, "europepmc", "backward", [])
+        run = self.run_citations(client)
+        self.assertEqual(run["state"], "partial")
+        task = [task for task in run["tasks"]
+                if task["source"] == "europepmc" and task["direction"] == "backward"][0]
+        self.assertEqual(task["state"], "truncated")
+        self.assertIn("游标重复", task["error"])
+        back_calls = [call for call in client.calls
+                      if call[0] == "europepmc" and call[2] == "backward"]
+        self.assertEqual(len(back_calls), 2)
+
+    def test_history_bucket_uses_the_discovering_runs_window(self):
+        self.add_seed(100)
+        client = FakeCitations()
+        client.add(100, "europepmc", "backward", [{"records": (
+            record("europepmc", "MED:1", pmid="1", date="2021-06-01"),), "total": 1}])
+        self.run_citations(client)
+        self.store.save(dict(DEMO, name="Window v2", start="2022-01-01", end="2022-12-31"))
+        _, _, papers, _, _, _ = self.store.view("all", history=True)
+        self.assertEqual(papers[0]["bucket"], "window")
+        self.assertEqual(self.store.view("all")[2], [])
+
+    def test_merge_keeps_a_precise_date_from_the_folded_work(self):
+        self.add_seed(100)
+        self.add_seed(200)
+        self.add_seed(300)
+        client = FakeCitations()
+        client.add(100, "europepmc", "backward", [{"records": (
+            record("europepmc", "MED:1", pmid="1", date="", basis="europepmc:none"),
+        ), "total": 1}])
+        client.add(200, "openalex", "backward", [{"records": (
+            record("openalex", "W1", doi="10.1000/merge", date="2021-05-01"),
+        ), "total": 1}])
+        client.add(300, "europepmc", "backward", [{"records": (
+            record("europepmc", "MED:3", pmid="1", doi="10.1000/merge", date="",
+                   basis="europepmc:none"),
+        ), "total": 1}])
+        run = self.run_citations(client)
+        self.assertEqual((run["candidates"], run["new_count"]), (1, 2))
+        paper = self.store.view("all")[2][0]
+        self.assertEqual((paper["date"], paper["date_basis"]),
+                         ("2021-05-01", "openalex:publication_date"))
 
     def test_degraded_metadata_keeps_records_but_reports_incomplete(self):
         self.add_seed(100)

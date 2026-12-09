@@ -141,12 +141,15 @@ def citation_history(runs, token):
                 <td>{error}</td>
               </tr>""")
         retry = ""
-        if run["state"] in ("failed", "partial"):
+        has_failed = any(task["state"] == "failed" for task in run["tasks"])
+        if run["state"] in ("failed", "partial") and has_failed:
             retry = f"""
               <form method="post" action="/citation-retry">
                 {token}{hidden("run_id", run["id"])}
-                <button class="quiet compact" type="submit">继续采集</button>
+                <button class="quiet compact" type="submit">继续失败组</button>
               </form>"""
+        elif run["state"] == "partial":
+            retry = '<p class="muted">覆盖不足或截断的组需用顶部「采集一层引文」重新采集。</p>'
         error = f'<p class="error">{escape(run["error"])}</p>' if run["error"] else ""
         entries.append(f"""
           <li>

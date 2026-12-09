@@ -1,0 +1,57 @@
+log:
+  stdout: true
+  level: warn
+persistence:
+  numHistoryShards: 4
+  defaultStore: workflow
+  visibilityStore: visibility
+  datastores:
+    workflow:
+      sql:
+        pluginName: postgres12
+        databaseName: temporal
+        connectAddr: "127.0.0.1:5432"
+        connectProtocol: tcp
+        user: postgres
+        maxConns: 20
+    visibility:
+      sql:
+        pluginName: postgres12
+        databaseName: temporal_visibility
+        connectAddr: "127.0.0.1:5432"
+        connectProtocol: tcp
+        user: postgres
+        maxConns: 10
+global:
+  membership:
+    maxJoinDuration: 30s
+    broadcastAddress: "127.0.0.1"
+services:
+  frontend:
+    rpc: {grpcPort: 7233, membershipPort: 6933, bindOnLocalHost: true}
+  history:
+    rpc: {grpcPort: 7234, membershipPort: 6934, bindOnLocalHost: true}
+  matching:
+    rpc: {grpcPort: 7235, membershipPort: 6935, bindOnLocalHost: true}
+  worker:
+    rpc: {grpcPort: 7239, membershipPort: 6939, bindOnLocalHost: true}
+clusterMetadata:
+  enableGlobalNamespace: false
+  failoverVersionIncrement: 10
+  masterClusterName: active
+  currentClusterName: active
+  clusterInformation:
+    active:
+      enabled: true
+      initialFailoverVersion: 1
+      rpcAddress: "127.0.0.1:7233"
+      rpcName: frontend
+dcRedirectionPolicy:
+  policy: noop
+archival:
+  history: {state: disabled}
+  visibility: {state: disabled}
+namespaceDefaults:
+  archival:
+    history: {state: disabled}
+    visibility: {state: disabled}

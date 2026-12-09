@@ -1,4 +1,5 @@
 import json
+import os
 from datetime import date, timedelta
 from pathlib import Path
 from uuid import NAMESPACE_URL, uuid5
@@ -11,10 +12,13 @@ from verify import check, digest, parse_page
 
 SOURCES = ("pubmed", "europe_pmc")
 ROOT = Path(__file__).parent
-FIXTURE_BYTES = (ROOT / "fixture.json").read_bytes()
+NATIVE_RETEST = os.environ.get("RR_M2_NATIVE_RETEST") == "1"
+fixture_path = Path(os.environ["RR_M2_RETEST_FIXTURE"]) if NATIVE_RETEST else ROOT / "fixture.json"
+FIXTURE_BYTES = fixture_path.read_bytes()
 FIXTURE = json.loads(FIXTURE_BYTES)
 VERSION = FIXTURE["config_version"]
-DATABASE = "postgresql://postgres@postgres/app?connect_timeout=3"
+DATABASE_HOST = "127.0.0.1" if NATIVE_RETEST else "postgres"
+DATABASE = f"postgresql://postgres@{DATABASE_HOST}/app?connect_timeout=3"
 
 
 class FixturePageInterrupted(RuntimeError):

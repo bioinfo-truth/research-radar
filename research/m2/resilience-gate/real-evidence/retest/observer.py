@@ -4,7 +4,6 @@ import json
 import sys
 from datetime import datetime, timedelta
 from importlib.metadata import version
-from pathlib import Path
 
 from google.protobuf.json_format import MessageToDict
 from psycopg import IsolationLevel
@@ -113,5 +112,4 @@ async def observe():
 
 
 if __name__ == "__main__":
-    assert Path("/gate/real-evidence/retest/protocol.json").is_file()
     asyncio.run(observe())

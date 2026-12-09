@@ -13,10 +13,10 @@ from temporalio.worker import Worker
 
 from export import cursor_snapshot, export_results
 from orchestration import PilotReady, TopicWindow
-from store import (FIXTURE, FIXTURE_BYTES, ROOT, SOURCES, TOPIC, VERSION, FixturePageInterrupted,
+from store import (FIXTURE, FIXTURE_BYTES, NATIVE_RETEST, ROOT, SOURCES, TOPIC, VERSION, FixturePageInterrupted,
                    canonical_json, collect_window, configuration, connect, digest, initialize)
 
-ENDPOINT = "temporal:7233"
+ENDPOINT = "127.0.0.1:7233" if NATIVE_RETEST else "temporal:7233"
 QUEUE = "m1-synthetic-topic"
 EXPECTED_BYTES = (ROOT / "expected.json").read_bytes()
 EXPECTED = json.loads(EXPECTED_BYTES)

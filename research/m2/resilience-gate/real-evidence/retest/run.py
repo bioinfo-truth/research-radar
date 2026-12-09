@@ -134,6 +134,18 @@ class Trial:
         )
         self.record("controller_restart", t0=self.t0)
 
+    def start_scheduler(self, *, initial=False):
+        if initial:
+            self.dc("up", "-d", "--pull", "never", "--no-build", "scheduler")
+        else:
+            self.dc("start", "scheduler")
+
+    def check_restart(self):
+        require(self.start_process.wait(timeout=5) == 0, "restart command failed")
+
+    def stable_processes(self, before, stopped, after):
+        return stable_services(before, stopped, after)
+
     def existing(self):
         return {name: docker(*args, "--filter", self.selector) for name, args in (
             ("containers", ("ps", "-aq")), ("networks", ("network", "ls", "-q")),
@@ -285,7 +297,7 @@ class Trial:
         self.receipt["calendar_sha256"] = sha((self.output / "calendar.json").read_bytes())
         write(self.output / "run.json", self.receipt)
         self.read("load", calendar=schedule)
-        self.dc("up", "-d", "--pull", "never", "--no-build", "scheduler")
+        self.start_scheduler(initial=True)
         initial = self.runtime()
         stop_deadline = self.elapsed(anchor + timedelta(seconds=PROTOCOL["stop_by_offset_s"]))[0]
         first = self.expected[1]["end"]
@@ -308,14 +320,14 @@ class Trial:
         last = self.expected[-1]["end"]
         due = datetime.fromisoformat(schedule[-1]["due_at"])
         self.wait("recovery", lambda s: complete(s, last), self.elapsed(due)[1] + PROTOCOL["new_complete_s"] + 5)
-        require(self.start_process.wait(timeout=5) == 0, "restart command failed")
+        self.check_restart()
         recovered = self.runtime()
-        require(stable_services(initial, stopped, recovered), "dependency process changed or scheduler did not restart")
+        require(self.stable_processes(initial, stopped, recovered), "dependency process changed or scheduler did not restart")
         self.histories("recovered")
         second_stop = self.stop()
-        self.dc("start", "scheduler")
+        self.start_scheduler()
         restarted = self.runtime()
-        require(stable_services(recovered, second_stop, restarted), "dependency or replay restart identity changed")
+        require(self.stable_processes(recovered, second_stop, restarted), "dependency or replay restart identity changed")
         self.wait("replay_boot", lambda s: sum(event["event"] == "boot" for event in s["trace"]) == 3,
                   time.monotonic() + 10)
         self.wait("replay", lambda _: time.monotonic() >= self.replay_end, self.replay_end + 2)

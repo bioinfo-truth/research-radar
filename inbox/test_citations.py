@@ -143,8 +143,9 @@ class CitationTest(unittest.TestCase):
         db.executescript(LEGACY)
         db.execute("INSERT INTO topic VALUES (1,'Legacy topic','scope','criteria','q[tiab]',"
                    "'2015-01-01','2025-12-31')")
-        db.execute("""INSERT INTO run(id,version,kind,start,end,state,pmids,next_offset,new_count,changed_count)
-                      VALUES (1,1,'backfill','2015-01-01','2026-01-01','complete','["900000001"]',1,1,0)""")
+        db.execute("""INSERT INTO run(id,version,kind,start,end,state,finished_at,pmids,next_offset,new_count,changed_count)
+                      VALUES (1,1,'backfill','2015-01-01','2026-01-01','complete',
+                              '2026-01-02 00:00:00','["900000001"]',1,1,0)""")
         db.execute("""INSERT INTO paper VALUES ('900000001','Legacy title','2024','2024-05-01',
                       'Legacy Journal','included')""")
         db.execute("INSERT INTO discovery VALUES (1,'900000001')")
@@ -159,13 +160,16 @@ class CitationTest(unittest.TestCase):
         self.assertEqual((topic["version"], counts["included"], len(papers), collected), (1, 1, 1, True))
         self.assertEqual(papers[0]["title"], "Legacy title")
         self.assertEqual(papers[0]["pmid"], "900000001")
+        self.assertEqual(papers[0]["created_at"], "2026-01-02 00:00:00")
+        self.assertEqual(papers[0]["first_observed_at"], "2026-01-02 00:00:00")
+        self.assertIsNone(papers[0]["arrival"])
         self.assertEqual(papers[0]["triage"]["auto"]["tier"], "review")
         self.assertEqual(paths[work_id][0]["kind"], "pubmed")
         store.decide(work_id, "skipped")
         self.assertEqual(store.view("all")[1], {"skipped": 1})
         self.assertEqual(Store(legacy_path).work_id("900000001"), work_id)
         with store.connection() as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 3)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 5)
 
     def test_seeds_follow_topic_revision_and_pin_citation_tasks(self):
         seed_id = self.store.add_seed({

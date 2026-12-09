@@ -11,7 +11,7 @@ from research.m0.collection.verify import IncompleteWindow
 
 from .citations import MAX_RECORDS, CitationError, CitationClient
 from .pubmed import BATCH_SIZE
-from .store import FINISHED_TASKS
+from .store import FINISHED_TASKS, TRACKING_INTERVAL
 
 MAX_PAGES = 100
 
@@ -37,6 +37,11 @@ def _outcome(state):
     if state.get("degraded"):
         return "incomplete"
     return "complete"
+
+
+def _readonly(error):
+    message = str(error).lower()
+    return "readonly" in message or "read-only" in message
 
 
 def collect_citations(store, client, run):
@@ -99,7 +104,9 @@ def collect_citations(store, client, run):
             if error.kind == "auth":
                 store.stop_citation_source(run_id, source, "来源拒绝访问，已停止同类请求。")
                 stopped.add(source)
-        except Exception:
+        except Exception as error:
+            if isinstance(error, sqlite3.OperationalError) and _readonly(error):
+                raise
             logging.exception("Citation task failed for run %s %s %s %s",
                               run_id, seed_id, source, direction)
             store.fail_citation_task(run_id, seed_id, source, direction,
@@ -108,31 +115,47 @@ def collect_citations(store, client, run):
 
 
 class Worker:
-    def __init__(self, store, client, interval, citations=None, *, model=None, offline=False):
+    def __init__(self, store, client, interval, citations=None, *, model=None, offline=False,
+                 tracking_interval=TRACKING_INTERVAL):
         self.store = store
         self.client = client
         self.citations = citations or CitationClient()
         self.interval = interval
+        self.tracking_interval = 0 if offline else tracking_interval
         self.model = model
         self.offline = offline
         self.wake = Event()
         self.stop = Event()
 
-    def run(self):
+    def run(self, *, tracking_once=False):
         next_tick = time.monotonic() + self.interval
+        next_tracking = 0
+        prefer_citation = False
         while not self.stop.is_set():
             self.wake.clear()
-            if self.interval and time.monotonic() >= next_tick:
-                self.store.enqueue("incremental")
-                next_tick = time.monotonic() + self.interval
-            job = None if self.offline else self.store.claim()
+            try:
+                if self.tracking_interval and time.time() >= next_tracking:
+                    next_tracking = self.store.schedule_tracking(self.tracking_interval)
+                if not self.offline and self.interval and time.monotonic() >= next_tick:
+                    self.store.enqueue("incremental")
+                    next_tick = time.monotonic() + self.interval
+                citation = self.store.claim_citation() if not self.offline and prefer_citation else None
+                job = self.store.claim() if not self.offline and not citation else None
+                if not self.offline and not prefer_citation and not job:
+                    citation = self.store.claim_citation()
+            except sqlite3.OperationalError as error:
+                if not _readonly(error):
+                    raise
+                logging.error("Database is read-only; stopping collection: %s", error)
+                self.stop.set()
+                break
             if job:
                 try:
                     collect(self.store, self.client, job)
                 except IncompleteWindow as error:
                     self.store.fail(job["id"], str(error))
                 except sqlite3.OperationalError as error:
-                    if self._readonly(error):
+                    if _readonly(error):
                         logging.error("Database is read-only; stopping collection: %s", error)
                         self.stop.set()
                         break
@@ -142,13 +165,13 @@ class Worker:
                     logging.exception("Collection failed for run %s", job["id"])
                     self.store.fail(job["id"], "采集出现内部错误，可继续此任务。")
                 self.store.refresh_triage()
+                prefer_citation = True
                 continue
-            citation = None if self.offline else self.store.claim_citation()
             if citation:
                 try:
                     collect_citations(self.store, self.citations, citation)
                 except sqlite3.OperationalError as error:
-                    if self._readonly(error):
+                    if _readonly(error):
                         logging.error("Database is read-only; stopping collection: %s", error)
                         self.stop.set()
                         break
@@ -158,12 +181,15 @@ class Worker:
                     logging.exception("Citation run failed: %s", citation["id"])
                     self.store.fail_citation(citation["id"], "引文采集出现内部错误，可继续此任务。")
                 self.store.refresh_triage()
+                if tracking_once and citation["scheduled_at"]:
+                    return citation["id"]
+                prefer_citation = False
                 continue
             if self.model and self.store.screen_one(self.model):
                 continue
-            self.wake.wait(min(1, max(0, next_tick - time.monotonic())) if self.interval else 1)
-
-    @staticmethod
-    def _readonly(error):
-        message = str(error).lower()
-        return "readonly" in message or "read-only" in message
+            waits = [1]
+            if self.interval and not self.offline:
+                waits.append(max(0, next_tick - time.monotonic()))
+            if self.tracking_interval:
+                waits.append(max(0, next_tracking - time.time()))
+            self.wake.wait(min(waits))

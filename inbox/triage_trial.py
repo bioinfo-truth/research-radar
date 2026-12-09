@@ -60,6 +60,8 @@ def import_search(store, search):
                 raise ValueError("离线回放发现跨快照标识冲突，需核对输入。")
             work_id = work["id"]
             store._merge_metadata(target, work, record)
+            if paper["first_observation_unknown"]:
+                target.execute("UPDATE work SET first_observation_unknown=1 WHERE id=?", (work_id,))
             if paper["decision"] != "pending":
                 store._remember_reading(target, work)
                 target.execute("INSERT INTO reading_event(work_id,origin_id,decision) VALUES (?,?,?)",
@@ -112,7 +114,7 @@ def summarize(store, model_version, receipt):
     candidates, engines, failures = Counter(), Counter(), Counter()
     layers = {key: Counter() for key in ("rules", "model_raw", "model_grounded", "visible")}
     for paper in papers:
-        path = paths[paper["id"]]
+        path = paths.get(paper["id"], ())
         candidates.update({row.get("source", "pubmed") for row in path})
         candidates.update({"citations"} if any(row["kind"] == "citation" for row in path) else set())
         screening = paper["triage"]

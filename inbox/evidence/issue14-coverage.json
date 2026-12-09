@@ -2,8 +2,8 @@
   "archive": {
     "candidates": 105,
     "sources": {
-      "OA": 102,
-      "EPMC": 75
+      "EPMC": 75,
+      "OA": 102
     },
     "directions": {
       "back": 103,
@@ -17,7 +17,7 @@
       "openalex": 102
     },
     "directions": {
-      "backward": 181,
+      "backward": 175,
       "forward": 2
     },
     "buckets": {

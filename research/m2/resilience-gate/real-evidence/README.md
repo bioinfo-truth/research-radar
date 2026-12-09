@@ -74,3 +74,7 @@ python3 research/m2/resilience-gate/real-evidence/pubmed_probe.py /tmp/rr-m2-pub
 ## C06 隔离复测与正式门禁准备
 
 调度协议及固定入口已先提交冻结版本。当前环境预检缺少 Docker CLI 和本地 socket，两个档位各两轮均未执行。正确性与耗时均缺证。已获准范围内仍缺可独立对账的 PubMed 冻结参考集，Resend 已形成精确授权单。 [冻结协议](retest/PROTOCOL.md) · [预检回执与三项判定](evidence/retest-preflight/README.md) · [正式门禁授权单](GATE-PREPARATION.md)
+
+## Linux x86-64 原生隔离复测
+
+采用只含回环接口的独立 Linux 网络命名空间，以原生进程运行 PostgreSQL、Temporal 和调度器。两窗和七窗各两轮的正确性、耗时与清理全部通过，首派发观测上界最大 1.031 秒，两窗清空最大 3.037 秒，七窗清空最大 8.808 秒。结果限定于原生隔离环境、正常停启与合成工作量。PubMed 和 Resend 仍缺正式证据。 [原生冻结协议](retest/NATIVE-PROTOCOL.md) · [逐轮原始证据和判定](evidence/retest-native/README.md)

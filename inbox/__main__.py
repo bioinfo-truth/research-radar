@@ -7,12 +7,12 @@ import secrets
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
-from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from .demo import DEMO
 from .pubmed import PubMed
 from .store import Store
-from .web import LABELS, page
+from .web import LABELS, inbox_url, page
 from .worker import Worker
 
 CSS = Path(__file__).with_name("style.css").read_bytes()
@@ -52,8 +52,9 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def render(self, view, message="", error=False):
-        body = page(self.server.store, view, self.server.token, message, error, self.server.worker.interval)
+    def render(self, view, message="", error=False, *, history=False):
+        body = page(self.server.store, view, self.server.token, message, error, self.server.worker.interval,
+                    history=history)
         self.send_content(body.encode(), "text/html; charset=utf-8", 400 if error else 200)
 
     def do_GET(self):
@@ -65,7 +66,8 @@ class Handler(BaseHTTPRequestHandler):
         elif url.path == "/":
             params = parse_qs(url.query)
             self.render(selected(params.get("filter", ["all"])[0]),
-                        MESSAGES.get(params.get("notice", [""])[0], ""))
+                        MESSAGES.get(params.get("notice", [""])[0], ""),
+                        history=params.get("scope") == ["history"])
         else:
             self.send_error(404)
 
@@ -89,6 +91,7 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         view = selected(data.get("filter", "all"))
+        history = data.get("scope") == "history"
         store = self.server.store
         try:
             path = urlsplit(self.path).path
@@ -114,11 +117,11 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(400)
             return
         except ValueError as error:
-            self.render(view, str(error), error=True)
+            self.render(view, str(error), error=True, history=history)
             return
         self.server.worker.wake.set()
         self.send_response(303)
-        self.send_header("Location", "/?" + urlencode({"filter": view, "notice": notice}))
+        self.send_header("Location", inbox_url(view, history=history, notice=notice))
         self.end_headers()
 
 

@@ -3,12 +3,22 @@
 import json
 from datetime import date
 from html import escape
+from urllib.parse import urlencode
 
 from .pubmed import ONE_DAY
 
 LABELS = {"pending": "待筛", "included": "收录", "skipped": "略过"}
 STATES = {"queued": "排队", "running": "采集中", "complete": "完成", "failed": "失败"}
 KINDS = {"backfill": "回溯", "incremental": "定时更新"}
+
+
+def inbox_url(decision="all", *, history=False, notice=None):
+    params = {"filter": decision}
+    if history:
+        params["scope"] = "history"
+    if notice:
+        params["notice"] = notice
+    return "/?" + urlencode(params)
 
 
 def hidden(name, value):
@@ -71,7 +81,7 @@ def run_history(runs, token):
     return '<ol class="runs">' + "".join(entries) + "</ol>" if entries else '<p class="muted">暂无采集记录。</p>'
 
 
-def article(paper, paths, selected, token):
+def article(paper, paths, selected, token, history):
     pmid = escape(paper["pmid"])
     status = paper["decision"]
     date_text = escape(paper["date"] or "日期未提供")
@@ -101,6 +111,7 @@ def article(paper, paths, selected, token):
           <span class="decision {status}">{LABELS[status]}</span>
           <form action="/decision" method="post">
             {token}{hidden("pmid", pmid)}{hidden("filter", selected)}
+            {hidden("scope", "history" if history else "current")}
             {"".join(buttons)}
           </form>
         </div>
@@ -108,14 +119,19 @@ def article(paper, paths, selected, token):
     """
 
 
-def page(store, selected, csrf, message="", error=False, interval=0):
-    topic, counts, papers, runs, paths = store.view(selected)
+def page(store, selected, csrf, message="", error=False, interval=0, *, history=False):
+    topic, counts, papers, runs, paths, collected = store.view(selected, history=history)
     token = hidden("csrf", csrf)
-    version = f'<span class="version">v{topic["version"]}</span>' if topic else ""
-    name = escape(topic["name"]) if topic else "单主题文献收件箱"
+    revision = f'v{topic["version"]}' if topic else ""
+    version = f'<span class="version">{revision}</span>' if topic and not history else ""
+    name = "单主题文献收件箱"
+    if history:
+        name = "历史累计文献"
+    elif topic:
+        name = escape(topic["name"])
     active = any(run["state"] in ("queued", "running") for run in runs)
     start = ""
-    if topic:
+    if topic and not history:
         disabled = "disabled" if active else ""
         start = f"""
           <form action="/backfill" method="post">
@@ -130,13 +146,31 @@ def page(store, selected, csrf, message="", error=False, interval=0):
     for key, label in {"all": "全部", **LABELS}.items():
         number = sum(counts.values()) if key == "all" else counts.get(key, 0)
         current = 'aria-current="page"' if selected == key else ""
-        filters.append(f'<a href="/?filter={key}" {current}>{label} <span>{number}</span></a>')
-    rows = "".join(article(p, paths[p["pmid"]], selected, token) for p in papers)
+        href = escape(inbox_url(key, history=history))
+        filters.append(f'<a href="{href}" {current}>{label} <span>{number}</span></a>')
+    scopes = []
+    for cumulative, label in ((False, f"当前版本 {revision}".strip()), (True, "历史累计")):
+        current = 'aria-current="page"' if history == cumulative else ""
+        href = escape(inbox_url(history=cumulative))
+        scopes.append(f'<a href="{href}" {current}>{label}</a>')
+    rows = "".join(article(p, paths[p["pmid"]], selected, token, history) for p in papers)
     if rows:
         inbox = f'<ul class="paper-list">{rows}</ul>'
     else:
-        action = "保存主题并发起回溯后，PubMed 书目会出现在这里。" if not counts else "此筛选下暂无文献。"
+        if counts:
+            action = "此筛选下暂无文献。"
+        elif history:
+            action = "各版本累计暂无文献。"
+        elif not topic:
+            action = "保存主题并发起回溯后，PubMed 书目会出现在这里。"
+        elif not collected:
+            action = f"{revision} 尚未完成回溯。完成后将显示该版本命中的文献。"
+        else:
+            action = f"{revision} 已完成采集，暂无命中文献。"
         inbox = f'<p class="empty">{action}</p>'
+    hint = '<p class="scope-hint">汇总各版本命中。发现路径标明检索版本，筛选决定按 PMID 保留。</p>' if history else ""
+    heading = "历次命中" if history else "当前版本命中"
+    refresh = escape(inbox_url(selected, history=history))
     schedule = f"定时更新每 {interval:,} 秒检查一次，首次回溯完成后启用。" if interval else "定时更新未启用。"
     demo = ""
     if not topic:
@@ -159,18 +193,20 @@ def page(store, selected, csrf, message="", error=False, interval=0):
       {start}
     </header>
     {alert}
+    <nav class="scope-nav" aria-label="文献范围">{"".join(scopes)}</nav>
     <div class="workspace">
       <section class="inbox" aria-labelledby="inbox-title">
-        <header class="inbox-heading"><h2 id="inbox-title">文献</h2><nav aria-label="筛选状态">{"".join(filters)}</nav></header>
+        <header class="inbox-heading"><h2 id="inbox-title">{heading}</h2><nav aria-label="筛选状态">{"".join(filters)}</nav></header>
+        {hint}
         {inbox}
       </section>
       <aside aria-label="配置及采集记录">
         <section class="panel">
-          <div class="panel-heading"><h2>主题设置</h2>{demo}</div>
+          <div class="panel-heading"><h2>当前主题设置</h2>{demo}</div>
           {topic_form(topic, token)}
         </section>
         <section class="panel">
-          <div class="panel-heading"><h2>采集记录</h2><a href="/?filter={selected}">刷新</a></div>
+          <div class="panel-heading"><h2>采集记录</h2><a href="{refresh}">刷新</a></div>
           <p class="muted">{schedule}</p>
           {run_history(runs, token)}
         </section>

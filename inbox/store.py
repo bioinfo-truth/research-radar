@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+from collections import Counter
 from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 
@@ -234,22 +235,34 @@ class Store:
             if not db.execute("UPDATE paper SET decision=? WHERE pmid=?", (decision, pmid)).rowcount:
                 raise ValueError("找不到这篇文献。")
 
-    def view(self, decision):
+    def view(self, decision, *, history=False):
         with self.connection() as db:
             topic = self.topic(db)
-            counts = dict(db.execute("SELECT decision,count(*) FROM paper GROUP BY decision"))
-            papers = db.execute(
-                "SELECT * FROM paper WHERE (?='all' OR decision=?) ORDER BY sort_date DESC,pmid DESC",
-                (decision, decision),
-            ).fetchall()
+            active_version = topic["version"] if topic else None
+            version = None if history else active_version
+            rows = db.execute(
+                """SELECT * FROM paper WHERE ? IS NULL OR pmid IN (
+                       SELECT discovery.pmid FROM discovery JOIN run ON run.id=discovery.run_id
+                       WHERE run.version=?
+                   ) ORDER BY sort_date DESC,pmid DESC""", (version, version),
+            )
+            counts = Counter()
+            papers = []
+            for paper in rows:
+                counts[paper["decision"]] += 1
+                if decision in ("all", paper["decision"]):
+                    papers.append(paper)
             runs = db.execute("SELECT * FROM run ORDER BY id DESC LIMIT 12").fetchall()
             paths = db.execute(
                 """SELECT pmid,version,kind,start,end,max(run.id) AS id
                    FROM discovery JOIN run ON run.id=discovery.run_id
                    JOIN paper USING(pmid) WHERE (?='all' OR decision=?)
-                   GROUP BY pmid,version,kind,start,end ORDER BY id DESC""", (decision, decision),
+                       AND (? IS NULL OR version=?)
+                   GROUP BY pmid,version,kind,start,end ORDER BY id DESC""",
+                (decision, decision, version, version),
             )
             discoveries = {}
             for row in paths:
                 discoveries.setdefault(row["pmid"], []).append(row)
-            return topic, counts, papers, runs, discoveries
+            collected = db.execute("SELECT 1 FROM checkpoint WHERE version=?", (active_version,)).fetchone()
+            return topic, counts, papers, runs, discoveries, collected is not None

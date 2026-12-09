@@ -15,6 +15,7 @@ from research.m0.collection.verify import IncompleteWindow
 
 from .pubmed import BATCH_SIZE, MAX_HITS, ONE_DAY, PubMed
 from .store import Store
+from .web import page
 from .worker import Worker, collect
 
 
@@ -54,7 +55,7 @@ class InboxTest(unittest.TestCase):
         provider.title_prefix = "Revised article"
         self.store.enqueue("backfill")
         collect(self.store, provider, self.store.claim())
-        _, counts, papers, runs, paths = self.store.view("all")
+        _, counts, papers, runs, paths, _ = self.store.view("all")
         self.assertEqual(counts, {"included": 1, "skipped": 1})
         self.assertEqual(len(papers), 2)
         self.assertTrue(all(p["title"].startswith("Revised article") for p in papers))
@@ -88,8 +89,46 @@ collect(store, Provider(BATCH_SIZE + 1), store.claim())
         provider = Provider(BATCH_SIZE + 1)
         collect(self.store, provider, job)
         self.assertEqual(provider.calls, [("esummary.fcgi", {"id": provider.ids[-1], "version": "2.0"})])
-        topic, _, papers, runs, _ = self.store.view("all")
+        topic, _, papers, runs, _, collected = self.store.view("all", history=True)
         self.assertEqual((topic["version"], runs[0]["version"], len(papers)), (2, 1, BATCH_SIZE + 1))
+        self.assertFalse(collected)
+        self.assertEqual(self.store.view("all")[2], [])
+
+    def test_new_topic_starts_empty_and_current_matches_keep_existing_decisions(self):
+        provider = Provider(14)
+        included, skipped = provider.ids[:2]
+        self.store.enqueue("backfill")
+        collect(self.store, provider, self.store.claim())
+        self.store.decide(included, "included")
+        self.store.decide(skipped, "skipped")
+
+        self.store.save(dict(DEMO, name="New topic", query="new[tiab]"))
+        topic, counts, papers, _, paths, collected = self.store.view("all")
+        self.assertEqual(topic["version"], 2)
+        self.assertEqual((counts, papers, paths, collected), ({}, [], {}, False))
+        current_html = page(self.store, "all", "csrf")
+        self.assertIn("v2 尚未完成回溯", current_html)
+        self.assertNotIn("pubmed.ncbi.nlm.nih.gov/", current_html)
+        history_html = page(self.store, "included", "csrf", history=True)
+        self.assertIn("<h1>历史累计文献</h1>", history_html)
+        self.assertIn(f"https://pubmed.ncbi.nlm.nih.gov/{included}/", history_html)
+        self.assertNotIn(f"https://pubmed.ncbi.nlm.nih.gov/{skipped}/", history_html)
+        _, counts, papers, _, paths, _ = self.store.view("all", history=True)
+        self.assertEqual((len(papers), counts["included"], counts["skipped"]), (14, 1, 1))
+        self.assertEqual([row["version"] for row in paths[included]], [1])
+
+        provider.ids = [included, str(900_000_014)]
+        provider.count = len(provider.ids)
+        self.store.enqueue("backfill")
+        collect(self.store, provider, self.store.claim())
+        _, counts, papers, _, paths, collected = self.store.view("all")
+        self.assertTrue(collected)
+        self.assertEqual({paper["pmid"] for paper in papers}, set(provider.ids))
+        self.assertEqual(counts, {"included": 1, "pending": 1})
+        self.assertEqual([row["version"] for row in paths[included]], [2])
+        _, counts, papers, _, paths, _ = self.store.view("all", history=True)
+        self.assertEqual((len(papers), counts["included"], counts["skipped"]), (15, 1, 1))
+        self.assertEqual([row["version"] for row in paths[included]], [2, 1])
 
     def test_publication_failure_does_not_move_watermark_or_publish_partial_results(self):
         run_id = self.store.enqueue("backfill")
@@ -138,7 +177,7 @@ collect(store, Provider(BATCH_SIZE + 1), store.claim())
         try:
             deadline = monotonic() + 3
             while monotonic() < deadline:
-                _, counts, _, runs, paths = self.store.view("all")
+                _, counts, _, runs, paths, _ = self.store.view("all")
                 if runs[0]["kind"] == "incremental" and runs[0]["state"] == "complete":
                     break
                 sleep(0.02)

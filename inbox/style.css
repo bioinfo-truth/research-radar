@@ -34,6 +34,9 @@ nav { display: flex; flex-wrap: wrap; gap: 4px; }
 nav a { padding: 5px 9px; border-radius: 6px; text-decoration: none; }
 nav a:hover, nav a[aria-current] { background: #e3eee6; }
 nav span { padding-left: 3px; font-variant-numeric: tabular-nums; }
+.scope-nav { margin-bottom: 14px; }
+.scope-nav a { font-weight: 600; }
+.scope-hint { padding: 10px 20px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 13px; }
 .paper-list, .runs { list-style: none; padding: 0; margin: 0; }
 .paper { padding: 16px 20px; display: flex; justify-content: space-between; gap: 12px; }
 .paper + .paper, .runs li + li { border-top: 1px solid var(--line); }

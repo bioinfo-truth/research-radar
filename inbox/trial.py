@@ -7,12 +7,19 @@ and OpenAlex only.
 """
 
 import argparse
+import fcntl
 import json
+import platform
+import sqlite3
+from datetime import UTC, datetime
 from pathlib import Path
 
 from .citations import CitationClient
 from .store import Store
-from .worker import collect_citations
+from .worker import Worker, collect_citations
+
+ISSUE = "https://github.com/bioinfo-truth/research-radar/issues/19"
+ARCHIVE = "https://github.com/bioinfo-truth/research-radar/issues/13#issuecomment-7544251458"
 
 TRIAL_TOPIC = {
     "name": "菌群移植与炎症性肠病（隔离试用）",
@@ -85,33 +92,91 @@ def load(store):
 
 
 def collect(store):
-    """Run one explicit citation round (or resume it) and return its receipt."""
+    """Run one explicit all-direction round (or resume it) and return its receipt."""
+    with store.connection() as db:
+        if db.execute("""SELECT 1 FROM citation_run WHERE scheduled_at IS NOT NULL
+                         AND state IN ('queued','running')""").fetchone():
+            raise ValueError("已有定期引文任务，请先用 --track-once 继续。")
     run = store.claim_citation()
     if run is None:
         store.enqueue_citation()
         run = store.claim_citation()
     collect_citations(store, CitationClient(), run)
-    return store.citation_runs()[0]
+    return store.citation_runs(run_id=run["id"])[0]
+
+
+def track_once(store, interval):
+    """Wait for the inbox worker's timer in an isolated database, then report one round."""
+    with store.connection() as db:
+        if db.execute("""SELECT 1 FROM run WHERE state IN ('queued','running')
+                         UNION ALL SELECT 1 FROM citation_run WHERE scheduled_at IS NULL
+                         AND state IN ('queued','running')""").fetchone():
+            raise ValueError("请先完成试用库中已有的手动采集。")
+        topic = store.topic(db)
+        pending = db.execute(
+            "SELECT 1 FROM citation_run WHERE scheduled_at IS NOT NULL AND state IN ('queued','running')"
+        ).fetchone()
+        if not pending and (not topic or not db.execute(
+            "SELECT 1 FROM seed WHERE version=? AND tracking=1", (topic["version"],)
+        ).fetchone()):
+            raise ValueError("请先标记至少一篇试用种子。")
+        baseline = dict(zip(("topic_candidates", "citation_candidates", "unique_works"), db.execute(
+            """SELECT (SELECT count(DISTINCT work_id) FROM discovery),
+                      (SELECT count(DISTINCT work_id) FROM citation_path),
+                      (SELECT count(*) FROM work)"""
+        ).fetchone()))
+    started = datetime.now(UTC).isoformat()
+    worker = Worker(store, None, 0, tracking_interval=interval)
+    run_id = worker.run(tracking_once=True)
+    if run_id is None:
+        raise RuntimeError("定时试用在取得回执前停止。")
+    return {"issue": ISSUE, "archive": ARCHIVE, "timer_started_at": started,
+            "interval_seconds": interval, "python": platform.python_version(), "sqlite": sqlite3.sqlite_version,
+            "environment": f"{platform.system()} {platform.machine()}", "baseline": baseline,
+            "run": store.citation_runs(run_id=run_id)[0]}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--db", type=Path, required=True, help="isolated trial database path")
-    parser.add_argument("--collect", action="store_true",
-                        help="run one citation round headlessly and print its receipt")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--collect", action="store_true",
+                      help="run one manual citation round headlessly and print its receipt")
+    mode.add_argument("--track-once", action="store_true",
+                      help="wait for the citation timer and print one scheduled round as JSON")
+    parser.add_argument("--tracking-interval-seconds", type=int, default=2,
+                        help="short timer for --track-once (default: 2 seconds)")
     options = parser.parse_args()
+    if options.tracking_interval_seconds < 1:
+        parser.error("tracking trial interval must be positive")
     options.db = options.db.expanduser().resolve()
     options.db.parent.mkdir(parents=True, exist_ok=True)
-    store = Store(options.db)
-    version, added = load(store)
-    print(f"trial topic v{version}: {TRIAL_TOPIC['name']}")
-    print(f"seeds added: {', '.join(added) if added else 'none (already present)'}")
-    if options.collect:
-        receipt = collect(store)
-        print(json.dumps(receipt, ensure_ascii=False, indent=2))
-        return
-    print(f"collect: python3 -m inbox.trial --db {options.db} --collect")
-    print(f"browse:  python3 -m inbox --db {options.db}")
+    with options.db.with_suffix(options.db.suffix + ".lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            parser.error("another inbox process is using this database")
+        store = Store(options.db)
+        try:
+            version, added = load(store)
+            if options.track_once:
+                result = track_once(store, options.tracking_interval_seconds)
+                print(json.dumps(result, ensure_ascii=False, indent=2))
+                if result["run"]["state"] != "complete":
+                    raise SystemExit(1)
+                return
+            if options.collect:
+                receipt = collect(store)
+        except ValueError as error:
+            parser.error(str(error))
+        print(f"trial topic v{version}: {TRIAL_TOPIC['name']}")
+        print(f"seeds added: {', '.join(added) if added else 'none (already present)'}")
+        if options.collect:
+            print(json.dumps(receipt, ensure_ascii=False, indent=2))
+            return
+        print(f"collect: python3 -m inbox.trial --db {options.db} --collect")
+        print(f"track:   python3 -m inbox.trial --db {options.db} --track-once")
+        print(f"browse:  python3 -m inbox --db {options.db}")
 
 
 if __name__ == "__main__":

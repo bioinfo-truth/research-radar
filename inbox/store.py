@@ -18,6 +18,7 @@ SOURCES = ("europepmc", "openalex")
 DIRECTIONS = ("backward", "forward")
 TASK_STATES = ("queued", "running", "complete", "empty", "incomplete", "truncated", "failed")
 FINISHED_TASKS = ("complete", "empty", "incomplete", "truncated")
+TRACKING_INTERVAL = 24 * 60 * 60
 DOI_PATTERN = re.compile(r"10\.\d{4,9}/\S+")
 
 SCHEMA = (
@@ -128,6 +129,11 @@ SCHEMA = (
     )""",
     """CREATE UNIQUE INDEX IF NOT EXISTS one_active_citation_run ON citation_run ((1))
         WHERE state IN ('queued', 'running')""",
+    """CREATE TABLE IF NOT EXISTS citation_schedule (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        interval_seconds INTEGER NOT NULL,
+        next_due REAL NOT NULL
+    )""",
     """CREATE TABLE IF NOT EXISTS citation_task (
         run_id INTEGER NOT NULL REFERENCES citation_run,
         seed_id INTEGER NOT NULL REFERENCES seed,
@@ -222,6 +228,21 @@ CURRENT_WORKS = """SELECT work_id FROM discovery JOIN run ON run.id=discovery.ru
                    SELECT work_id FROM citation_path JOIN citation_run ON citation_run.id=citation_path.run_id
                    WHERE citation_run.version=?"""
 
+OBSERVATION_FROM_PATHS = """(
+    SELECT CASE WHEN count(*)=count(observed) THEN min(observed) END FROM (
+        SELECT CASE WHEN run.state='complete' AND length(run.finished_at)>=19
+                    THEN datetime(run.finished_at) END AS observed
+        FROM discovery JOIN run ON run.id=discovery.run_id
+        WHERE discovery.work_id=work.id
+        UNION ALL
+        SELECT CASE WHEN length(task.finished_at)>=19 THEN datetime(task.finished_at) END
+        FROM citation_path path LEFT JOIN citation_task task
+          ON (task.run_id, task.seed_id, task.source, task.direction)
+           = (path.run_id, path.seed_id, path.source, path.direction)
+        WHERE path.work_id=work.id
+    )
+)"""
+
 
 def validate_topic(fields):
     values = tuple(fields.get(field, "").strip() for field in FIELDS)
@@ -286,9 +307,26 @@ class Store:
                 self._migrate_legacy(db)
             if "doi" not in {row["name"] for row in db.execute("PRAGMA table_info(staging)")}:
                 db.execute("ALTER TABLE staging ADD COLUMN doi TEXT")
-            if "reading_conflict" not in {row["name"] for row in db.execute("PRAGMA table_info(work)")}:
+            work_columns = {row["name"] for row in db.execute("PRAGMA table_info(work)")}
+            if "reading_conflict" not in work_columns:
                 db.execute("ALTER TABLE work ADD COLUMN reading_conflict INTEGER NOT NULL DEFAULT 0")
-            db.execute("PRAGMA user_version=3")
+            if "first_observation_unknown" not in work_columns:
+                db.execute("ALTER TABLE work ADD COLUMN first_observation_unknown INTEGER NOT NULL DEFAULT 0")
+                # Empty created_at also identifies unrecoverable PMID imports from v4.
+                db.execute(f"""UPDATE work SET first_observation_unknown=1
+                               WHERE created_at='' OR {OBSERVATION_FROM_PATHS} IS NULL""")
+            additions = {
+                "work": {"first_topic_run": "INTEGER REFERENCES run",
+                         "first_tracking_run": "INTEGER REFERENCES citation_run"},
+                "citation_run": {"scheduled_at": "TEXT", "started_at": "TEXT"},
+                "citation_task": {"tracking_reason": "TEXT NOT NULL DEFAULT ''"},
+            }
+            for table, columns in additions.items():
+                existing = {row["name"] for row in db.execute(f"PRAGMA table_info({table})")}
+                for column, definition in columns.items():
+                    if column not in existing:
+                        db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+            db.execute("PRAGMA user_version=5")
             db.commit()
         except Exception:
             db.rollback()
@@ -315,6 +353,11 @@ class Store:
                 db.execute("INSERT INTO discovery(run_id,work_id) VALUES (?,?)",
                            (row["run_id"], mapping[row["pmid"]]))
             db.execute("DROP TABLE discovery_legacy")
+        db.execute(
+            """UPDATE work SET created_at=coalesce(
+                   (SELECT min(run.finished_at) FROM discovery JOIN run ON run.id=discovery.run_id
+                    WHERE discovery.work_id=work.id), '')""",
+        )
         db.execute("DROP TABLE paper_legacy")
 
     @contextmanager
@@ -353,7 +396,7 @@ class Store:
                 )
             return new_version
 
-    def add_seed(self, fields):
+    def add_seed(self, fields, *, expected_version=None):
         """Save a seed under the active topic revision."""
         pmid = (fields.get("pmid") or "").strip()
         raw_doi = (fields.get("doi") or "").strip()
@@ -386,6 +429,8 @@ class Store:
             topic = self.topic(db)
             if not topic:
                 raise ValueError("请先保存主题。")
+            if expected_version is not None and topic["version"] != expected_version:
+                raise ValueError("主题版本已更新，请重新打开后添加种子。")
             try:
                 seed_id = db.execute(
                     """INSERT INTO seed(version,pmid,doi,title,direction,reason,url,tracking,tracking_reason)
@@ -411,6 +456,24 @@ class Store:
             if version is None:
                 return []
             return db.execute("SELECT * FROM seed WHERE version=? ORDER BY id", (version,)).fetchall()
+
+    def set_tracking(self, seed_id, version, enabled, reason=""):
+        reason = reason.strip()
+        with self.connection(write=True) as db:
+            topic = self.topic(db)
+            if not topic or topic["version"] != version:
+                raise ValueError("主题版本已更新，请重新打开后设置跟踪。")
+            seed = db.execute("SELECT * FROM seed WHERE id=? AND version=?", (seed_id, version)).fetchone()
+            if seed is None:
+                raise ValueError("找不到当前版本中的课题种子。")
+            if enabled:
+                reason = reason or seed["tracking_reason"]
+                if not reason or len(reason.encode()) > 2000:
+                    raise ValueError("长期跟踪需要 1 至 2000 字节的跟踪理由。")
+            else:
+                reason = seed["tracking_reason"]
+            db.execute("UPDATE seed SET tracking=?,tracking_reason=? WHERE id=?",
+                       (int(enabled), reason, seed_id))
 
     def enqueue(self, kind, *, today=None, expected_version=None):
         with self.connection(write=True) as db:
@@ -524,6 +587,8 @@ class Store:
     @staticmethod
     def _merge_works(db, target_id, other_id):
         """Fold one compatible work into another, keeping paths and decisions."""
+        # The older ID owns arrival attribution. An unknown original observation
+        # on either identity leaves the combined first observation undetermined.
         target = db.execute("SELECT * FROM work WHERE id=?", (target_id,)).fetchone()
         other = db.execute("SELECT * FROM work WHERE id=?", (other_id,)).fetchone()
         for work in (target, other):
@@ -557,9 +622,12 @@ class Store:
             conflict = True
         if other["identity"] == "review" and other["identity_note"]:
             note = (note + " " if note else "") + other["identity_note"]
-        db.execute("UPDATE work SET decision=?,identity=?,identity_note=?,reading_conflict=? WHERE id=?", (
-            decision, "review" if other["identity"] == "review" else target["identity"], note, conflict, target_id,
-        ))
+        db.execute(
+            """UPDATE work SET decision=?,identity=?,identity_note=?,reading_conflict=?,
+               first_observation_unknown=? WHERE id=?""",
+            (decision, "review" if other["identity"] == "review" else target["identity"], note, conflict,
+             target["first_observation_unknown"] or other["first_observation_unknown"], target_id),
+        )
         for column, key in (("work_a", other_id), ("work_b", other_id)):
             db.execute(f"UPDATE OR IGNORE identity_conflict SET {column}=? WHERE {column}=?", (target_id, other_id))
         db.execute("DELETE FROM identity_conflict WHERE work_a=? OR work_b=?", (other_id, other_id))
@@ -669,7 +737,9 @@ class Store:
                              row["journal"], date_basis,
                              PUBMED_URL.format(row["pmid"]), work_id),
                         )
-                added += int(created)
+                if created:
+                    db.execute("UPDATE work SET first_topic_run=? WHERE id=?", (run_id, work_id))
+                    added += 1
                 db.execute("INSERT OR IGNORE INTO discovery(run_id,work_id) VALUES (?,?)", (run_id, work_id))
             db.execute("DELETE FROM staging WHERE run_id=?", (run_id,))
             db.execute(
@@ -749,34 +819,81 @@ class Store:
             seeds = db.execute("SELECT * FROM seed WHERE version=? ORDER BY id", (topic["version"],)).fetchall()
             if not seeds:
                 raise ValueError("请先保存课题种子。")
-            run_id = db.execute(
-                "INSERT INTO citation_run(version,start,end,state) VALUES (?,?,?,'queued')",
-                (topic["version"], topic["start"], topic["end"]),
-            ).lastrowid
-            db.executemany(
-                """INSERT INTO citation_task(run_id,seed_id,source,direction,state)
-                   VALUES (?,?,?,?,'queued')""",
-                ((run_id, seed["id"], source, direction)
-                 for seed in seeds for source in SOURCES for direction in DIRECTIONS),
-            )
-            return run_id
+            return self._enqueue_citation(db, topic, seeds)
+
+    @staticmethod
+    def _enqueue_citation(db, topic, seeds, *, scheduled_at=None):
+        directions = ("forward",) if scheduled_at else DIRECTIONS
+        run_id = db.execute(
+            """INSERT INTO citation_run(version,start,end,state,scheduled_at)
+               VALUES (?,?,?,'queued',?)""",
+            (topic["version"], topic["start"], topic["end"], scheduled_at),
+        ).lastrowid
+        db.executemany(
+            """INSERT INTO citation_task(run_id,seed_id,source,direction,state,tracking_reason)
+               VALUES (?,?,?,?,'queued',?)""",
+            ((run_id, seed["id"], source, direction, seed["tracking_reason"] if scheduled_at else "")
+             for seed in seeds for source in SOURCES for direction in directions),
+        )
+        return run_id
+
+    def schedule_tracking(self, interval, *, now=None):
+        """Admit one due round and return the next deadline as a UTC Unix timestamp."""
+        tick = datetime.now(UTC).timestamp() if now is None else now
+        with self.connection(write=True) as db:
+            schedule = db.execute("SELECT interval_seconds,next_due FROM citation_schedule WHERE id=1").fetchone()
+            # A cadence change may move a future deadline, but an overdue round
+            # keeps its original slot until admitted in the same transaction.
+            if not schedule or (tick < schedule["next_due"] and schedule["interval_seconds"] != interval):
+                deadline = tick + interval
+                db.execute(
+                    """INSERT INTO citation_schedule VALUES (1,?,?)
+                       ON CONFLICT(id) DO UPDATE SET interval_seconds=excluded.interval_seconds,
+                                                     next_due=excluded.next_due""",
+                    (interval, deadline),
+                )
+                return deadline
+            deadline = schedule["next_due"]
+            if tick < deadline or db.execute(
+                "SELECT 1 FROM citation_run WHERE state IN ('queued','running')"
+            ).fetchone():
+                return deadline
+            topic = self.topic(db)
+            if topic:
+                seeds = db.execute(
+                    "SELECT * FROM seed WHERE version=? AND tracking=1 ORDER BY id", (topic["version"],),
+                ).fetchall()
+                if seeds:
+                    scheduled_at = datetime.fromtimestamp(deadline, UTC).isoformat(timespec="milliseconds")
+                    self._enqueue_citation(db, topic, seeds, scheduled_at=scheduled_at)
+            deadline = tick + interval
+            db.execute("UPDATE citation_schedule SET interval_seconds=?,next_due=? WHERE id=1",
+                       (interval, deadline))
+            return deadline
 
     def claim_citation(self):
         with self.connection(write=True) as db:
             row = db.execute(
                 "SELECT * FROM citation_run WHERE state IN ('queued','running') ORDER BY id LIMIT 1").fetchone()
             if row:
-                db.execute("UPDATE citation_run SET state='running' WHERE id=?", (row["id"],))
+                db.execute(
+                    """UPDATE citation_run SET state='running',
+                       started_at=coalesce(started_at,strftime('%Y-%m-%dT%H:%M:%fZ','now')) WHERE id=?""",
+                    (row["id"],),
+                )
             return row
+
+    @staticmethod
+    def _citation_tasks(db, run_id):
+        return db.execute(
+            """SELECT task.*, seed.pmid AS seed_pmid, seed.doi AS seed_doi, seed.title AS seed_title
+               FROM citation_task task JOIN seed ON seed.id=task.seed_id
+               WHERE task.run_id=? ORDER BY task.seed_id, task.source, task.direction""", (run_id,),
+        ).fetchall()
 
     def citation_tasks(self, run_id):
         with self.connection() as db:
-            return db.execute(
-                """SELECT task.*, seed.pmid AS seed_pmid, seed.doi AS seed_doi,
-                          seed.title AS seed_title
-                   FROM citation_task task JOIN seed ON seed.id=task.seed_id
-                   WHERE task.run_id=? ORDER BY task.seed_id, task.source, task.direction""", (run_id,),
-            ).fetchall()
+            return self._citation_tasks(db, run_id)
 
     def save_citation_cursor(self, run_id, seed_id, source, direction, cursor):
         with self.connection(write=True) as db:
@@ -822,7 +939,9 @@ class Store:
         """Resolve staged rows into works and record every discovery path."""
         with self.connection(write=True) as db:
             task = db.execute(
-                """SELECT * FROM citation_task WHERE run_id=? AND seed_id=? AND source=? AND direction=?""",
+                """SELECT task.*, run.scheduled_at FROM citation_task task JOIN citation_run run
+                     ON run.id=task.run_id
+                   WHERE task.run_id=? AND task.seed_id=? AND task.source=? AND task.direction=?""",
                 (run_id, seed_id, source, direction),
             ).fetchone()
             if task["state"] in FINISHED_TASKS:
@@ -840,7 +959,11 @@ class Store:
             for row in rows:
                 record = _StagedRecord(row, source)
                 linked, created = self._resolve(db, record, run_id)
-                new_count += int(created)
+                if created:
+                    if task["scheduled_at"]:
+                        db.execute("UPDATE work SET first_tracking_run=? WHERE id=?", (run_id, linked[0]))
+                    else:
+                        new_count += 1
                 for linked_id in linked:
                     db.execute(
                         """INSERT OR IGNORE INTO citation_path(run_id,work_id,seed_id,source,direction)
@@ -875,10 +998,13 @@ class Store:
                          AND path.direction=citation_task.direction)
                    WHERE run_id=?""", (run_id,),
             )
-            candidates = db.execute(
-                "SELECT count(DISTINCT work_id) FROM citation_path WHERE run_id=?", (run_id,)).fetchone()[0]
-            new_count = db.execute(
-                "SELECT coalesce(sum(new_count),0) FROM citation_task WHERE run_id=?", (run_id,)).fetchone()[0]
+            if run["scheduled_at"]:
+                candidates, new_count = self._tracking_counts(db, run_id)
+            else:
+                candidates = db.execute(
+                    "SELECT count(DISTINCT work_id) FROM citation_path WHERE run_id=?", (run_id,)).fetchone()[0]
+                new_count = db.execute(
+                    "SELECT coalesce(sum(new_count),0) FROM citation_task WHERE run_id=?", (run_id,)).fetchone()[0]
             conflicts = db.execute(
                 "SELECT count(*) FROM identity_conflict WHERE run_id=?", (run_id,)).fetchone()[0]
             error = None
@@ -889,16 +1015,27 @@ class Store:
                 ).fetchone()[0]
                 error = f"{failed} 组查询未完整成功，结果不完整。"
             db.execute(
-                """UPDATE citation_run SET state=?, finished_at=CURRENT_TIMESTAMP, candidates=?,
+                """UPDATE citation_run SET state=?, finished_at=CASE WHEN scheduled_at IS NULL
+                   THEN CURRENT_TIMESTAMP ELSE strftime('%Y-%m-%dT%H:%M:%fZ','now') END, candidates=?,
                    new_count=?, conflict_count=?, error=? WHERE id=?""",
                 (state, candidates, new_count, conflicts, error, run_id),
             )
             return state
 
+    @staticmethod
+    def _tracking_counts(db, run_id):
+        return db.execute(
+            """SELECT count(DISTINCT work.id),
+                      count(DISTINCT CASE WHEN work.first_tracking_run=? THEN work.id END)
+               FROM citation_path JOIN work ON work.id=citation_path.work_id
+               WHERE citation_path.run_id=?""", (run_id, run_id),
+        ).fetchone()
+
     def fail_citation(self, run_id, message):
         with self.connection(write=True) as db:
             db.execute(
-                """UPDATE citation_run SET state='failed', finished_at=CURRENT_TIMESTAMP, error=?
+                """UPDATE citation_run SET state='failed', finished_at=CASE WHEN scheduled_at IS NULL
+                   THEN CURRENT_TIMESTAMP ELSE strftime('%Y-%m-%dT%H:%M:%fZ','now') END, error=?
                    WHERE id=?""", (message, run_id),
             )
 
@@ -916,17 +1053,30 @@ class Store:
                    WHERE run_id=? AND state='failed'""", (run_id,),
             )
 
-    def citation_runs(self, limit=8):
+    def citation_runs(self, limit=8, *, run_id=None):
         with self.connection() as db:
             runs = []
-            for run in db.execute("SELECT * FROM citation_run ORDER BY id DESC LIMIT ?", (limit,)).fetchall():
+            rows = db.execute(
+                """SELECT * FROM citation_run WHERE ? IS NULL OR id=? ORDER BY id DESC LIMIT ?""",
+                (run_id, run_id, -1 if limit is None else limit),
+            ).fetchall()
+            for run in rows:
                 entry = dict(run)
-                entry["tasks"] = [dict(task) for task in db.execute(
-                    """SELECT task.*, seed.pmid AS seed_pmid, seed.title AS seed_title
-                       FROM citation_task task JOIN seed ON seed.id=task.seed_id
-                       WHERE task.run_id=? ORDER BY task.seed_id, task.source, task.direction""",
-                    (run["id"],),
-                ).fetchall()]
+                entry["tasks"] = [dict(task) for task in self._citation_tasks(db, run["id"])]
+                if run["scheduled_at"]:
+                    if run["candidates"] is not None and run["state"] in ("complete", "partial", "failed"):
+                        counts = self._tracking_counts(db, run["id"])
+                        if tuple(counts) != (run["candidates"], run["new_count"]):
+                            entry["finished_counts"] = {"candidates": run["candidates"], "new_count": run["new_count"]}
+                            entry["candidates"], entry["new_count"] = counts
+                    entry["seeds"] = list({
+                        task["seed_id"]: {
+                            "id": task["seed_id"], "pmid": task["seed_pmid"], "doi": task["seed_doi"],
+                            "title": task["seed_title"], "tracking_reason": task["tracking_reason"],
+                        } for task in entry["tasks"]
+                    }.values())
+                    for task in entry["tasks"]:
+                        task.pop("new_count")
                 runs.append(entry)
             return runs
 
@@ -1053,11 +1203,18 @@ class Store:
             active_version = topic["version"] if topic else None
             version = None if history else active_version
             rows = db.execute(
-                """SELECT work.*,
+                f"""SELECT work.*,
                           (SELECT value FROM identifier WHERE work_id=work.id AND kind='pmid') AS pmid,
                           (SELECT value FROM identifier WHERE work_id=work.id AND kind='doi') AS doi,
-                          (SELECT value FROM identifier WHERE work_id=work.id AND kind='source') AS source_key
-                   FROM work WHERE ? IS NULL OR EXISTS (
+                          (SELECT value FROM identifier WHERE work_id=work.id AND kind='source') AS source_key,
+                          first_topic.version AS first_topic_version,
+                          first_tracking.version AS first_tracking_version,
+                          CASE WHEN NOT work.first_observation_unknown
+                               THEN {OBSERVATION_FROM_PATHS} END AS first_observed_at
+                   FROM work
+                   LEFT JOIN run first_topic ON first_topic.id=work.first_topic_run
+                   LEFT JOIN citation_run first_tracking ON first_tracking.id=work.first_tracking_run
+                   WHERE ? IS NULL OR EXISTS (
                        SELECT 1 FROM discovery JOIN run ON run.id=discovery.run_id
                        WHERE discovery.work_id=work.id AND run.version=?
                        UNION ALL
@@ -1082,13 +1239,14 @@ class Store:
             citation_paths = db.execute(
                 """SELECT citation_path.work_id, citation_run.version, citation_run.start, citation_run.end,
                           citation_path.seed_id, citation_path.source, citation_path.direction,
+                          (citation_run.scheduled_at IS NOT NULL) AS scheduled,
                           max(citation_run.id) AS run_id, group_concat(citation_run.id) AS run_ids,
                           seed.pmid AS seed_pmid, seed.title AS seed_title
                    FROM citation_path JOIN citation_run ON citation_run.id=citation_path.run_id
                    JOIN seed ON seed.id=citation_path.seed_id
                    WHERE ? IS NULL OR citation_run.version=?
                    GROUP BY citation_path.work_id, citation_run.version, citation_run.start, citation_run.end,
-                            citation_path.seed_id, citation_path.source, citation_path.direction
+                            citation_path.seed_id, citation_path.source, citation_path.direction, scheduled
                    ORDER BY run_id DESC""",
                 (version, version),
             ).fetchall()
@@ -1106,7 +1264,7 @@ class Store:
                     citation_windows[row["work_id"]] = (row["start"], row["end"], row["run_id"])
                 discoveries.setdefault(row["work_id"], []).append({
                     "kind": "citation", "version": row["version"], "source": row["source"],
-                    "direction": row["direction"], "seed_id": row["seed_id"],
+                    "direction": row["direction"], "seed_id": row["seed_id"], "scheduled": row["scheduled"],
                     "seed_pmid": row["seed_pmid"], "seed_title": row["seed_title"],
                     "start": row["start"], "end": row["end"], "run_id": row["run_id"],
                     "run_ids": sorted(map(int, row["run_ids"].split(","))),
@@ -1115,6 +1273,12 @@ class Store:
             screening = self._triage_for_view(db, active_version, model_version)
             for row in rows:
                 paper = dict(row)
+                if row["first_topic_version"] is not None and (history or row["first_topic_version"] == version):
+                    paper["arrival"] = "topic"
+                elif row["first_tracking_version"] is not None and (history or row["first_tracking_version"] == version):
+                    paper["arrival"] = "tracking"
+                else:
+                    paper["arrival"] = None
                 paper["triage"] = screening.get(row["id"], {"auto": None, "revisions": [], "error": ""})
                 if row["reading_conflict"]:
                     paper["reading_events"] = db.execute(

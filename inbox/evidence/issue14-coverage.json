@@ -17,7 +17,11 @@
       "openalex": 102
     },
     "directions": {
-      "backward": 175,
+      "backward": 103,
+      "forward": 2
+    },
+    "paths_by_direction": {
+      "backward": 181,
       "forward": 2
     },
     "buckets": {

@@ -287,10 +287,10 @@ class CitationClient:
             payload = self._get(url, "OpenAlex 参考文献书目")
             records = tuple(self._openalex_record(work) for work in payload.get("results") or [])
             next_cursor = index + 1 if (index + 1) * OPENALEX_BATCH < len(references) else None
-            truncated = (ref_count is not None and ref_count > len(references)) or (
-                ref_count is not None and ref_count > MAX_RECORDS
-                and (index + 1) * OPENALEX_BATCH >= MAX_RECORDS)
-            if truncated:
+            at_limit = (index + 1) * OPENALEX_BATCH >= MAX_RECORDS
+            truncated = ref_count is not None and ref_count > len(references)
+            if at_limit and next_cursor is not None:
+                truncated = True
                 next_cursor = None
             return Page(records, next_cursor, ref_count, truncated)
         params = {

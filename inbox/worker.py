@@ -32,12 +32,9 @@ def collect(store, client, job):
 
 
 def _outcome(state):
-    total = state.get("total")
     if state.get("truncated"):
         return "truncated"
     if state.get("degraded"):
-        return "incomplete"
-    if total is None or state["fetched"] < total:
         return "incomplete"
     return "complete"
 
@@ -65,6 +62,9 @@ def collect_citations(store, client, run):
                     state["pages"] = state.get("pages", 0) + 1
                     state["fetched"] += len(page.records)
                     if page.total is not None:
+                        if state["total"] is not None and page.total != state["total"]:
+                            state["degraded"] = True
+                            state["note"] = "来源报告总数在分页期间变化，无法核对覆盖。"
                         state["total"] = page.total
                     if page.truncated:
                         state["truncated"] = True

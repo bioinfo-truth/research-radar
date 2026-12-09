@@ -471,8 +471,7 @@ class Store:
         """Fold one compatible work into another, keeping paths and decisions."""
         target = db.execute("SELECT * FROM work WHERE id=?", (target_id,)).fetchone()
         other = db.execute("SELECT * FROM work WHERE id=?", (other_id,)).fetchone()
-        for kind, value in Store._identifiers(db, other_id).items():
-            db.execute("UPDATE identifier SET work_id=? WHERE kind=? AND value=?", (target_id, kind, value))
+        db.execute("UPDATE identifier SET work_id=? WHERE work_id=?", (target_id, other_id))
         for table in ("discovery", "citation_path"):
             db.execute(f"UPDATE OR IGNORE {table} SET work_id=? WHERE work_id=?", (target_id, other_id))
             db.execute(f"DELETE FROM {table} WHERE work_id=?", (other_id,))
@@ -503,7 +502,7 @@ class Store:
         db.execute("DELETE FROM work WHERE id=?", (other_id,))
 
     def _resolve(self, db, record, run_id):
-        """Resolve one source record to a work. Returns (work_id, created, conflict)."""
+        """Return the work IDs reached by this record and whether a work was created."""
         source_value = f"{record.source}:{record.source_key}"
         candidates = []
         for kind, value in (("pmid", record.pmid), ("doi", record.doi), ("source", source_value)):
@@ -513,7 +512,7 @@ class Store:
                     candidates.append(work)
         if not candidates:
             work_id = self._new_work(db, record)
-            return work_id, True, False, [work_id]
+            return [work_id], True
 
         pmids, dois = set(), set()
         for candidate in candidates:
@@ -533,10 +532,11 @@ class Store:
             by_doi = self._find_work(db, "doi", record.doi) if record.doi else None
             target = by_source or by_pmid or by_doi or candidates[0]
             detail = (f"PMID {sorted(pmids)} / DOI {sorted(dois)} 指向不同记录，未合并")
-            for other in candidates:
-                if other["id"] == target["id"]:
-                    continue
-                low, high = sorted((target["id"], other["id"]))
+            candidate_ids = [candidate["id"] for candidate in candidates]
+            peers = [candidate_id for candidate_id in candidate_ids if candidate_id != target["id"]]
+            # A disagreement with one existing work also counts as a conflict.
+            for other_id in peers or [target["id"]]:
+                low, high = sorted((target["id"], other_id))
                 db.execute(
                     """INSERT OR IGNORE INTO identity_conflict(run_id,work_a,work_b,detail)
                        VALUES (?,?,?,?)""", (run_id, low, high, detail),
@@ -550,7 +550,7 @@ class Store:
                               (source_value,)).fetchone():
                 db.execute("INSERT INTO identifier(kind,value,work_id) VALUES ('source',?,?)",
                            (source_value, target["id"]))
-            return target["id"], False, True, [candidate["id"] for candidate in candidates]
+            return candidate_ids, False
 
         target_id = min(candidate["id"] for candidate in candidates)
         for candidate in candidates:
@@ -563,7 +563,7 @@ class Store:
                 db.execute("INSERT INTO identifier(kind,value,work_id) VALUES (?,?,?)",
                            (kind, value, target_id))
         self._merge_metadata(db, db.execute("SELECT * FROM work WHERE id=?", (target_id,)).fetchone(), record)
-        return target_id, False, False, [target_id]
+        return [target_id], False
 
     def complete(self, run_id):
         with self.connection(write=True) as db:
@@ -724,10 +724,14 @@ class Store:
                    WHERE run_id=? AND seed_id=? AND source=? AND direction=? ORDER BY source_key""",
                 (run_id, seed_id, source, direction),
             ).fetchall()
+            if state == "complete" and len(rows) != task["total"]:
+                state = "incomplete"
+                error = ("来源未报告总数，无法核对覆盖。" if task["total"] is None else
+                         f"来源报告 {task['total']} 条，采回 {len(rows)} 个不同来源标识。")
             new_count = 0
             for row in rows:
                 record = _StagedRecord(row, source)
-                work_id, created, conflict, linked = self._resolve(db, record, run_id)
+                linked, created = self._resolve(db, record, run_id)
                 new_count += int(created)
                 for linked_id in linked:
                     db.execute(
@@ -737,10 +741,10 @@ class Store:
             if state == "complete" and not rows:
                 state = "empty"
             db.execute(
-                """UPDATE citation_task SET state=?, error=?, unique_count=?, new_count=?,
+                """UPDATE citation_task SET state=?, error=?, new_count=?,
                    finished_at=CURRENT_TIMESTAMP
                    WHERE run_id=? AND seed_id=? AND source=? AND direction=?""",
-                (state, error, len(rows), new_count, run_id, seed_id, source, direction),
+                (state, error, new_count, run_id, seed_id, source, direction),
             )
 
     def finish_citation(self, run_id):
@@ -756,6 +760,13 @@ class Store:
                 state = "complete"
             else:
                 state = "partial"
+            db.execute(
+                """UPDATE citation_task SET unique_count=(
+                       SELECT count(*) FROM citation_path path WHERE path.run_id=citation_task.run_id
+                         AND path.seed_id=citation_task.seed_id AND path.source=citation_task.source
+                         AND path.direction=citation_task.direction)
+                   WHERE run_id=?""", (run_id,),
+            )
             candidates = db.execute(
                 "SELECT count(DISTINCT work_id) FROM citation_path WHERE run_id=?", (run_id,)).fetchone()[0]
             new_count = db.execute(

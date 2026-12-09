@@ -267,6 +267,21 @@ class CitationTest(unittest.TestCase):
         self.assertEqual(self.run_citations(client)["new_count"], 0)
         self.assertIn("身份冲突待核", page(self.store, "all", "csrf"))
 
+    def test_conflicting_doi_for_one_existing_pmid_is_counted(self):
+        self.add_seed(100)
+        client = FakeCitations()
+        client.add(100, "europepmc", "backward", [{"records": (
+            record("europepmc", "MED:1", pmid="1", doi="10.1000/original"),
+        ), "total": 1}])
+        client.add(100, "openalex", "backward", [{"records": (
+            record("openalex", "W1", pmid="1", doi="10.1000/conflict"),
+        ), "total": 1}])
+        run = self.run_citations(client)
+        self.assertEqual((run["conflict_count"], run["candidates"]), (1, 1))
+        paper = self.store.view("all")[2][0]
+        self.assertEqual((paper["identity"], paper["doi"]), ("review", "10.1000/original"))
+        self.assertIn("10.1000/conflict", paper["identity_note"])
+
     def test_doi_variants_merge_across_sources(self):
         self.add_seed(100)
         self.add_seed(200)
@@ -345,6 +360,33 @@ class CitationTest(unittest.TestCase):
         self.assertEqual(tasks[("openalex", "backward")]["state"], "truncated")
         self.assertEqual(run["new_count"], 2)
 
+    def test_truncated_openalex_reference_list_fetches_all_available_batches(self):
+        self.add_seed(100)
+        references = [f"W{n}" for n in range(80)]
+
+        class TruncatedReferences(FakeCitations):
+            def handle(self, seed, source, direction):
+                return {"work": "W100", "references": references, "ref_count": 100}
+
+            def page(self, source, handle, direction, cursor):
+                if (source, direction) != ("openalex", "backward"):
+                    return Page((), None, 0)
+                return adapter.page(source, handle, direction, cursor)
+
+        def respond(url, label):
+            from urllib.parse import parse_qs, urlsplit
+
+            requested = parse_qs(urlsplit(url).query)["filter"][0].split(":", 1)[1]
+            return {"results": [{"id": f"https://openalex.org/{key}"}
+                                for key in requested.split("|")]}
+
+        adapter = CitationClient(enrich_europepmc=False)
+        adapter._get = respond
+        run = self.run_citations(TruncatedReferences())
+        task = next(t for t in run["tasks"] if (t["source"], t["direction"]) == ("openalex", "backward"))
+        self.assertEqual((task["state"], task["total"], task["fetched"], task["unique_count"]),
+                         ("truncated", 100, 80, 80))
+
     def test_interrupted_page_resumes_without_duplicates(self):
         self.add_seed(100)
         code = """
@@ -400,6 +442,28 @@ collect_citations(store, client, store.claim_citation())
         self.assertEqual(tasks[("europepmc", "backward")]["new_count"], 1)
         self.assertEqual(tasks[("europepmc", "forward")]["state"], "incomplete")
 
+    def test_duplicate_source_rows_on_separate_pages_do_not_hide_coverage_shortfall(self):
+        self.add_seed(100)
+        client = FakeCitations()
+        duplicate = record("openalex", "W1")
+        client.add(100, "openalex", "forward", [{"records": (duplicate,), "total": 2}] * 2)
+        run = self.run_citations(client)
+        task = next(t for t in run["tasks"] if (t["source"], t["direction"]) == ("openalex", "forward"))
+        self.assertEqual((run["state"], task["state"], task["fetched"], task["unique_count"]),
+                         ("partial", "incomplete", 2, 1))
+
+    def test_changing_source_total_during_pagination_is_incomplete(self):
+        self.add_seed(100)
+        client = FakeCitations()
+        client.add(100, "openalex", "forward", [
+            {"records": (record("openalex", "W1"),), "total": 3},
+            {"records": (record("openalex", "W2"),), "total": 2},
+        ])
+        run = self.run_citations(client)
+        task = next(t for t in run["tasks"] if (t["source"], t["direction"]) == ("openalex", "forward"))
+        self.assertEqual((run["state"], task["state"], task["unique_count"]), ("partial", "incomplete", 2))
+        self.assertIn("分页期间变化", task["error"])
+
     def test_repeating_pagination_cursor_is_stopped(self):
         class Looping(FakeCitations):
             def page(self, source, handle, direction, cursor):
@@ -440,16 +504,25 @@ collect_citations(store, client, store.claim_citation())
         ), "total": 1}])
         client.add(200, "openalex", "backward", [{"records": (
             record("openalex", "W1", doi="10.1000/merge", date="2021-05-01"),
-        ), "total": 1}])
+            record("openalex", "W2", doi="10.1000/merge"),
+        ), "total": 2}])
         client.add(300, "europepmc", "backward", [{"records": (
             record("europepmc", "MED:3", pmid="1", doi="10.1000/merge", date="",
                    basis="europepmc:none"),
         ), "total": 1}])
         run = self.run_citations(client)
         self.assertEqual((run["candidates"], run["new_count"]), (1, 2))
+        task = next(t for t in run["tasks"] if t["seed_pmid"] == "200" and t["source"] == "openalex"
+                    and t["direction"] == "backward")
+        self.assertEqual((task["state"], task["fetched"], task["unique_count"]), ("complete", 2, 1))
         paper = self.store.view("all")[2][0]
         self.assertEqual((paper["date"], paper["date_basis"]),
                          ("2021-05-01", "openalex:publication_date"))
+        with self.store.connection() as db:
+            source_ids = {row[0] for row in db.execute(
+                "SELECT value FROM identifier WHERE kind='source' AND work_id=?", (paper["id"],))}
+        self.assertEqual(source_ids, {"europepmc:MED:1", "europepmc:MED:3", "openalex:W1", "openalex:W2"})
+        self.assertEqual(self.run_citations(client)["new_count"], 0)
 
     def test_degraded_metadata_keeps_records_but_reports_incomplete(self):
         self.add_seed(100)

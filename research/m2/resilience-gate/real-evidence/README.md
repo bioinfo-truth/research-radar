@@ -70,3 +70,7 @@ python3 research/m2/resilience-gate/real-evidence/pubmed_probe.py /tmp/rr-m2-pub
 | 正式调度复测、真实 PubMed 枚举及参考差集、Resend 沙盒 | 未运行。分别等待门限和协议冻结、合格参考及授权、Han 的单独明确授权。 |
 
 本轮产物仅为设计与证据核查。M2 正式门禁仍开放，M3 待启动。
+
+## C06 隔离复测与正式门禁准备
+
+调度协议及固定入口已先提交冻结版本。当前环境预检缺少 Docker CLI 和本地 socket，两个档位各两轮均未执行。正确性与耗时均缺证。已获准范围内仍缺可独立对账的 PubMed 冻结参考集，Resend 已形成精确授权单。 [冻结协议](retest/PROTOCOL.md) · [预检回执与三项判定](evidence/retest-preflight/README.md) · [正式门禁授权单](GATE-PREPARATION.md)

@@ -1,0 +1,30 @@
+{
+  "case": "two",
+  "command": [
+    "run.py",
+    "preflight",
+    "--commit",
+    "f518e41e74f8e3ac460764e9d6b050e89f2c130f9945d3f7ab5548cb28d3ee9d",
+    "--output",
+    "/tmp/rr-c06-m2-retest.uoF31JEL"
+  ],
+  "detail": "Docker CLI and local Docker socket are required",
+  "environment": {
+    "host": {
+      "architecture": "x86_64",
+      "controller_python": "3.14.4",
+      "os": "Linux"
+    },
+    "local_cli_available": false,
+    "local_socket_exists": false
+  },
+  "frozen_commit": "f518e41e74f8e3ac460764e9d6b050e89f2c130f9945d3f7ab5548cb28d3ee9d",
+  "input_sha256": {
+    "expected.json": "8dfd168c231f2e6a99ff3c50cfc017c1034540a28a7fcab48accb4d0da262d1f",
+    "fixture.json": "3dcf205403bb2d044c8b577ce53009c4f60d4c98d8a5edaa1e5898c07a45aa0d",
+    "protocol.json": "5cb37c72fe0c00cbd89ab41e180339e64d5fe263f2700baa33330ad5a18c2f2f"
+  },
+  "mode": "preflight",
+  "repeat": 1,
+  "status": "blocked"
+}

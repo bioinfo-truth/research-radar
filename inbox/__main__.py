@@ -1,0 +1,163 @@
+"""Serve the Research Radar inbox on loopback."""
+
+import argparse
+import fcntl
+import logging
+import secrets
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from threading import Thread
+from urllib.parse import parse_qs, urlencode, urlsplit
+
+from .demo import DEMO
+from .pubmed import PubMed
+from .store import Store
+from .web import LABELS, page
+from .worker import Worker
+
+CSS = Path(__file__).with_name("style.css").read_bytes()
+MESSAGES = {"saved": "主题已保存。", "queued": "回溯已排队，请刷新采集记录查看结果。",
+            "retried": "任务已重新排队。", "decided": "筛选决定已保存。", "demo": "已载入公开示例。"}
+
+
+def selected(value):
+    return value if value in LABELS else "all"
+
+
+class InboxServer(ThreadingHTTPServer):
+    def __init__(self, port, store, worker):
+        super().__init__(("127.0.0.1", port), Handler)
+        self.hosts = {f"{host}:{self.server_port}" for host in ("127.0.0.1", "localhost")}
+        self.store = store
+        self.worker = worker
+        self.token = secrets.token_urlsafe(32)
+
+
+class Handler(BaseHTTPRequestHandler):
+    def allowed_host(self):
+        if self.headers.get("Host") in self.server.hosts:
+            return True
+        self.send_error(403)
+        return False
+
+    def send_content(self, body, content_type, status=200):
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Security-Policy",
+                         "default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def render(self, view, message="", error=False):
+        body = page(self.server.store, view, self.server.token, message, error, self.server.worker.interval)
+        self.send_content(body.encode(), "text/html; charset=utf-8", 400 if error else 200)
+
+    def do_GET(self):
+        if not self.allowed_host():
+            return
+        url = urlsplit(self.path)
+        if url.path == "/style.css":
+            self.send_content(CSS, "text/css; charset=utf-8")
+        elif url.path == "/":
+            params = parse_qs(url.query)
+            self.render(selected(params.get("filter", ["all"])[0]),
+                        MESSAGES.get(params.get("notice", [""])[0], ""))
+        else:
+            self.send_error(404)
+
+    def do_POST(self):
+        if not self.allowed_host():
+            return
+        if self.headers.get_content_type() != "application/x-www-form-urlencoded":
+            self.send_error(415)
+            return
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+            if not 0 < size <= 40000:
+                raise ValueError
+            values = parse_qs(self.rfile.read(size).decode(), max_num_fields=16, errors="strict")
+            data = {key: items[0] for key, items in values.items()}
+        except ValueError:
+            self.send_error(400)
+            return
+        if not secrets.compare_digest(data.get("csrf", "").encode(), self.server.token.encode()):
+            self.send_error(403)
+            return
+
+        view = selected(data.get("filter", "all"))
+        store = self.server.store
+        try:
+            path = urlsplit(self.path).path
+            if path == "/topic":
+                store.save(data, expected_version=int(data["version"]))
+                notice = "saved"
+            elif path == "/demo":
+                store.save(DEMO, expected_version=0)
+                notice = "demo"
+            elif path == "/backfill":
+                store.enqueue("backfill", expected_version=int(data["version"]))
+                notice = "queued"
+            elif path == "/retry":
+                store.retry(int(data["run_id"]))
+                notice = "retried"
+            elif path == "/decision":
+                store.decide(data["pmid"], data["decision"])
+                notice = "decided"
+            else:
+                self.send_error(404)
+                return
+        except KeyError:
+            self.send_error(400)
+            return
+        except ValueError as error:
+            self.render(view, str(error), error=True)
+            return
+        self.server.worker.wake.set()
+        self.send_response(303)
+        self.send_header("Location", "/?" + urlencode({"filter": view, "notice": notice}))
+        self.end_headers()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--db", type=Path, default=Path(".rr-inbox/inbox.sqlite3"))
+    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--interval-seconds", type=int, default=0, help="enable periodic checks (0 disables)")
+    parser.add_argument("--demo", action="store_true", help="save the public example topic in a new inbox")
+    options = parser.parse_args()
+    if options.interval_seconds < 0 or not 0 <= options.port <= 65535:
+        parser.error("invalid interval or port")
+    options.db = options.db.expanduser().resolve()
+    options.db.parent.mkdir(parents=True, exist_ok=True)
+    with options.db.with_suffix(options.db.suffix + ".lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            parser.error("another inbox process is using this database")
+        store = Store(options.db)
+        if options.demo:
+            with store.connection() as db:
+                initial = not store.topic(db)
+            if initial:
+                store.save(DEMO, expected_version=0)
+        worker = Worker(store, PubMed(), options.interval_seconds)
+        with InboxServer(options.port, store, worker) as server:
+            thread = Thread(target=worker.run, daemon=True, name="pubmed-worker")
+            thread.start()
+            print(f"Research Radar: http://127.0.0.1:{server.server_port}/", flush=True)
+            try:
+                server.serve_forever()
+            except KeyboardInterrupt:
+                pass
+            finally:
+                worker.stop.set()
+                worker.wake.set()
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO)
+    main()

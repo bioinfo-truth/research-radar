@@ -1,13 +1,16 @@
 """HTML for the local, single-user inbox."""
 
 import json
+from collections import Counter
 from datetime import date
 from html import escape
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode, urlsplit
 
 from .pubmed import ONE_DAY
+from .triage import CATEGORIES, RELEVANCE, TIERS
 
 LABELS = {"pending": "待筛", "included": "收录", "skipped": "略过"}
+FILTERS = {"all": "全部", **TIERS, **LABELS}
 STATES = {"queued": "排队", "running": "采集中", "complete": "完成", "failed": "失败"}
 TASK_STATES = {"queued": "排队", "running": "采集中", "complete": "完成", "empty": "空结果",
                "incomplete": "覆盖不足", "truncated": "截断", "failed": "失败"}
@@ -203,7 +206,71 @@ def run_history(runs, token):
     return '<ol class="runs">' + "".join(entries) + "</ol>" if entries else '<p class="muted">暂无采集记录。</p>'
 
 
-def article(paper, paths, selected, token, history):
+def effective_tier(paper):
+    triage = paper["triage"]
+    revisions = {(row["tier"], row["reason"]) for row in triage["revisions"]}
+    if revisions:
+        return next(iter(revisions))[0] if len(revisions) == 1 else "review"
+    return triage["auto"]["tier"] if triage["auto"] else "review"
+
+
+def recommendation(paper, selected, token, history, version):
+    screening = paper["triage"]
+    automatic = screening["auto"]
+    revisions = {(row["tier"], row["reason"]) for row in screening["revisions"]}
+    tier = effective_tier(paper)
+    source = "人工修订" if revisions else "自动初筛"
+    reason = automatic["reason"] if automatic else "初筛结果待生成，刷新后查看。"
+    if len(revisions) > 1:
+        reason = "归并后有多条不同的人工修订，请核对并选定当前建议。"
+    elif revisions:
+        reason = next(iter(revisions))[1]
+    alternatives = "".join(
+        f"<li>{TIERS[row['tier']]} · {escape(row['reason'])} · 主题 v{row['version']} · 原条目 {row['origin_id']}</li>"
+        for row in screening["revisions"])
+    evidence = ""
+    if automatic:
+        engine = automatic["engine"]
+        label = f"本机模型（{engine.split(':', 1)[1]}）" if engine.startswith("local-chat") else f"离线题名规则（{engine}）"
+        evidence = (
+            f"<p>{escape(label)} · 主题 v{automatic['version']} · "
+            f"{RELEVANCE[automatic['relevance']]} · {CATEGORIES[automatic['category']]} · 依据为题名</p>"
+        )
+        if revisions:
+            evidence += f"<p>自动建议为{TIERS[automatic['tier']]}。{escape(automatic['reason'])}</p>"
+    model = screening.get("model")
+    if model and not model["error"]:
+        judgment = json.loads(model["basis"]).get("model_judgment", {})
+        raw_relevance = RELEVANCE.get(judgment.get("relevance"), RELEVANCE["unknown"])
+        raw_category = CATEGORIES.get(judgment.get("category"), CATEGORIES["unknown"])
+        model_reason = "" if model is automatic else f"。{escape(model['reason'])}"
+        evidence += (f"<p>模型原始判断为{raw_relevance} · {raw_category}，"
+                     f"核证后为{TIERS[model['tier']]}{model_reason}</p>")
+    failure = f'<p class="conflict">{escape(screening["error"])}</p>' if screening["error"] else ""
+    choices = "".join(f'<option value="{key}">{label}</option>' for key, label in TIERS.items())
+    form = ""
+    if version:
+        reset = '<button class="quiet compact" name="reset" value="1">恢复自动建议</button>' if revisions else ""
+        form = f"""
+          <form action="/triage" method="post">
+            {token}{hidden("work", paper["id"])}{hidden("version", version)}
+            {hidden("filter", selected)}{hidden("scope", "history" if history else "current")}
+            <label>阅读建议 <select name="tier">{choices}</select></label>
+            <label>理由 <input name="reason" maxlength="1200"></label>
+            <button class="quiet compact">保存修订</button>{reset}
+          </form>"""
+    return f"""
+      <div class="recommendation">
+        <p><strong>{TIERS[tier]}</strong> · {source} · {escape(reason)}</p>
+        {evidence}{failure}
+        <details><summary>修订建议</summary>
+          {f"<ul>{alternatives}</ul>" if alternatives else ""}
+          {form}
+        </details>
+      </div>"""
+
+
+def article(paper, paths, selected, token, history, version):
     work_id = paper["id"]
     identifiers = " · ".join(value for value in (
         f'PMID {escape(paper["pmid"])}' if paper["pmid"] else "",
@@ -216,17 +283,18 @@ def article(paper, paths, selected, token, history):
     status = paper["decision"]
     buttons = []
     for choice, label in LABELS.items():
-        if choice != status:
+        if choice != status or paper["reading_conflict"]:
             text = "恢复待筛" if choice == "pending" else label
             buttons.append(f'<button class="quiet compact" name="decision" value="{choice}">{text}</button>')
     trail = []
     for row in paths:
+        run_ids = "、".join(map(str, row["run_ids"]))
         if row["kind"] == "pubmed":
-            trail.append(f'PubMed 检索 · {KINDS[row["run_kind"]]} · v{row["version"]} · {window(row)}')
+            trail.append(f'PubMed 检索 · {KINDS[row["run_kind"]]} · v{row["version"]} · {window(row)} · 轮次 {run_ids}')
         else:
             seed = row["seed_pmid"] or row["seed_title"]
             trail.append(f'{SOURCES[row["source"]]} · {DIRECTIONS[row["direction"]]} · '
-                         f'种子 {escape(str(seed))} · v{row["version"]} · {cited_window(row)}')
+                         f'种子 {escape(str(seed))} · v{row["version"]} · {cited_window(row)} · 轮次 {run_ids}')
     other = ""
     if len(trail) > 1:
         items = "".join(f"<li>{value}</li>" for value in trail[1:])
@@ -242,21 +310,35 @@ def article(paper, paths, selected, token, history):
     conflict = ""
     if paper["identity"] == "review":
         conflict = f'<p class="conflict">身份冲突待核：{escape(paper["identity_note"] or "标识指向不一致")}</p>'
-    href = escape(paper["url"] or (
-        f'https://doi.org/{paper["doi"]}' if paper["doi"] else
-        f'https://pubmed.ncbi.nlm.nih.gov/{paper["pmid"]}/' if paper["pmid"] else "#"))
+    href = paper["url"]
+    if paper["doi"]:
+        href = "https://doi.org/" + quote(paper["doi"], safe="/")
+    elif paper["pmid"]:
+        href = "https://pubmed.ncbi.nlm.nih.gov/" + quote(paper["pmid"], safe="") + "/"
+    try:
+        valid_link = urlsplit(href).scheme in ("http", "https")
+    except ValueError:
+        valid_link = False
+    title = escape(paper["title"] or "（来源未提供题名）")
+    heading = f'<a href="{escape(href)}">{title}</a>' if valid_link else title
+    reading_conflict = ""
+    if paper["reading_conflict"]:
+        choices = "、".join(f'原条目 {row["origin_id"]} {LABELS[row["decision"]]}' for row in paper["reading_events"])
+        reading_conflict = f'<p class="conflict">既有阅读决定有冲突，请重新选择。{choices}</p>'
     return f"""
       <li class="paper">
         <div class="paper-copy">
-          <h3><a href="{href}">{escape(paper["title"] or "（来源未提供题名）")}</a></h3>
+          <h3>{heading}</h3>
           <p class="metadata">{date_text}{basis}{journal} · {identifiers}</p>
           <p class="badges">{"".join(badges)}</p>
           {conflict}
+          {recommendation(paper, selected, token, history, version)}
           <p class="path">{trail[0] if trail else "来源路径未记录"}</p>
           {other}
         </div>
         <div class="triage">
           <span class="decision {status}">{LABELS[status]}</span>
+          {reading_conflict}
           <form action="/decision" method="post">
             {token}{hidden("work", work_id)}{hidden("filter", selected)}
             {hidden("scope", "history" if history else "current")}
@@ -267,8 +349,9 @@ def article(paper, paths, selected, token, history):
     """
 
 
-def page(store, selected, csrf, message="", error=False, interval=0, *, history=False):
-    topic, counts, papers, runs, paths, collected = store.view(selected, history=history)
+def page(store, selected, csrf, message="", error=False, interval=0, *, history=False,
+         model_version=None, offline=False):
+    topic, counts, papers, runs, paths, collected = store.view("all", history=history, model_version=model_version)
     seeds = store.seeds() if topic else []
     citation_runs = store.citation_runs()
     token = hidden("csrf", csrf)
@@ -282,7 +365,7 @@ def page(store, selected, csrf, message="", error=False, interval=0, *, history=
     active = any(run["state"] in ("queued", "running") for run in runs) or any(
         run["state"] in ("queued", "running") for run in citation_runs)
     start = ""
-    if topic and not history:
+    if topic and not history and not offline:
         disabled = "disabled" if active else ""
         start = f"""
           <form action="/backfill" method="post">
@@ -291,7 +374,7 @@ def page(store, selected, csrf, message="", error=False, interval=0, *, history=
           </form>
         """
     citation = ""
-    if topic and not history:
+    if topic and not history and not offline:
         disabled = "disabled" if active or not seeds else ""
         citation = f"""
           <form action="/citations" method="post">
@@ -303,8 +386,9 @@ def page(store, selected, csrf, message="", error=False, interval=0, *, history=
     if message:
         alert = f'<p role="status" class="notice {"error" if error else ""}">{escape(message)}</p>'
     filters = []
-    for key, label in {"all": "全部", **LABELS}.items():
-        number = sum(counts.values()) if key == "all" else counts.get(key, 0)
+    tier_counts = Counter(effective_tier(paper) for paper in papers)
+    for key, label in FILTERS.items():
+        number = len(papers) if key == "all" else tier_counts.get(key, 0) if key in TIERS else counts.get(key, 0)
         current = 'aria-current="page"' if selected == key else ""
         href = escape(inbox_url(key, history=history))
         filters.append(f'<a href="{href}" {current}>{label} <span>{number}</span></a>')
@@ -313,7 +397,11 @@ def page(store, selected, csrf, message="", error=False, interval=0, *, history=
         current = 'aria-current="page"' if history == cumulative else ""
         href = escape(inbox_url(history=cumulative))
         scopes.append(f'<a href="{href}" {current}>{label}</a>')
-    rows = "".join(article(p, paths[p["id"]], selected, token, history) for p in papers)
+    visible = [p for p in papers if selected in ("all", p["decision"], effective_tier(p))]
+    rank = {tier: index for index, tier in enumerate(TIERS)}
+    visible.sort(key=lambda paper: rank[effective_tier(paper)])
+    rows = "".join(article(p, paths.get(p["id"], ()), selected, token, history,
+                           topic["version"] if topic else None) for p in visible)
     if rows:
         inbox = f'<ul class="paper-list">{rows}</ul>'
     else:
@@ -335,6 +423,21 @@ def page(store, selected, csrf, message="", error=False, interval=0, *, history=
     demo = ""
     if not topic:
         demo = f'<form action="/demo" method="post">{token}<button class="quiet">载入公开示例</button></form>'
+    screening = ""
+    if topic:
+        status = "已配置本机模型，处理中的条目先显示离线题名规则，可刷新查看进度。"
+        if not model_version:
+            status = "当前未配置本机模型。页面标明已保存的模型判断或离线题名规则。"
+        if offline:
+            status += " 离线试用已暂停网络采集。"
+        retry = ""
+        if model_version or any(p["triage"]["error"] for p in papers):
+            retry = f"""<form action="/triage-retry" method="post">
+                {token}{hidden("version", topic["version"])}{hidden("filter", selected)}
+                {hidden("scope", "history" if history else "current")}
+                <button class="quiet compact">重试失败的初筛</button>
+              </form>"""
+        screening = f'<div class="scope-hint">{status} <a href="{refresh}">刷新</a>{retry}</div>'
     return f"""<!doctype html>
 <html lang="zh-Hans">
 <head>
@@ -358,6 +461,7 @@ def page(store, selected, csrf, message="", error=False, interval=0, *, history=
       <section class="inbox" aria-labelledby="inbox-title">
         <header class="inbox-heading"><h2 id="inbox-title">{heading}</h2><nav aria-label="筛选状态">{"".join(filters)}</nav></header>
         {hint}
+        {screening}
         {inbox}
       </section>
       <aside aria-label="配置及采集记录">

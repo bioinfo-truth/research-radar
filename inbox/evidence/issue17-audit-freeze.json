@@ -1,0 +1,52 @@
+{
+  "frozen_at_utc": "2026-12-09T14:33:17+00:00",
+  "selection": "First 12 eligible IDs per source sorted by SHA-256 of salt:source:id",
+  "salt": "research-radar-17-frozen-audit-v1",
+  "excluded_pmids": [
+    "42860401",
+    "43034047",
+    "43109530",
+    "30644982",
+    "42998368"
+  ],
+  "independent_holdout": null,
+  "limitation": "Both frozen candidate pools were previously screened for #13/#14; no independent labels or separately sourced known positives are frozen.",
+  "inputs": {
+    "pubmed": {
+      "sha256": "f90d15878fb843710dfe0731b56863de386c6f9442fa6e49f98413fe2cac6ed5",
+      "candidates": 62,
+      "sample": [
+        "pmid:42906827",
+        "pmid:42949032",
+        "pmid:42932232",
+        "pmid:42948400",
+        "pmid:42940367",
+        "pmid:42819218",
+        "pmid:43099698",
+        "pmid:42843354",
+        "pmid:43039302",
+        "pmid:42745024",
+        "pmid:42929464",
+        "pmid:43071704"
+      ]
+    },
+    "citations": {
+      "sha256": "4a2a986ffd7c9045e9f258130aad6d988e6b40ca50f7ebc8f616946047c9c2ff",
+      "candidates": 105,
+      "sample": [
+        "pmid:37094824",
+        "pmid:40510115",
+        "pmid:29052237",
+        "pmid:36109636",
+        "pmid:26020571",
+        "pmid:30899209",
+        "pmid:22722865",
+        "pmid:38368394",
+        "pmid:21765408",
+        "pmid:19923578",
+        "pmid:32388604",
+        "pmid:31142855"
+      ]
+    }
+  }
+}

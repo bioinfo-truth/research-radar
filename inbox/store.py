@@ -6,8 +6,11 @@ import sqlite3
 from collections import Counter
 from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
+from types import SimpleNamespace
 
 from .pubmed import BATCH_SIZE, ONE_DAY
+from .triage import TIERS, VERSION, screen
+from .triage_model import InvalidJudgment, ModelUnavailable
 
 FIELDS = ("name", "scope", "criteria", "query", "start", "end")
 PUBMED_URL = "https://pubmed.ncbi.nlm.nih.gov/{}/"
@@ -174,7 +177,50 @@ SCHEMA = (
         created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
         UNIQUE (run_id, work_a, work_b, detail)
     )""",
+    """CREATE TABLE IF NOT EXISTS work_alias (
+        old_id INTEGER PRIMARY KEY,
+        work_id INTEGER NOT NULL REFERENCES work
+    )""",
+    """CREATE TABLE IF NOT EXISTS reading_event (
+        id INTEGER PRIMARY KEY,
+        work_id INTEGER NOT NULL REFERENCES work,
+        origin_id INTEGER NOT NULL,
+        decision TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )""",
+    """CREATE TABLE IF NOT EXISTS triage_revision (
+        id INTEGER PRIMARY KEY,
+        work_id INTEGER NOT NULL REFERENCES work,
+        origin_id INTEGER NOT NULL,
+        version INTEGER NOT NULL REFERENCES topic,
+        tier TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        active INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )""",
+    """CREATE INDEX IF NOT EXISTS triage_revision_by_work ON triage_revision(work_id, active)""",
+    """CREATE TABLE IF NOT EXISTS triage_result (
+        work_id INTEGER NOT NULL REFERENCES work,
+        version INTEGER NOT NULL REFERENCES topic,
+        engine TEXT NOT NULL,
+        title TEXT NOT NULL,
+        identity TEXT NOT NULL,
+        tier TEXT NOT NULL,
+        relevance TEXT NOT NULL,
+        category TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        basis TEXT NOT NULL,
+        error TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY(work_id, version, engine, title, identity)
+    )""",
 )
+
+CURRENT_WORKS = """SELECT work_id FROM discovery JOIN run ON run.id=discovery.run_id
+                   WHERE run.version=?
+                   UNION
+                   SELECT work_id FROM citation_path JOIN citation_run ON citation_run.id=citation_path.run_id
+                   WHERE citation_run.version=?"""
 
 
 def validate_topic(fields):
@@ -227,9 +273,9 @@ class Store:
         try:
             db.execute("PRAGMA journal_mode=WAL")
             db.execute("PRAGMA foreign_keys=ON")
+            db.execute("BEGIN IMMEDIATE")
             legacy = db.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='paper'").fetchone()
-            db.execute("BEGIN IMMEDIATE")
             if legacy:
                 db.execute("ALTER TABLE paper RENAME TO paper_legacy")
                 if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='discovery'").fetchone():
@@ -238,7 +284,11 @@ class Store:
                 db.execute(statement)
             if legacy:
                 self._migrate_legacy(db)
-            db.execute("PRAGMA user_version=2")
+            if "doi" not in {row["name"] for row in db.execute("PRAGMA table_info(staging)")}:
+                db.execute("ALTER TABLE staging ADD COLUMN doi TEXT")
+            if "reading_conflict" not in {row["name"] for row in db.execute("PRAGMA table_info(work)")}:
+                db.execute("ALTER TABLE work ADD COLUMN reading_conflict INTEGER NOT NULL DEFAULT 0")
+            db.execute("PRAGMA user_version=3")
             db.commit()
         except Exception:
             db.rollback()
@@ -420,8 +470,8 @@ class Store:
 
     def stage(self, run_id, offset, papers, sha):
         with self.connection(write=True) as db:
-            db.executemany("INSERT INTO staging VALUES (?,?,?,?,?,?)", (
-                (run_id, p.pmid, p.title, p.date, p.sort_date, p.journal) for p in papers
+            db.executemany("INSERT INTO staging(run_id,pmid,title,date,sort_date,journal,doi) VALUES (?,?,?,?,?,?,?)", (
+                (run_id, p.pmid, p.title, p.date, p.sort_date, p.journal, normalize_doi(p.doi)) for p in papers
             ))
             db.execute("INSERT INTO batch VALUES (?,?,?)", (run_id, offset, sha))
             db.execute("UPDATE run SET next_offset=? WHERE id=?", (offset + len(papers), run_id))
@@ -440,17 +490,22 @@ class Store:
 
     def _new_work(self, db, record):
         work_id = db.execute(
-            """INSERT INTO work(title,date,date_basis,sort_date,journal,url)
-               VALUES (?,?,?,?,?,?)""",
+            """INSERT INTO work(id,title,date,date_basis,sort_date,journal,url)
+               VALUES ((SELECT coalesce(max(id),0)+1 FROM
+                   (SELECT id FROM work UNION ALL SELECT old_id AS id FROM work_alias)),?,?,?,?,?,?)""",
             (record.title, record.date, record.date_basis, record.sort_date,
              record.journal, record.url),
         ).lastrowid
         for kind, value in (("pmid", record.pmid), ("doi", record.doi),
-                            ("source", f"{record.source}:{record.source_key}")):
+                            ("source", self._source_value(record))):
             if value:
                 db.execute("INSERT INTO identifier(kind,value,work_id) VALUES (?,?,?)",
                            (kind, value, work_id))
         return work_id
+
+    @staticmethod
+    def _source_value(record):
+        return f"{record.source}:{record.source_key}" if record.source_key else None
 
     @staticmethod
     def _merge_metadata(db, work, record):
@@ -471,6 +526,15 @@ class Store:
         """Fold one compatible work into another, keeping paths and decisions."""
         target = db.execute("SELECT * FROM work WHERE id=?", (target_id,)).fetchone()
         other = db.execute("SELECT * FROM work WHERE id=?", (other_id,)).fetchone()
+        for work in (target, other):
+            Store._remember_reading(db, work)
+        decided = {row[0] for row in db.execute(
+            "SELECT DISTINCT work_id FROM reading_event WHERE work_id IN (?,?)", (target_id, other_id))}
+        for table in ("reading_event", "triage_revision", "triage_result"):
+            db.execute(f"UPDATE OR IGNORE {table} SET work_id=? WHERE work_id=?", (target_id, other_id))
+            db.execute(f"DELETE FROM {table} WHERE work_id=?", (other_id,))
+        db.execute("UPDATE work_alias SET work_id=? WHERE work_id=?", (target_id, other_id))
+        db.execute("INSERT INTO work_alias VALUES (?,?)", (other_id, target_id))
         db.execute("UPDATE identifier SET work_id=? WHERE work_id=?", (target_id, other_id))
         for table in ("discovery", "citation_path"):
             db.execute(f"UPDATE OR IGNORE {table} SET work_id=? WHERE work_id=?", (target_id, other_id))
@@ -486,24 +550,24 @@ class Store:
         )
         note = target["identity_note"]
         decision = target["decision"]
-        if decision == "pending" and other["decision"] != "pending":
+        conflict = target["reading_conflict"] or other["reading_conflict"]
+        if target_id not in decided:
             decision = other["decision"]
-        elif decision != "pending" and other["decision"] not in ("pending", decision):
-            note = (note + " " if note else "") + "合并时筛选决定不一致，保留较早决定，需复核。"
-            decision = target["decision"]
+        elif other_id in decided and other["decision"] != decision:
+            conflict = True
         if other["identity"] == "review" and other["identity_note"]:
             note = (note + " " if note else "") + other["identity_note"]
-        db.execute("UPDATE work SET decision=?,identity=?,identity_note=? WHERE id=?", (
-            decision, "review" if other["identity"] == "review" else target["identity"], note, target_id,
+        db.execute("UPDATE work SET decision=?,identity=?,identity_note=?,reading_conflict=? WHERE id=?", (
+            decision, "review" if other["identity"] == "review" else target["identity"], note, conflict, target_id,
         ))
         for column, key in (("work_a", other_id), ("work_b", other_id)):
             db.execute(f"UPDATE OR IGNORE identity_conflict SET {column}=? WHERE {column}=?", (target_id, other_id))
         db.execute("DELETE FROM identity_conflict WHERE work_a=? OR work_b=?", (other_id, other_id))
         db.execute("DELETE FROM work WHERE id=?", (other_id,))
 
-    def _resolve(self, db, record, run_id):
+    def _resolve(self, db, record, run_id=None):
         """Return the work IDs reached by this record and whether a work was created."""
-        source_value = f"{record.source}:{record.source_key}"
+        source_value = self._source_value(record)
         candidates = []
         for kind, value in (("pmid", record.pmid), ("doi", record.doi), ("source", source_value)):
             if value:
@@ -527,7 +591,7 @@ class Store:
             dois.add(record.doi)
 
         if len(pmids) > 1 or len(dois) > 1:
-            by_source = self._find_work(db, "source", source_value)
+            by_source = self._find_work(db, "source", source_value) if source_value else None
             by_pmid = self._find_work(db, "pmid", record.pmid) if record.pmid else None
             by_doi = self._find_work(db, "doi", record.doi) if record.doi else None
             target = by_source or by_pmid or by_doi or candidates[0]
@@ -535,7 +599,7 @@ class Store:
             candidate_ids = [candidate["id"] for candidate in candidates]
             peers = [candidate_id for candidate_id in candidate_ids if candidate_id != target["id"]]
             # A disagreement with one existing work also counts as a conflict.
-            for other_id in peers or [target["id"]]:
+            for other_id in (peers or [target["id"]]) if run_id is not None else ():
                 low, high = sorted((target["id"], other_id))
                 db.execute(
                     """INSERT OR IGNORE INTO identity_conflict(run_id,work_a,work_b,detail)
@@ -546,7 +610,7 @@ class Store:
                     "UPDATE work SET identity='review', identity_note=? WHERE id=?",
                     (detail, candidate["id"]),
                 )
-            if not db.execute("SELECT 1 FROM identifier WHERE kind='source' AND value=?",
+            if source_value and not db.execute("SELECT 1 FROM identifier WHERE kind='source' AND value=?",
                               (source_value,)).fetchone():
                 db.execute("INSERT INTO identifier(kind,value,work_id) VALUES ('source',?,?)",
                            (source_value, target["id"]))
@@ -562,7 +626,8 @@ class Store:
             ).fetchone():
                 db.execute("INSERT INTO identifier(kind,value,work_id) VALUES (?,?,?)",
                            (kind, value, target_id))
-        self._merge_metadata(db, db.execute("SELECT * FROM work WHERE id=?", (target_id,)).fetchone(), record)
+        if record.source != "pubmed":
+            self._merge_metadata(db, db.execute("SELECT * FROM work WHERE id=?", (target_id,)).fetchone(), record)
         return [target_id], False
 
     def complete(self, run_id):
@@ -576,18 +641,19 @@ class Store:
                 raise RuntimeError("书目批次尚未完整。")
             added = changed = 0
             for row in staged:
-                work = self._find_work(db, "pmid", row["pmid"])
                 basis = "pubmed:pubdate"
+                record = SimpleNamespace(**{**dict(row), "source": "pubmed", "source_key": None,
+                                            "date_basis": basis, "url": PUBMED_URL.format(row["pmid"])})
+                linked, created = self._resolve(db, record)
+                work = self._find_work(db, "pmid", row["pmid"])
                 if work is None:
-                    work_id = db.execute(
-                        """INSERT INTO work(title,date,date_basis,sort_date,journal,url,decision)
-                           VALUES (?,?,?,?,?,?,'pending')""",
-                        (row["title"], row["date"], basis, row["sort_date"], row["journal"],
-                         PUBMED_URL.format(row["pmid"])),
-                    ).lastrowid
-                    db.execute("INSERT INTO identifier(kind,value,work_id) VALUES ('pmid',?,?)",
-                               (row["pmid"], work_id))
-                    added += 1
+                    # The DOI pointed to a work with another PMID. Preserve the
+                    # search hit under its own PMID and expose the conflicting IDs.
+                    note, = db.execute("SELECT identity_note FROM work WHERE id=?", (linked[0],)).fetchone()
+                    record.doi = None
+                    work_id = self._new_work(db, record)
+                    db.execute("UPDATE work SET identity='review',identity_note=? WHERE id=?", (note, work_id))
+                    created = True
                 else:
                     work_id = work["id"]
                     if (work["title"], work["date"], work["sort_date"], work["journal"]) != (
@@ -599,9 +665,11 @@ class Store:
                         db.execute(
                             """UPDATE work SET title=?,date=?,sort_date=?,journal=?,date_basis=?,
                                url=? WHERE id=?""",
-                            (row["title"], date_value, row["sort_date"], row["journal"], date_basis,
+                            (row["title"], date_value, work["sort_date"] if date_basis != basis else row["sort_date"],
+                             row["journal"], date_basis,
                              PUBMED_URL.format(row["pmid"]), work_id),
                         )
+                added += int(created)
                 db.execute("INSERT OR IGNORE INTO discovery(run_id,work_id) VALUES (?,?)", (run_id, work_id))
             db.execute("DELETE FROM staging WHERE run_id=?", (run_id,))
             db.execute(
@@ -620,12 +688,52 @@ class Store:
                 "UPDATE run SET state='failed', finished_at=CURRENT_TIMESTAMP,error=? WHERE id=?", (message, run_id),
             )
 
+    @staticmethod
+    def _work(db, work_id):
+        work = db.execute("SELECT * FROM work WHERE id=? OR id=(SELECT work_id FROM work_alias WHERE old_id=?)",
+                          (work_id, work_id)).fetchone()
+        if work is None:
+            raise ValueError("找不到这篇文献。")
+        return work
+
+    @staticmethod
+    def _remember_reading(db, work):
+        if work["decision"] != "pending" and not db.execute(
+                "SELECT 1 FROM reading_event WHERE work_id=?", (work["id"],)).fetchone():
+            db.execute("INSERT INTO reading_event(work_id,origin_id,decision) VALUES (?,?,?)",
+                       (work["id"], work["id"], work["decision"]))
+
     def decide(self, work_id, decision):
         if decision not in ("pending", "included", "skipped"):
             raise ValueError("无效筛选决定。")
         with self.connection(write=True) as db:
-            if not db.execute("UPDATE work SET decision=? WHERE id=?", (decision, int(work_id))).rowcount:
-                raise ValueError("找不到这篇文献。")
+            work = self._work(db, int(work_id))
+            if work["decision"] == decision and not work["reading_conflict"]:
+                return
+            self._remember_reading(db, work)
+            db.execute("INSERT INTO reading_event(work_id,origin_id,decision) VALUES (?,?,?)",
+                       (work["id"], int(work_id), decision))
+            db.execute("UPDATE work SET decision=?,reading_conflict=0 WHERE id=?", (decision, work["id"]))
+
+    def revise_triage(self, work_id, version, tier, reason):
+        reason = reason.strip()
+        if tier != "auto" and (tier not in TIERS or not reason or len(reason.encode()) > 1200):
+            raise ValueError("修订需要阅读建议和 1 至 1200 字节的理由。")
+        with self.connection(write=True) as db:
+            current = self.topic(db)
+            if current is None or current["version"] != version:
+                raise ValueError("主题版本已更新，请重新打开后修订。")
+            work = self._work(db, int(work_id))
+            active = db.execute("SELECT tier,reason FROM triage_revision WHERE work_id=? AND active",
+                                (work["id"],)).fetchall()
+            if active and {(row["tier"], row["reason"]) for row in active} == {(tier, reason)}:
+                return
+            db.execute("UPDATE triage_revision SET active=0 WHERE work_id=?", (work["id"],))
+            if tier != "auto":
+                db.execute(
+                    "INSERT INTO triage_revision(work_id,origin_id,version,tier,reason) VALUES (?,?,?,?,?)",
+                    (work["id"], int(work_id), version, tier, reason),
+                )
 
     def enqueue_citation(self, *, expected_version=None):
         with self.connection(write=True) as db:
@@ -822,7 +930,124 @@ class Store:
                 runs.append(entry)
             return runs
 
-    def view(self, decision, *, history=False):
+    @staticmethod
+    def _screening_inputs(db, version, engine, history, *, limit=None):
+        return db.execute(
+            f"""SELECT id,title,identity FROM work
+                WHERE (? OR id IN ({CURRENT_WORKS}))
+                AND NOT EXISTS (SELECT 1 FROM triage_result r WHERE r.work_id=work.id
+                    AND r.version=? AND r.engine=? AND r.title=work.title AND r.identity=work.identity)
+                ORDER BY sort_date DESC,id DESC LIMIT ?""",
+            (history, version, version, version, engine, limit if limit is not None else -1),
+        ).fetchall()
+
+    @staticmethod
+    def _save_triage(db, work, version, engine, result, error=""):
+        tier, relevance, category, reason, basis = result
+        db.execute(
+            """INSERT OR IGNORE INTO triage_result
+               (work_id,version,engine,title,identity,tier,relevance,category,reason,basis,error)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+            (work["id"], version, engine, work["title"], work["identity"],
+             tier, relevance, category, reason, json.dumps(basis, ensure_ascii=False), error),
+        )
+
+    def refresh_triage(self, *, history=False):
+        """Fill missing deterministic recommendations without invoking a model."""
+        with self.connection() as db:
+            topic = self.topic(db)
+            if not topic:
+                return
+            version = topic["version"]
+            if not self._screening_inputs(db, version, VERSION, history, limit=1):
+                return
+        with self.connection(write=True) as db:
+            topic = self.topic(db)
+            version = topic["version"]
+            for work in self._screening_inputs(db, version, VERSION, history):
+                try:
+                    result = screen(topic, work["title"], work["identity"])
+                    error = ""
+                except (ValueError, TypeError, re.error):
+                    error = "题名规则处理失败，可单独重试初筛。"
+                    result = "review", "unknown", "unknown", error, {"source": "title"}
+                self._save_triage(db, work, version, VERSION, result, error)
+
+    def screen_one(self, model, *, version=None):
+        """Evaluate one candidate outside the write transaction, then check its inputs."""
+        with self.connection() as db:
+            topic = self.topic(db)
+            if not topic or (version is not None and version != topic["version"]):
+                return False
+            version = topic["version"]
+            if db.execute(
+                "SELECT 1 FROM triage_result WHERE version=? AND engine=? AND error LIKE '连接失败%'",
+                (version, model.version),
+            ).fetchone():
+                return False
+            pending = self._screening_inputs(db, version, model.version, True, limit=1)
+        if not pending:
+            return False
+        work = pending[0]
+        error = ""
+        if work["identity"] == "review" or not work["title"]:
+            result = screen(topic, work["title"], work["identity"])
+            error = "书目信息不足，已保留题名规则结果。"
+        else:
+            try:
+                result = model.screen(topic, work["title"])
+            except (InvalidJudgment, ModelUnavailable) as failure:
+                error = f"连接失败：{failure}" if isinstance(failure, ModelUnavailable) else str(failure)
+                result = "review", "unknown", "unknown", error, {"source": "title"}
+
+        with self.connection(write=True) as db:
+            latest = self.topic(db)
+            current = db.execute("SELECT id,title,identity FROM work WHERE id=?", (work["id"],)).fetchone()
+            if latest["version"] == version and current == work:
+                self._save_triage(db, work, version, model.version, result, error)
+        return True
+
+    def retry_triage(self, version, model_version=None):
+        with self.connection(write=True) as db:
+            topic = self.topic(db)
+            if topic is None or topic["version"] != version:
+                raise ValueError("主题版本已更新，请重新打开后重试。")
+            db.execute(
+                """DELETE FROM triage_result WHERE version=? AND engine IN (?,?)
+                   AND error!='' AND error!='书目信息不足，已保留题名规则结果。'""",
+                (version, VERSION, model_version),
+            )
+
+    @staticmethod
+    def _triage_for_view(db, version, model_version):
+        results = {}
+        if version is None:
+            return results
+        for row in db.execute(
+            """SELECT r.* FROM triage_result r JOIN work w ON w.id=r.work_id
+               WHERE r.version=? AND r.title=w.title AND r.identity=w.identity
+                 AND (r.engine=? OR ? IS NULL OR r.engine=?)
+               ORDER BY r.engine=? DESC, r.created_at, r.rowid""",
+            (version, VERSION, model_version, model_version, VERSION),
+        ):
+            entry = results.setdefault(row["work_id"], {"revisions": []})
+            key = "rule" if row["engine"] == VERSION else "model"
+            entry[key] = dict(row)
+        for row in db.execute("SELECT * FROM triage_revision WHERE active ORDER BY id"):
+            entry = results.setdefault(row["work_id"], {"revisions": []})
+            entry["revisions"].append(dict(row))
+        for entry in results.values():
+            rule, model = entry.get("rule"), entry.get("model")
+            entry["error"] = (model and model["error"]) or (rule and rule["error"]) or ""
+            # A model's inability to verify a recommendation is not evidence
+            # against a usable title-based suggestion.
+            use_model = (model and not model["error"]
+                         and (not rule or model["tier"] != "review" or rule["tier"] == "review"))
+            entry["auto"] = model if use_model else rule
+        return results
+
+    def view(self, decision, *, history=False, model_version=None):
+        self.refresh_triage(history=history)
         with self.connection() as db:
             topic = self.topic(db)
             active_version = topic["version"] if topic else None
@@ -847,7 +1072,7 @@ class Store:
             runs = db.execute("SELECT * FROM run ORDER BY id DESC LIMIT 12").fetchall()
             pubmed_paths = db.execute(
                 """SELECT discovery.work_id, run.version, run.kind, run.start, run.end,
-                          max(run.id) AS run_id
+                          max(run.id) AS run_id, group_concat(run.id) AS run_ids
                    FROM discovery JOIN run ON run.id=discovery.run_id
                    WHERE ? IS NULL OR run.version=?
                    GROUP BY discovery.work_id, run.version, run.kind, run.start, run.end
@@ -857,7 +1082,8 @@ class Store:
             citation_paths = db.execute(
                 """SELECT citation_path.work_id, citation_run.version, citation_run.start, citation_run.end,
                           citation_path.seed_id, citation_path.source, citation_path.direction,
-                          max(citation_run.id) AS run_id, seed.pmid AS seed_pmid, seed.title AS seed_title
+                          max(citation_run.id) AS run_id, group_concat(citation_run.id) AS run_ids,
+                          seed.pmid AS seed_pmid, seed.title AS seed_title
                    FROM citation_path JOIN citation_run ON citation_run.id=citation_path.run_id
                    JOIN seed ON seed.id=citation_path.seed_id
                    WHERE ? IS NULL OR citation_run.version=?
@@ -867,15 +1093,14 @@ class Store:
                 (version, version),
             ).fetchall()
             discoveries = {}
-            citation_works = set()
             citation_windows = {}
             for row in pubmed_paths:
                 discoveries.setdefault(row["work_id"], []).append({
                     "kind": "pubmed", "version": row["version"], "run_kind": row["kind"],
                     "start": row["start"], "end": row["end"], "run_id": row["run_id"],
+                    "run_ids": sorted(map(int, row["run_ids"].split(","))),
                 })
             for row in citation_paths:
-                citation_works.add(row["work_id"])
                 previous = citation_windows.get(row["work_id"])
                 if previous is None or row["run_id"] > previous[2]:
                     citation_windows[row["work_id"]] = (row["start"], row["end"], row["run_id"])
@@ -884,10 +1109,16 @@ class Store:
                     "direction": row["direction"], "seed_id": row["seed_id"],
                     "seed_pmid": row["seed_pmid"], "seed_title": row["seed_title"],
                     "start": row["start"], "end": row["end"], "run_id": row["run_id"],
+                    "run_ids": sorted(map(int, row["run_ids"].split(","))),
                 })
             papers = []
+            screening = self._triage_for_view(db, active_version, model_version)
             for row in rows:
                 paper = dict(row)
+                paper["triage"] = screening.get(row["id"], {"auto": None, "revisions": [], "error": ""})
+                if row["reading_conflict"]:
+                    paper["reading_events"] = db.execute(
+                        "SELECT * FROM reading_event WHERE work_id=? ORDER BY id", (row["id"],)).fetchall()
                 window = citation_windows.get(row["id"])
                 if window:
                     paper["bucket"] = bucket_for(

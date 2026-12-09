@@ -1,0 +1,45 @@
+{
+  "sha256": {
+    "pubmed": "f90d15878fb843710dfe0731b56863de386c6f9442fa6e49f98413fe2cac6ed5",
+    "citations": "4a2a986ffd7c9045e9f258130aad6d988e6b40ca50f7ebc8f616946047c9c2ff"
+  },
+  "active_version": 2,
+  "candidates": {
+    "pubmed": 62,
+    "openalex": 102,
+    "citations": 105,
+    "europepmc": 75
+  },
+  "merged": 167,
+  "paths": {
+    "discovery": 124,
+    "citation_path": 366
+  },
+  "tiers": {
+    "rules": {
+      "review": 142,
+      "priority": 9,
+      "background": 16
+    },
+    "model_raw": {
+      "review": 100,
+      "priority": 57,
+      "background": 10
+    },
+    "model_grounded": {
+      "review": 148,
+      "priority": 9,
+      "background": 10
+    },
+    "visible": {
+      "review": 142,
+      "priority": 9,
+      "background": 16
+    }
+  },
+  "engines": {
+    "local-chat-2:qwen2.5-1.5b-q4_k_m-91cad511": 161,
+    "title-concepts-1": 6
+  },
+  "failures": {}
+}

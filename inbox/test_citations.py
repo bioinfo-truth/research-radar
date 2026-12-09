@@ -109,6 +109,11 @@ class CitationParsingTest(unittest.TestCase):
         page = client._openalex_page({"work": "W1"}, "forward", None)
         self.assertIsNone(page.total)
         self.assertEqual(len(page.records), 1)
+        work = {"id": "https://openalex.org/W1", "primary_location": {
+            "landing_page_url": "https://example.org/paper", "source": {"display_name": "Fixture"}}}
+        self.assertEqual(CitationClient._openalex_record(work).url, "https://example.org/paper")
+        work["primary_location"]["landing_page_url"] = "javascript:invalid"
+        self.assertEqual(CitationClient._openalex_record(work).url, "https://openalex.org/W1")
 
 
 class CitationTest(unittest.TestCase):
@@ -154,12 +159,13 @@ class CitationTest(unittest.TestCase):
         self.assertEqual((topic["version"], counts["included"], len(papers), collected), (1, 1, 1, True))
         self.assertEqual(papers[0]["title"], "Legacy title")
         self.assertEqual(papers[0]["pmid"], "900000001")
+        self.assertEqual(papers[0]["triage"]["auto"]["tier"], "review")
         self.assertEqual(paths[work_id][0]["kind"], "pubmed")
         store.decide(work_id, "skipped")
         self.assertEqual(store.view("all")[1], {"skipped": 1})
         self.assertEqual(Store(legacy_path).work_id("900000001"), work_id)
         with store.connection() as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 2)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 3)
 
     def test_seeds_follow_topic_revision_and_pin_citation_tasks(self):
         seed_id = self.store.add_seed({

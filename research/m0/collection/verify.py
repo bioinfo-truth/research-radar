@@ -190,6 +190,7 @@ def parse_page(source, payload, marker, sha):
             check(not data.get("errorlist") and not data.get("warninglist") and not data.get("ERROR"),
                   "PubMed reported an API error or warning")
             check(int(data["retstart"]) == marker, "PubMed retstart did not match request")
+            check(isinstance(data["idlist"], list), "invalid PubMed identifier list")
             records = [Record(value, pmid_key(value), sha) for value in data["idlist"]]
             return int(data["count"]), records, marker + len(records)
 
@@ -209,6 +210,18 @@ def parse_page(source, payload, marker, sha):
         return int(payload["hitCount"]), records, payload.get("nextCursorMark")
     except (KeyError, TypeError, ValueError) as error:
         raise IncompleteWindow("provider response schema mismatch") from error
+
+
+def validate_page(count, keys, seen, page_size, max_hits, previous_count=None):
+    """Validate a page against the count and identifiers already committed."""
+    check(0 <= count <= max_hits, "count outside bound; split the window")
+    check(previous_count is None or previous_count == count, "provider count drift")
+    ids = set(keys)
+    check(len(ids) == len(keys) <= page_size and not (seen & ids),
+          "duplicate or oversized source page")
+    returned = len(seen) + len(ids)
+    check(returned <= count, "provider returned more identifiers than reported")
+    return returned == count
 
 
 def fetch(client, source, window):

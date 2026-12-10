@@ -1,0 +1,45 @@
+{
+  "case": "two",
+  "cleanup": {
+    "cleaned": true,
+    "forced": [],
+    "leftovers": {
+      "processes": false,
+      "trial_state": false
+    }
+  },
+  "correctness": "passed",
+  "execution": "observed",
+  "failures": [],
+  "frozen_commit": "8dd01eab028577fe7fb6baa738995a2e6ee71b73d3df5335a421ed7a404f5e83",
+  "measurements": {
+    "backlog_drain": {
+      "limit_s": 20,
+      "observed_upper_s": 3.036285953130573,
+      "status": "passed"
+    },
+    "first_dispatch": {
+      "limit_s": 5,
+      "observed_upper_s": 1.030142995994538,
+      "status": "passed"
+    },
+    "new_complete": {
+      "limit_s": 15,
+      "observed_upper_s": 1.3452391442842782,
+      "status": "passed"
+    },
+    "new_dispatch": {
+      "limit_s": 5,
+      "observed_upper_s": 0.3256195546127856,
+      "status": "passed"
+    }
+  },
+  "observation_errors": [],
+  "repeat": 1,
+  "supporting_intervals_s": {
+    "drain_observation_minus_first_dispatch_observation": 2.006142957136035,
+    "restart_to_boot_observation_upper": 1.030142995994538,
+    "stop_confirmation_to_restart_request": 33.445577785838395
+  },
+  "timing": "passed"
+}

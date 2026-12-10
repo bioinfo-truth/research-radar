@@ -1,0 +1,15 @@
+{"exit_code": 0, "kind": "command", "label": "initdb"}
+{"exit_code": 2, "kind": "command", "label": "database_ready"}
+{"exit_code": 0, "kind": "command", "label": "database_ready"}
+{"exit_code": 0, "kind": "command", "label": "psql:postgres"}
+{"exit_code": 0, "kind": "command", "label": "psql:app"}
+{"exit_code": 0, "kind": "command", "label": "psql:app"}
+{"exit_code": 0, "kind": "command", "label": "psql:app"}
+{"exit_code": 0, "kind": "command", "label": "psql:app"}
+{"exit_code": 0, "kind": "command", "label": "schema_setup:temporal"}
+{"exit_code": 0, "kind": "command", "label": "schema_update:temporal"}
+{"exit_code": 0, "kind": "command", "label": "schema_setup:temporal_visibility"}
+{"exit_code": 0, "kind": "command", "label": "schema_update:temporal_visibility"}
+{"exit_code": 0, "kind": "command", "label": "temporal_namespace"}
+{"exit_code": 0, "kind": "command", "label": "worker_ready"}
+{"exit_code": 0, "kind": "command", "label": "history_seed"}

@@ -42,7 +42,55 @@ python3 research/m2/resilience-gate/real-evidence/pubmed_probe.py /tmp/rr-m2-pub
 ## 仍待验收
 
 - 已补齐专用环境真实墙钟的调度进程停启证据。生产恢复时限及相关外部依赖联合故障仍未验。
-- 已补齐真实 PubMed 宽窗及窄窗样本。真实饱和窗的完整枚举仍需可信快照或可独立对账的获准数据。
-- 提供方确认语义和以后可执行的最小沙盒条件见[通知文档核查](NOTIFICATION.md)。真实通知及提供方沙盒仍未执行。
+- 已补齐真实 PubMed 宽窗及窄窗样本。真实饱和窗的完整枚举仍需可信快照或可独立对账的获准数据。常驻实现对三条完整性主张只能证明「截断不发布」一项，差异与缺口见[常驻实现核对](PUBMED-IMPLEMENTATION-CHECK.md)。
+- 邮件通知已由项目负责人于 2026-12-10 决定移出本轮验收范围；[通知文档核查](NOTIFICATION.md)保留为历史记录，不再要求配置或调用提供方。
 
 完整 M2 门禁仍开放，M3 保持待启动。
+
+## C06 第一轮补证
+
+2026-12-09 从固定基线 `e538b13b8e8db260df7a61b340fba41e053ca53f404972996f919d7eb825e66c` 独立回读实现和原始回执，按 [Issue #7 验收路线](https://github.com/bioinfo-truth/research-radar/issues/7#issuecomment-7517820572)交付评审材料。
+
+| 工作项 | 本轮结果 | 待决策或授权 |
+| --- | --- | --- |
+| [调度恢复协议草案](SCHEDULER-ACCEPTANCE-DRAFT.md) | 实测与事前门限分列。建议首派发 5 秒，两窗清空 20 秒，代表性七窗清空 60 秒。以独立日历、工作流历史和源水位验收。 | 确认门限、负载、重复数、实际运行周期及适用范围，冻结执行器和输入后复测。 |
+| [PubMed 参考集核查与对账](PUBMED-REFERENCE-REVIEW.md) | 现有获准证据没有找到合格参考集。记录候选、CRDT 映射、索引限制和双向差集规则，完整性未知时维持水位与公开结果。 | 确定可比的冻结参考资产及范围。参考资格满足后，另行确认是否批准扩大访问或发起新请求。 |
+| [Resend 文档方案](NOTIFICATION.md#第一轮-resend-待批准执行草案)（2026-12-10 移出范围） | 四场景、最多五次发送 API 调用的待批准方案。分别对账请求、提供方消息和模拟投递。 | Han 单独批准账户、发件、接收、凭据、配额和清理范围。 |
+
+### 第一轮验证回执
+
+环境为独立本地工作树、Python 3.14.4、标准库及 Bash。输入为固定提交的公开设计、合成夹具和仓内回执。
+
+| 命令或核查 | 状态和输出 |
+| --- | --- |
+| `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s research/m0/collection -v` | 已运行，通过 9 项本地测试。请求替身覆盖漂移、截断、限流、事务回滚和水位。 |
+| `PYTHONDONTWRITEBYTECODE=1 python3 -`，一次性只读断言 | 已运行，通过。用 ISO UTC 逐事件重算墙钟区间，核对积压日期、尝试、页数、重启摘要和清理。读取六条探针请求回执并核对计数、短页、警告和候选文件摘要，核对两轮合成完整与失败回执。用草案合成批次和 M1 逐窗期望独立复算 14/54 页。 |
+| `bash -n research/m2/resilience-gate/run.sh` 与 `bash -n research/m2/resilience-gate/real-evidence/wall-runner.sh` | 已运行，通过语法检查。 |
+| `git diff --check`、`git diff --cached --check`、本地 Markdown 链接与固定回执差异检查 | 已运行，通过。新增和修改文件为此目录中文 Markdown。历史证据仍在固定基线。 |
+| 正式调度复测、真实 PubMed 枚举及参考差集 | 已运行，见下文各节。 |
+| Resend 沙盒 | 已移出本轮范围（2026-12-10），未执行。 |
+
+本轮产物仅为设计与证据核查。M2 正式门禁仍开放，M3 待启动。
+
+## C06 隔离复测与正式门禁准备
+
+调度协议及固定入口已先提交冻结版本。当前环境预检缺少 Docker CLI 和本地 socket，两个档位各两轮均未执行。正确性与耗时均缺证。已获准范围内仍缺可独立对账的 PubMed 冻结参考集，Resend 已形成精确授权单。 [冻结协议](retest/PROTOCOL.md) · [预检回执与三项判定](evidence/retest-preflight/README.md) · [正式门禁授权单](GATE-PREPARATION.md)
+
+## Linux x86-64 原生隔离复测
+
+采用只含回环接口的独立 Linux 网络命名空间，以原生进程运行 PostgreSQL、Temporal 和调度器。两窗和七窗各两轮的正确性、耗时与清理全部通过，首派发观测上界最大 1.031 秒，两窗清空最大 3.037 秒，七窗清空最大 8.808 秒。结果限定于原生隔离环境、正常停启与合成工作量。PubMed 和 Resend 仍缺正式证据。 [原生冻结协议](retest/NATIVE-PROTOCOL.md) · [逐轮原始证据和判定](evidence/retest-native/README.md)
+
+## 常驻实现与 M2 原型的 PubMed 能力核对
+
+对常驻交付 `8f78cd2` 与 M2 原型逐项复核。结论：只有「截断时不发布且不推进水位」在两个实现上都有证据；「分页漂移」只有原型能证明，常驻实现没有 ESearch 分页；「最小窗饱和」两边都不能证明，常驻没有日期拆窗。常驻离线测试 99 项、3 项跳过、0 失败；原型 7 个案例按 `identity_origin` 离线复算 62 项全过，两份历史回执逐字节相同。独立冻结参考集仍缺。2026-12-10 Han 选定 **路径 B**（同点探针批次）并授权执行，正式差集只覆盖 backfill 窗（`[crdt]`）。批次已完成：55 次请求、19,275 个唯一 PMID、六个叶自洽，判定 `self-consistent`；并实测到 `retstart=7000` 触发 deep-offset 限制，叶上限因此降到 6,000。Han 已于 2026-12-10 确认以同点交叉证据代替独立真值。同日完成 U 批采集（33 次查询）并与参考清单逐条对账：漏收 0、多收 0、重复 0，两侧集合摘要相同；其后再用产品入口（`inbox`，`1c32b5c`）在同一父窗实跑 27 次查询，结论相同，两侧为不同代码。 [核对与判定](PUBMED-IMPLEMENTATION-CHECK.md) · [同点探针冻结草案](PUBMED-SAME-POINT-PROBE-PLAN.md) · [U 批对账](PUBMED-U-DIFF-RESULT.md) · [产品采集与对账](PUBMED-PRODUCT-COLLECT-RESULT.md) · [常驻探针回执](evidence/resident-pubmed-probe.json) · [原型真值复算](evidence/pubmed-oracle-check.json)
+
+## 2026-12-10 收尾复核
+
+项目负责人决定 Research Radar 不使用 Resend，邮件通知移出本轮交付与验收范围；历史核查保留，本轮新增的发送脚本与凭据要求已从草稿移除。
+
+在最终提交上复核剩余两项：
+
+- **调度墙钟恢复**：四轮原生隔离复测的判定、冻结提交 `8dd01ea` 与压缩 trace 摘要逐项复核通过。首派发最大 1.031 秒、两窗清空最大 3.037 秒、七窗清空最大 8.808 秒，均低于 5／20／60 秒门限。
+- **PubMed 分批采集与对账**：产品入口 `inbox` 在同一父窗实跑 27 次查询，与固定参考清单比较为漏收 0、多收 0、两侧重复 0，集合摘要一致。
+
+复核器具 [recheck_m2.py](recheck_m2.py) 只读仓内回执，不调用提供方；回执见 [final-recheck.json](evidence/final-recheck.json)。

@@ -1,0 +1,380 @@
+"""Back up, upgrade, reconcile, or restore an inbox SQLite database offline."""
+
+import argparse
+import json
+import os
+import sqlite3
+import time
+from collections import Counter
+from contextlib import closing, contextmanager
+from operator import itemgetter
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from .store import SCHEMA_VERSION, TRIAGE_RECENCY, Store
+from .triage import VERSION, rule_triage, triage_payload
+
+CORE = {"topic", "run", "checkpoint", "discovery", "batch", "staging"}
+SIDECARS = ("-wal", "-shm", "-journal")
+TRIAGE_KEY = ("work_id", "version", "engine", "title", "identity")
+TRIAGE_PAYLOAD = ("tier", "relevance", "category", "reason", "basis", "error")
+
+
+def source_connection(path):
+    return sqlite3.connect(path.expanduser().resolve().as_uri() + "?mode=ro", uri=True)
+
+
+@contextmanager
+def read_snapshot(path):
+    with closing(source_connection(path)) as db:
+        db.row_factory = sqlite3.Row
+        db.execute("BEGIN")
+        yield db
+
+
+def schema(db):
+    tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
+              if not row[0].startswith("sqlite_")}
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    if version > SCHEMA_VERSION or not CORE <= tables or len(tables & {"paper", "work"}) != 1:
+        raise ValueError("Unsupported inbox database schema.")
+    if "work" in tables and "identifier" not in tables:
+        raise ValueError("Inbox database is missing its identifier table.")
+    return ("legacy" if "paper" in tables else "integrated"), version, tables
+
+
+def schema_definitions(db, *, normalize=False):
+    rows = db.execute("SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name NOT GLOB 'sqlite_*'")
+    # The PMID-era DDL uses different indentation for the retained tables.
+    return {(kind, name, table, " ".join(sql.split()) if normalize and sql else sql)
+            for kind, name, table, sql in rows}
+
+
+def current_schema():
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.row_factory = sqlite3.Row
+        Store.migrate_schema(db)
+        return schema_definitions(db, normalize=True)
+
+
+@contextmanager
+def comparison_baseline(before, *, migrate):
+    if not migrate:
+        yield before
+        return
+    # A private SQLite temporary database lets the migration establish the
+    # expected values of new columns and the legacy work/discovery conversion.
+    with closing(sqlite3.connect("")) as db:
+        db.row_factory = sqlite3.Row
+        before.backup(db)
+        db.execute("PRAGMA foreign_keys=ON")
+        Store.migrate_schema(db)
+        verify_migration_facts(before, db)
+        yield db
+
+
+def checked(db):
+    schema(db)
+    checks = [row[0] for row in db.execute("PRAGMA integrity_check")]
+    if checks != ["ok"] or db.execute("PRAGMA foreign_key_check").fetchone() is not None:
+        raise ValueError("Inbox database failed its SQLite integrity or foreign-key check.")
+
+
+def identifier(name):
+    return '"' + name.replace('"', '""') + '"'
+
+
+def table_rows(db, name, columns):
+    fields = ", ".join(identifier(column) for column in columns)
+    return Counter(tuple(row) for row in db.execute(f"SELECT {fields} FROM {identifier(name)}"))
+
+
+def table_columns(db, name):
+    return [row[1] for row in db.execute(f"PRAGMA table_info({identifier(name)})")]
+
+
+def saved_model_choices(db):
+    # Keep the last model per lookup key, as the view does without a configured
+    # model. Include stored titles and versions that are currently out of view.
+    rows = db.execute(
+        f"""SELECT work_id,version,title,identity,engine FROM triage_result r
+            WHERE engine!=? ORDER BY {TRIAGE_RECENCY}""", (VERSION,))
+    return {(work_id, version, title, identity): engine for work_id, version, title, identity, engine in rows}
+
+
+def migrated_pmid_rows(db, work_columns):
+    fields = ", ".join(f"work.{identifier(column)}" for column in work_columns if column != "id")
+    papers = f"""SELECT value,{fields} FROM work
+                 LEFT JOIN identifier ON work_id=work.id AND kind='pmid'"""
+    paths = """SELECT run_id,value FROM discovery LEFT JOIN identifier
+               ON identifier.work_id=discovery.work_id AND kind='pmid'"""
+    extra = "SELECT kind,value,work_id FROM identifier WHERE kind!='pmid'"
+    return {"paper": Counter(map(tuple, db.execute(papers))),
+            "discovery": Counter(map(tuple, db.execute(paths))),
+            "additional_identifiers": Counter(map(tuple, db.execute(extra)))}
+
+
+def verify_migration_facts(original, migrated):
+    """Keep the original business records authoritative for preserved fields."""
+    layout, _, original_tables = schema(original)
+    migrated_tables = schema(migrated)[2]
+    if layout == "legacy":
+        columns = [column for column in table_columns(original, "paper") if column != "pmid"]
+        projection = migrated_pmid_rows(migrated, columns)
+        if (projection["paper"] != table_rows(original, "paper", ["pmid", *columns])
+                or projection["discovery"] != table_rows(original, "discovery", ("run_id", "pmid"))
+                or projection["additional_identifiers"]):
+            raise ValueError("The migration changed original PMID records or their discovery paths.")
+        original_tables -= {"paper", "discovery"}
+        migrated_tables -= {"work", "identifier", "discovery"}
+
+    for name in sorted(original_tables):
+        columns = table_columns(original, name)
+        if (not set(columns) <= set(table_columns(migrated, name))
+                or table_rows(original, name, columns) != table_rows(migrated, name, columns)):
+            raise ValueError(f"The migration changed original records or columns: {name}")
+    for name in sorted(migrated_tables - original_tables):
+        if migrated.execute(f"SELECT 1 FROM {identifier(name)} LIMIT 1").fetchone() is not None:
+            raise ValueError(f"The migration added unexpected records: {name}")
+    if "triage_result" in original_tables and saved_model_choices(original) != saved_model_choices(migrated):
+        raise ValueError("The migration changed the selected saved model judgments.")
+
+
+def changes(before, after, *, derived=0):
+    return {"before": before.total(), "after": after.total(),
+            "removed": (before - after).total(), "added": (after - before).total() - derived,
+            "derived_added": derived}
+
+
+def compare_tables(before, after, *, legacy_upgrade, rule_topic, expected):
+    before_tables, after_tables = schema(before)[2], schema(after)[2]
+    tables = {}
+    pmid_tables = {"work", "identifier", "discovery"}
+    if legacy_upgrade and pmid_tables <= after_tables:
+        columns = table_columns(before, "work")
+        if all(set(table_columns(before, name)) <= set(table_columns(after, name)) for name in pmid_tables):
+            left = migrated_pmid_rows(before, columns)
+            right = migrated_pmid_rows(after, columns)
+            tables.update({name: changes(left[name], right[name]) for name in left})
+            before_tables -= pmid_tables
+            after_tables -= pmid_tables
+    for name in sorted(before_tables | after_tables):
+        before_columns = table_columns(before, name)
+        after_columns = table_columns(after, name)
+        columns = before_columns or after_columns
+        if after_columns and not set(columns) <= set(after_columns):
+            # The schema comparison already rejects this incompatible table.
+            continue
+        left = table_rows(before, name, columns) if before_columns else Counter()
+        right = table_rows(after, name, columns) if after_columns else Counter()
+        derived = 0
+        if name == "triage_result" and rule_topic is not None:
+            key = itemgetter(*(columns.index(column) for column in TRIAGE_KEY))
+            payload = itemgetter(*(columns.index(column) for column in TRIAGE_PAYLOAD))
+            allowed = expected - {key(row) for row in left}
+            # Only newly inserted rules may have a different creation time.
+            for row, count in (right - left).items():
+                row_key = key(row)
+                if row_key in allowed:
+                    title, identity = row_key[-2:]
+                    if payload(row) == triage_payload(*rule_triage(rule_topic, title, identity)):
+                        derived += count
+        tables[name] = changes(left, right, derived=derived)
+    return tables
+
+
+def reconcile(before_path, after_path, *, upgrade=False):
+    """Compare a restored snapshot or a copy prepared by the current upgrade."""
+    with read_snapshot(before_path) as original, read_snapshot(after_path) as after:
+        before_layout, before_version, _ = schema(original)
+        after_layout, after_version, _ = schema(after)
+        with comparison_baseline(original, migrate=upgrade and before_version != SCHEMA_VERSION) as before:
+            schema_changes = schema_definitions(after) ^ schema_definitions(before)
+            if after_version == SCHEMA_VERSION:
+                schema_changes |= current_schema() - schema_definitions(after, normalize=True)
+            required_version = SCHEMA_VERSION if upgrade else before_version
+            schema_matches = not schema_changes and after_version == required_version
+            topic = Store.topic(after) if "version" in table_columns(after, "topic") else None
+            version = topic["version"] if topic is not None else None
+            has_triage = set(TRIAGE_KEY) <= set(table_columns(after, "triage_result"))
+            expected = set()
+            if version is not None and {"id", "title", "identity"} <= set(table_columns(after, "work")):
+                expected = {tuple(row) for row in after.execute(
+                    "SELECT id, ?, ?, title, identity FROM work", (version, VERSION))}
+            stored = {tuple(row) for row in after.execute(
+                f"SELECT {', '.join(TRIAGE_KEY)} FROM triage_result")} if has_triage else set()
+            missing = len(expected - stored)
+            tables = compare_tables(before, after, legacy_upgrade=upgrade and before_layout == "legacy",
+                                    rule_topic=topic if upgrade and schema_matches else None, expected=expected)
+            model_selection_changes = None
+            if schema_matches:
+                model_selection_changes = 0
+                if has_triage:
+                    left, right = saved_model_choices(before), saved_model_choices(after)
+                    model_selection_changes = sum(left.get(key) != right.get(key) for key in left.keys() | right.keys())
+        coverage_ok = not upgrade or (has_triage and missing == 0)
+        rows_match = all(not row["removed"] and not row["added"] for row in tables.values())
+        matches = schema_matches and coverage_ok and rows_match and model_selection_changes == 0
+        if matches:
+            checked(after)
+        return {"matches": matches, "schema_matches": schema_matches,
+                "schema_changes": sorted({name for _, name, _, _ in schema_changes}),
+                "before_layout": before_layout, "after_layout": after_layout,
+                "before_user_version": before_version, "after_user_version": after_version,
+                "triage_coverage": {"required": upgrade, "available": has_triage,
+                                    "topic_version": version, "rule_version": VERSION,
+                                    "expected": len(expected), "missing": missing},
+                "model_selection_changes": model_selection_changes,
+                "tables": tables}
+
+
+def status(path):
+    """Report persisted state without exposing the topic or bibliographic text."""
+    with read_snapshot(path) as db:
+        layout, version, tables = schema(db)
+        library = "paper" if layout == "legacy" else "work"
+        versions = [row[0] for row in db.execute("SELECT version FROM topic ORDER BY version")]
+        active = versions[-1] if versions else None
+        latest = db.execute("""SELECT id,version,kind,state,start,end,finished_at,pmids,next_offset AS fetched,
+                                      new_count,changed_count FROM run ORDER BY id DESC LIMIT 1""").fetchone()
+        latest_run = dict(latest) if latest is not None else None
+        if latest_run is not None:
+            pmids = latest_run.pop("pmids")
+            latest_run["hits"] = len(json.loads(pmids)) if pmids is not None else None
+        tracked_seeds = []
+        seed_count = 0
+        seed_marking_supported = "seed" in tables and "tracking" in table_columns(db, "seed")
+        if "seed" in tables:
+            seed_count = db.execute("SELECT count(*) FROM seed WHERE version=?", (active,)).fetchone()[0]
+        if seed_marking_supported:
+            tracked_seeds = [dict(row) for row in db.execute(
+                "SELECT id,pmid,doi FROM seed WHERE version=? AND tracking=1 ORDER BY id", (active,))]
+        scheduled_runs_supported = "citation_run" in tables and "scheduled_at" in table_columns(db, "citation_run")
+        schedule_supported = scheduled_runs_supported and "citation_schedule" in tables
+        schedule = (db.execute("SELECT interval_seconds,next_due FROM citation_schedule").fetchone()
+                    if schedule_supported else None)
+        latest_tracking = None
+        if scheduled_runs_supported:
+            last = db.execute("""SELECT id,version,state,scheduled_at,started_at,finished_at,new_count
+                                 FROM citation_run WHERE scheduled_at IS NOT NULL
+                                 ORDER BY id DESC LIMIT 1""").fetchone()
+            if last is not None:
+                latest_tracking = dict(last)
+                latest_tracking["frozen_seeds"] = [dict(row) for row in db.execute(
+                    """SELECT DISTINCT seed.id,seed.pmid,seed.doi FROM seed
+                       JOIN citation_task ON seed.id=citation_task.seed_id
+                       WHERE citation_task.run_id=? ORDER BY seed.id""", (last["id"],))]
+        return {"layout": layout, "user_version": version, "topic_versions": versions,
+                "active_topic_version": active,
+                "works": db.execute(f"SELECT count(*) FROM {library}").fetchone()[0],
+                "decisions": dict(db.execute(f"SELECT decision,count(*) FROM {library} GROUP BY decision")),
+                "runs": db.execute("SELECT count(*) FROM run").fetchone()[0],
+                "latest_run": latest_run,
+                "checkpoints": [dict(row) for row in db.execute("SELECT * FROM checkpoint ORDER BY version")],
+                "tracking": {"seed_marking_supported": seed_marking_supported,
+                             "schedule_supported": schedule_supported,
+                             "runtime_enabled": None if schedule_supported else False,
+                             "active_version_seed_count": seed_count,
+                             "tracked_seeds": tracked_seeds,
+                             "persisted_schedule": dict(schedule) if schedule is not None else None,
+                             "latest_scheduled_run": latest_tracking}}
+
+
+def sqlite_backup(source, destination):
+    deadline = time.monotonic() + 30
+
+    def progress(state, remaining, total):
+        if state != sqlite3.SQLITE_DONE and time.monotonic() >= deadline:
+            raise TimeoutError("SQLite backup did not finish within 30 seconds.")
+
+    with closing(source_connection(source)) as original, closing(sqlite3.connect(destination)) as copy:
+        original.backup(copy, pages=128, progress=progress)
+
+
+def copy_database(source, destination, *, upgrade=False):
+    """Publish a checked, standalone snapshot only into an unused destination."""
+    source = source.expanduser().resolve()
+    destination = destination.expanduser()
+    if not destination.name:
+        raise ValueError("Destination must be a new database file.")
+    destination = destination.parent.resolve() / destination.name
+    for suffix in SIDECARS:
+        if not destination.name.endswith(suffix):
+            continue
+        base = destination.parent / destination.name.removesuffix(suffix)
+        try:
+            reserved = base == source or base.samefile(source)
+        except FileNotFoundError:
+            reserved = False
+        if reserved:
+            raise ValueError("Destination is a reserved SQLite sidecar of the source database.")
+    occupied = [destination, *(Path(str(destination) + suffix) for suffix in SIDECARS)]
+    if any(path.exists() or path.is_symlink() for path in occupied):
+        raise FileExistsError("Destination database or SQLite sidecar already exists.")
+
+    with TemporaryDirectory(prefix=".inbox-maintenance-", dir=destination.parent) as directory:
+        staged = Path(directory) / "inbox.sqlite3"
+        staged.touch(mode=0o600, exist_ok=False)
+        sqlite_backup(source, staged)
+        with closing(sqlite3.connect(staged)) as db:
+            checked(db)
+            db.execute("PRAGMA journal_mode=DELETE")
+        report = {"integrity": "ok"}
+        if upgrade:
+            # Compare to the exact bytes snapshotted above, even if the source
+            # is still being written by a separate inbox process.
+            baseline = staged.with_name("before.sqlite3")
+            sqlite_backup(staged, baseline)
+            Store(staged).refresh_triage(history=True)
+            report = reconcile(baseline, staged, upgrade=True)
+            if not report["matches"]:
+                raise ValueError("Upgraded snapshot did not match the original inbox records.")
+            with closing(sqlite3.connect(staged)) as db:
+                db.execute("PRAGMA journal_mode=DELETE")
+            report.update(integrity="ok", rule_version=VERSION)
+        with staged.open("rb") as file:
+            os.fsync(file.fileno())
+        if any(path.exists() or path.is_symlink() for path in occupied[1:]):
+            raise FileExistsError("Destination SQLite sidecar already exists.")
+        # A concurrent command cannot replace a destination that has appeared.
+        os.link(staged, destination)
+        dir_fd = os.open(destination.parent, os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+    return report
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    actions = {"backup": "snapshot a database, including committed WAL transactions",
+               "upgrade": "migrate and reconcile an isolated copy with title rules",
+               "restore": "copy a verified backup into a new file",
+               "reconcile": "compare an original snapshot and a prepared database",
+               "status": "summarize the stored topic, run, watermark, and tracking state"}
+    for name, explanation in actions.items():
+        command = commands.add_parser(name, help=explanation)
+        command.add_argument("source", type=Path)
+        if name != "status":
+            command.add_argument("destination", type=Path)
+        if name == "reconcile":
+            command.add_argument("--upgrade", action="store_true",
+                                 help="require the current schema and complete current title-rule coverage")
+    options = parser.parse_args()
+    try:
+        if options.command == "status":
+            report = status(options.source)
+        elif options.command == "reconcile":
+            report = reconcile(options.source, options.destination, upgrade=options.upgrade)
+        else:
+            report = copy_database(options.source, options.destination, upgrade=options.command == "upgrade")
+    except (sqlite3.Error, OSError, ValueError) as error:
+        parser.exit(1, f"{options.command}: {error}\n")
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    return int(report.get("matches") is False)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

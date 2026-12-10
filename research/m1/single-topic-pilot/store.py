@@ -1,4 +1,5 @@
 import json
+import os
 from datetime import date, timedelta
 from pathlib import Path
 from uuid import NAMESPACE_URL, uuid5
@@ -7,14 +8,17 @@ import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
-from verify import check, digest, parse_page
+from verify import check, digest, parse_page, validate_page
 
 SOURCES = ("pubmed", "europe_pmc")
 ROOT = Path(__file__).parent
-FIXTURE_BYTES = (ROOT / "fixture.json").read_bytes()
+NATIVE_RETEST = os.environ.get("RR_M2_NATIVE_RETEST") == "1"
+fixture_path = Path(os.environ["RR_M2_RETEST_FIXTURE"]) if NATIVE_RETEST else ROOT / "fixture.json"
+FIXTURE_BYTES = fixture_path.read_bytes()
 FIXTURE = json.loads(FIXTURE_BYTES)
 VERSION = FIXTURE["config_version"]
-DATABASE = "postgresql://postgres@postgres/app?connect_timeout=3"
+DATABASE_HOST = "127.0.0.1" if NATIVE_RETEST else "postgres"
+DATABASE = f"postgresql://postgres@{DATABASE_HOST}/app?connect_timeout=3"
 
 
 class FixturePageInterrupted(RuntimeError):
@@ -189,12 +193,10 @@ def apply_page(conn, run, epoch, ordinal, source, version, marker, payload, conf
         counts = conn.execute(
             "SELECT DISTINCT reported_count FROM rr.pilot_page WHERE run_id=%s AND scan_epoch=%s", (run, epoch),
         ).fetchall()
-        check(all(row["reported_count"] == count for row in counts), "provider count drift")
-        ids = {record.source_key for record in records}
-        check(len(ids) == len(records) <= config["page_size"] and not (seen & ids), "duplicate or oversized source page")
-        returned = len(seen) + len(ids)
-        check(0 <= returned <= count <= 100, "bounded fixture hit count exceeded")
-        final = returned == count
+        check(len(counts) <= 1, "provider count drift")
+        ids = [record.source_key for record in records]
+        final = validate_page(count, ids, seen, config["page_size"], 100,
+                              counts[0]["reported_count"] if counts else None)
         past_markers = conn.execute(
             "SELECT requested_marker FROM rr.pilot_page WHERE run_id=%s AND scan_epoch=%s", (run, epoch),
         ).fetchall()

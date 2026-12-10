@@ -1,0 +1,38 @@
+{
+ "candidate": {
+  "dir": "research/m2/resilience-gate/real-evidence/evidence/pubmed-u-2026-12-10",
+  "duplicates": 0,
+  "finished_utc": "2026-12-10T15:44:44.389030Z",
+  "lines": 19275,
+  "sha256": "587b44a5148d8f9f31a9e3011421ace55392a37e996c614491e25dfd21417f86",
+  "started_utc": "2026-12-10T15:44:03.971355Z",
+  "unique": 19275
+ },
+ "equal": true,
+ "extra": {
+  "count": 0,
+  "sample": []
+ },
+ "leaf_movement": {
+  "1990-01-01|2008-01-01": 0,
+  "2008-01-01|2016-12-31": 0,
+  "2016-12-31|2021-07-02": 0,
+  "2021-07-02|2023-10-02": 0,
+  "2023-10-02|2024-11-16": 0,
+  "2024-11-16|2026-01-01": 0
+ },
+ "missed": {
+  "count": 0,
+  "sample": []
+ },
+ "reason": "identical",
+ "reference": {
+  "dir": "research/m2/resilience-gate/real-evidence/evidence/pubmed-same-point-2026-12-10-done",
+  "duplicates": 0,
+  "finished_utc": "2026-12-10T15:30:26.410375Z",
+  "lines": 19275,
+  "sha256": "587b44a5148d8f9f31a9e3011421ace55392a37e996c614491e25dfd21417f86",
+  "started_utc": "2026-12-10T15:30:18.125427Z",
+  "unique": 19275
+ }
+}

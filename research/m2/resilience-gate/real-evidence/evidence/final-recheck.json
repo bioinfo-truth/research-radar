@@ -1,0 +1,131 @@
+{
+ "ok": true,
+ "pubmed": {
+  "equal": true,
+  "extra": 0,
+  "missed": 0,
+  "ok": true,
+  "product": {
+   "declared_sha256": "587b44a5148d8f9f31a9e3011421ace55392a37e996c614491e25dfd21417f86",
+   "duplicates": 0,
+   "ids": 19275,
+   "requests": 27,
+   "sha256": "587b44a5148d8f9f31a9e3011421ace55392a37e996c614491e25dfd21417f86",
+   "unique": 19275
+  },
+  "reference": {
+   "declared_sha256": "587b44a5148d8f9f31a9e3011421ace55392a37e996c614491e25dfd21417f86",
+   "duplicates": 0,
+   "ids": 19275,
+   "requests": 7,
+   "sha256": "587b44a5148d8f9f31a9e3011421ace55392a37e996c614491e25dfd21417f86",
+   "unique": 19275
+  }
+ },
+ "scheduler": {
+  "seven-1": {
+   "measurements": {
+    "backlog_drain": {
+     "limit": 60,
+     "observed": 8.541204488370568,
+     "status": "passed"
+    },
+    "first_dispatch": {
+     "limit": 5,
+     "observed": 1.025319270323962,
+     "status": "passed"
+    },
+    "new_complete": {
+     "limit": 15,
+     "observed": 1.3511539506725967,
+     "status": "passed"
+    },
+    "new_dispatch": {
+     "limit": 5,
+     "observed": 0.34539969684556127,
+     "status": "passed"
+    }
+   },
+   "ok": true,
+   "trace_sha256": "d38eb8db6e2ec322b598b41717ebba1c784943bb7316320ca1b84da058b97d2f"
+  },
+  "seven-2": {
+   "measurements": {
+    "backlog_drain": {
+     "limit": 60,
+     "observed": 8.807996783871204,
+     "status": "passed"
+    },
+    "first_dispatch": {
+     "limit": 5,
+     "observed": 1.030007573775947,
+     "status": "passed"
+    },
+    "new_complete": {
+     "limit": 15,
+     "observed": 1.5947899646125734,
+     "status": "passed"
+    },
+    "new_dispatch": {
+     "limit": 5,
+     "observed": 0.35623295046389103,
+     "status": "passed"
+    }
+   },
+   "ok": true,
+   "trace_sha256": "7547bd41ded9feb7fa6db32d2bca5b60485e646df7b7d7e7ad0877d4ea4eea0b"
+  },
+  "two-1": {
+   "measurements": {
+    "backlog_drain": {
+     "limit": 20,
+     "observed": 3.036285953130573,
+     "status": "passed"
+    },
+    "first_dispatch": {
+     "limit": 5,
+     "observed": 1.030142995994538,
+     "status": "passed"
+    },
+    "new_complete": {
+     "limit": 15,
+     "observed": 1.3452391442842782,
+     "status": "passed"
+    },
+    "new_dispatch": {
+     "limit": 5,
+     "observed": 0.3256195546127856,
+     "status": "passed"
+    }
+   },
+   "ok": true,
+   "trace_sha256": "1ee8b2511701392c04a12010720937d4b754d2b4233b7feea54811fb85f57482"
+  },
+  "two-2": {
+   "measurements": {
+    "backlog_drain": {
+     "limit": 20,
+     "observed": 3.0305094639770687,
+     "status": "passed"
+    },
+    "first_dispatch": {
+     "limit": 5,
+     "observed": 1.0268166838213801,
+     "status": "passed"
+    },
+    "new_complete": {
+     "limit": 15,
+     "observed": 1.3241745820268989,
+     "status": "passed"
+    },
+    "new_dispatch": {
+     "limit": 5,
+     "observed": 0.07188552198931575,
+     "status": "passed"
+    }
+   },
+   "ok": true,
+   "trace_sha256": "265c4a042ef7820db3a4603e1f1faead34a2344cc6131e8d59ec1c894d9769f4"
+  }
+ }
+}

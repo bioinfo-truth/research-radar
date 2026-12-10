@@ -1,0 +1,80 @@
+{
+ "authorization_sha256": "25446fafeaf46ac6627590db38657ae73834b14cd3cb98018bfa22fa72181e6a",
+ "budget": 64,
+ "by_phase": {
+  "count": 9,
+  "enum": 21
+ },
+ "cap": 10000,
+ "counts": {
+  "1990-01-01|2008-01-01": 538,
+  "1990-01-01|2026-01-01": 19275,
+  "2008-01-01|2016-12-31": 1799,
+  "2008-01-01|2026-01-01": 18737,
+  "2016-12-31|2021-07-02": 3218,
+  "2016-12-31|2026-01-01": 16938,
+  "2021-07-02|2023-10-02": 5332,
+  "2021-07-02|2026-01-01": 13720,
+  "2023-10-02|2026-01-01": 8388
+ },
+ "finished_utc": "2026-12-10T15:17:17.571557Z",
+ "ids": 17887,
+ "ids_sha256": "1efc3f0e154303c44324a5946585f7346f28eff197a5bb282f8b732a9e21411d",
+ "leaves": [
+  {
+   "count": 538,
+   "window": [
+    "1990-01-01",
+    "2008-01-01"
+   ]
+  },
+  {
+   "count": 1799,
+   "window": [
+    "2008-01-01",
+    "2016-12-31"
+   ]
+  },
+  {
+   "count": 3218,
+   "window": [
+    "2016-12-31",
+    "2021-07-02"
+   ]
+  },
+  {
+   "count": 5332,
+   "window": [
+    "2021-07-02",
+    "2023-10-02"
+   ]
+  },
+  {
+   "count": 8388,
+   "window": [
+    "2023-10-02",
+    "2026-01-01"
+   ]
+  }
+ ],
+ "mode": "live",
+ "page": 1000,
+ "parent": [
+  "1990-01-01",
+  "2026-01-01"
+ ],
+ "platform": "Linux-7.0.0-38-generic-x86_64-with-glibc2.43",
+ "python": "3.14.4",
+ "query": "(bibliometric*[Title/Abstract] OR \"citation analysis\"[Title/Abstract])",
+ "reasons": [
+  "provider_warning: {\"phrasesignored\": [], \"quotedphrasesnotfound\": [], \"outputmessages\": [\"Restrictions achieved. start and count adjusted to 7000, 2999\"]}"
+ ],
+ "replay": {},
+ "requests": 22,
+ "requests_this_run": 22,
+ "requests_total": 30,
+ "resumed_from": "research/m2/resilience-gate/real-evidence/evidence/pubmed-same-point-2026-12-10",
+ "spacing_seconds": 1.25,
+ "started_utc": "2026-12-10T15:16:50.861700Z",
+ "verdict": "incomplete"
+}

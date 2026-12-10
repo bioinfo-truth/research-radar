@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 from .citations import CitationClient, CitationError, Page, Record
 from .demo import DEMO
 from .pubmed import PubMed
-from .store import Store, bucket_for, normalize_doi
+from .store import SCHEMA_VERSION, Store, bucket_for, normalize_doi
 from .web import page
 from .worker import collect, collect_citations
 
@@ -169,7 +169,7 @@ class CitationTest(unittest.TestCase):
         self.assertEqual(store.view("all")[1], {"skipped": 1})
         self.assertEqual(Store(legacy_path).work_id("900000001"), work_id)
         with store.connection() as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 5)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION)
 
     def test_seeds_follow_topic_revision_and_pin_citation_tasks(self):
         seed_id = self.store.add_seed({

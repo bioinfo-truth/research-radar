@@ -19,7 +19,7 @@ DIRECTIONS = ("backward", "forward")
 TASK_STATES = ("queued", "running", "complete", "empty", "incomplete", "truncated", "failed")
 FINISHED_TASKS = ("complete", "empty", "incomplete", "truncated")
 TRACKING_INTERVAL = 24 * 60 * 60
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 DOI_PATTERN = re.compile(r"10\.\d{4,9}/\S+")
 TRIAGE_RECENCY = "r.created_at, r.rowid"
 
@@ -222,6 +222,24 @@ SCHEMA = (
         created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
         PRIMARY KEY(work_id, version, engine, title, identity)
     )""",
+    """CREATE TABLE IF NOT EXISTS zotero_sync (
+        work_id INTEGER NOT NULL REFERENCES work,
+        library TEXT NOT NULL,
+        state TEXT NOT NULL DEFAULT 'queued' CHECK (state IN (
+            'queued','paused','ready','missing','unreadable','not_found','review','failed')),
+        revision INTEGER NOT NULL DEFAULT 1,
+        fetch_pdf INTEGER NOT NULL DEFAULT 0 CHECK (fetch_pdf IN (0,1)),
+        item_key TEXT,
+        item_url TEXT,
+        attachment_key TEXT,
+        conflicting_key TEXT,
+        pmid TEXT,
+        doi TEXT,
+        detail TEXT NOT NULL DEFAULT '',
+        checked_at TEXT,
+        PRIMARY KEY (work_id, library)
+    )""",
+    """CREATE INDEX IF NOT EXISTS zotero_queue ON zotero_sync(library, work_id) WHERE state='queued'""",
 )
 
 CURRENT_WORKS = """SELECT work_id FROM discovery JOIN run ON run.id=discovery.run_id
@@ -602,6 +620,7 @@ class Store:
         for table in ("reading_event", "triage_revision", "triage_result"):
             db.execute(f"UPDATE OR IGNORE {table} SET work_id=? WHERE work_id=?", (target_id, other_id))
             db.execute(f"DELETE FROM {table} WHERE work_id=?", (other_id,))
+        Store._merge_zotero(db, target_id, other_id)
         db.execute("UPDATE work_alias SET work_id=? WHERE work_id=?", (target_id, other_id))
         db.execute("INSERT INTO work_alias VALUES (?,?)", (other_id, target_id))
         db.execute("UPDATE identifier SET work_id=? WHERE work_id=?", (target_id, other_id))
@@ -778,7 +797,7 @@ class Store:
             db.execute("INSERT INTO reading_event(work_id,origin_id,decision) VALUES (?,?,?)",
                        (work["id"], work["id"], work["decision"]))
 
-    def decide(self, work_id, decision):
+    def decide(self, work_id, decision, *, zotero_library=None):
         if decision not in ("pending", "included", "skipped"):
             raise ValueError("无效筛选决定。")
         with self.connection(write=True) as db:
@@ -789,6 +808,46 @@ class Store:
             db.execute("INSERT INTO reading_event(work_id,origin_id,decision) VALUES (?,?,?)",
                        (work["id"], int(work_id), decision))
             db.execute("UPDATE work SET decision=?,reading_conflict=0 WHERE id=?", (decision, work["id"]))
+            if decision == "included" and zotero_library:
+                self._queue_zotero(db, work["id"], zotero_library, False)
+            elif decision != "included":
+                db.execute("""UPDATE zotero_sync SET state='paused', revision=revision+1, fetch_pdf=0
+                              WHERE work_id=?""", (work["id"],))
+
+    @staticmethod
+    def _merge_zotero(db, target_id, other_id):
+        for row in db.execute("SELECT * FROM zotero_sync WHERE work_id=?", (other_id,)).fetchall():
+            current = db.execute("SELECT * FROM zotero_sync WHERE work_id=? AND library=?",
+                                 (target_id, row["library"])).fetchone()
+            if current is None:
+                db.execute("""UPDATE zotero_sync SET work_id=?, state='queued', revision=revision+1
+                              WHERE work_id=? AND library=?""", (target_id, other_id, row["library"]))
+                continue
+            binding = current["item_key"] or row["item_key"]
+            conflict = current["conflicting_key"] or row["conflicting_key"]
+            if current["item_key"] and row["item_key"] and current["item_key"] != row["item_key"]:
+                conflict = conflict or row["item_key"]
+            db.execute("""UPDATE zotero_sync SET state='queued', revision=revision+1, item_key=?,
+                              conflicting_key=?, fetch_pdf=max(fetch_pdf,?) WHERE work_id=? AND library=?""",
+                       (binding, conflict, row["fetch_pdf"], target_id, row["library"]))
+            db.execute("DELETE FROM zotero_sync WHERE work_id=? AND library=?", (other_id, row["library"]))
+
+    @staticmethod
+    def _queue_zotero(db, work_id, library, fetch_pdf):
+        db.execute("""INSERT INTO zotero_sync(work_id,library,fetch_pdf) VALUES (?,?,?)
+                      ON CONFLICT(work_id,library) DO UPDATE SET state='queued', revision=revision+1,
+                        fetch_pdf=max(zotero_sync.fetch_pdf,excluded.fetch_pdf)
+                      WHERE state<>'queued' OR excluded.fetch_pdf>zotero_sync.fetch_pdf""",
+                   (work_id, library, int(fetch_pdf)))
+
+    def queue_zotero(self, work_id, library, *, fetch_pdf=False):
+        with self.connection(write=True) as db:
+            work = self._work(db, work_id)
+            if work["decision"] != "included":
+                raise ValueError("请先收录这篇文献。")
+            if work["identity"] == "review" or work["reading_conflict"]:
+                raise ValueError("请先核对文献身份和阅读决定。")
+            self._queue_zotero(db, work["id"], library, fetch_pdf)
 
     def revise_triage(self, work_id, version, tier, reason):
         reason = reason.strip()
@@ -1195,7 +1254,7 @@ class Store:
             entry["auto"] = model if use_model else rule
         return results
 
-    def view(self, decision, *, history=False, model_version=None):
+    def view(self, decision, *, history=False, model_version=None, zotero_library=None):
         self.refresh_triage(history=history)
         with self.connection() as db:
             topic = self.topic(db)
@@ -1222,6 +1281,8 @@ class Store:
                    ) ORDER BY work.sort_date DESC, work.id DESC""",
                 (version, version, version),
             ).fetchall()
+            zotero = {row["work_id"]: dict(row) for row in db.execute(
+                "SELECT * FROM zotero_sync WHERE library=?", (zotero_library,))} if zotero_library else {}
             counts = Counter()
             for paper in rows:
                 counts[paper["decision"]] += 1
@@ -1272,6 +1333,8 @@ class Store:
             screening = self._triage_for_view(db, active_version, model_version)
             for row in rows:
                 paper = dict(row)
+                if zotero_library:
+                    paper["zotero"] = zotero.get(row["id"])
                 if row["first_topic_version"] is not None and (history or row["first_topic_version"] == version):
                     paper["arrival"] = "topic"
                 elif row["first_tracking_version"] is not None and (history or row["first_tracking_version"] == version):

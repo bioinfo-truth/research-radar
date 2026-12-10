@@ -22,6 +22,9 @@ KINDS = {"backfill": "回溯", "incremental": "定时更新"}
 SOURCES = {"europepmc": "Europe PMC", "openalex": "OpenAlex"}
 DIRECTIONS = {"backward": "后向参考文献", "forward": "前向引用"}
 BUCKETS = {"historical": "历史补充", "window": "窗内发表", "after": "晚于窗口", "unknown": "日期待核"}
+FULLTEXT = {"queued": "等待核对", "paused": "待核对", "ready": "PDF 已核验",
+            "missing": "全文缺失", "unreadable": "已有 PDF 附件，当前无法核验",
+            "not_found": "文库未匹配到条目", "review": "待核对", "failed": "同步未完成"}
 BASES = {"pubmed:pubdate": "PubMed 发表日期",
          "europepmc:firstPublicationDate": "Europe PMC 首次发表日期",
          "openalex:publication_date": "OpenAlex 发表日期"}
@@ -313,7 +316,38 @@ def recommendation(paper, token, view_fields, version):
       </div>"""
 
 
-def article(paper, paths, token, view_fields, version):
+def zotero_status(paper, token, view_fields, zotero):
+    if not zotero or paper["decision"] != "included":
+        return ""
+    if paper["identity"] == "review" or paper["reading_conflict"]:
+        return '<p class="conflict">Zotero 待核：请先核对文献身份和阅读决定。</p>'
+    sync = paper.get("zotero")
+    state = sync["state"] if sync else "paused"
+    if sync and state not in ("queued", "paused") and any(sync[key] != paper[key] for key in ("pmid", "doi")):
+        sync, state = None, "paused"
+    actions = []
+    detail = ""
+    if sync and state not in ("queued", "paused"):
+        if sync["item_url"] and state != "review":
+            actions.append(f'<a href="{escape(sync["item_url"])}">Zotero 条目</a>')
+        if state == "ready":
+            actions.append(f'<a href="/fulltext/{paper["id"]}">打开 PDF</a>')
+        detail = f' · {escape(sync["checked_at"])} UTC' if sync["checked_at"] else ""
+        if sync["detail"]:
+            detail += f' · {escape(sync["detail"])}'
+    if state != "queued" and not zotero.api.denied:
+        fields = token + view_fields + hidden("work", paper["id"])
+        label = "补同步" if state in ("failed", "unreadable", "review", "missing") else "核对 Zotero"
+        actions.append(f'<form method="post" action="/zotero-sync">{fields}'
+                       f'<button class="quiet compact">{label}</button></form>')
+        if state == "missing" and zotero.free_pdf and not sync["fetch_pdf"]:
+            actions.append(f'<form method="post" action="/zotero-fetch">{fields}'
+                           '<button class="quiet compact">免费获取全文</button></form>')
+    return (f'<p class="metadata">Zotero · {FULLTEXT[state]}{detail}</p>'
+            f'<div class="zotero-actions">{"".join(actions)}</div>')
+
+
+def article(paper, paths, token, view_fields, version, zotero=None):
     work_id = paper["id"]
     identifiers = " · ".join(value for value in (
         f'PMID {escape(paper["pmid"])}' if paper["pmid"] else "",
@@ -383,6 +417,7 @@ def article(paper, paths, token, view_fields, version):
           {recommendation(paper, token, view_fields, version)}
           <p class="path">{trail[0] if trail else "发现路径待核（所选范围无记录）"}</p>
           {other}
+          {zotero_status(paper, token, view_fields, zotero)}
         </div>
         <div class="triage">
           <span class="decision {status}">{LABELS[status]}</span>
@@ -397,8 +432,9 @@ def article(paper, paths, token, view_fields, version):
 
 
 def page(store, selected, csrf, message="", error=False, interval=0, *, history=False,
-         model_version=None, offline=False, tracking_interval=0, arrival="all"):
-    topic, counts, papers, runs, paths, collected = store.view("all", history=history, model_version=model_version)
+         model_version=None, offline=False, tracking_interval=0, arrival="all", zotero=None):
+    topic, counts, papers, runs, paths, collected = store.view(
+        "all", history=history, model_version=model_version, zotero_library=zotero.library if zotero else None)
     arrivals = Counter(paper["arrival"] for paper in papers)
     arrivals["all"] = len(papers)
     if arrival != "all":
@@ -439,6 +475,8 @@ def page(store, selected, csrf, message="", error=False, interval=0, *, history=
     alert = ""
     if message:
         alert = f'<p role="status" class="notice {"error" if error else ""}">{escape(message)}</p>'
+    if zotero and zotero.api.denied:
+        alert += '<p role="status" class="notice error">Zotero 已拒绝访问。修复权限后请重启收件箱。</p>'
     filters = []
     tier_counts = Counter(effective_tier(paper) for paper in papers)
     for key, label in FILTERS.items():
@@ -460,7 +498,7 @@ def page(store, selected, csrf, message="", error=False, interval=0, *, history=
     rank = {tier: index for index, tier in enumerate(TIERS)}
     visible.sort(key=lambda paper: rank[effective_tier(paper)])
     rows = "".join(article(p, paths.get(p["id"], ()), token, view_fields,
-                           topic["version"] if topic else None) for p in visible)
+                           topic["version"] if topic else None, zotero) for p in visible)
     if rows:
         inbox = f'<ul class="paper-list">{rows}</ul>'
     else:

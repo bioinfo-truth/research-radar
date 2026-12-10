@@ -3,6 +3,7 @@
 import argparse
 import fcntl
 import logging
+import re
 import secrets
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -15,13 +16,15 @@ from .store import Store, TRACKING_INTERVAL
 from .triage_model import LocalModel
 from .web import ARRIVALS, FILTERS, inbox_url, page
 from .worker import Worker
+from .zotero import ZoteroSync, configure as configure_zotero
 
 CSS = Path(__file__).with_name("style.css").read_bytes()
 MESSAGES = {"saved": "主题已保存。", "queued": "回溯已排队，请刷新采集记录查看结果。",
             "retried": "任务已重新排队。", "decided": "筛选决定已保存。", "demo": "已载入公开示例。",
             "seed": "课题种子已保存。", "citation": "一层引文采集已排队，请刷新查看逐组结果。",
             "citation-retried": "引文采集已重新排队。", "triage": "阅读建议已修订。",
-            "triage-retried": "失败的自动初筛已重新排队。", "tracking": "跟踪名单已更新，下轮入队时生效。"}
+            "triage-retried": "失败的自动初筛已重新排队。", "tracking": "跟踪名单已更新，下轮入队时生效。",
+            "zotero-queued": "Zotero 同步已排队，请刷新查看结果。"}
 
 
 def selected(value):
@@ -33,11 +36,12 @@ def arrival_filter(value):
 
 
 class InboxServer(ThreadingHTTPServer):
-    def __init__(self, port, store, worker):
+    def __init__(self, port, store, worker, *, zotero=None):
         super().__init__(("127.0.0.1", port), Handler)
         self.hosts = {f"{host}:{self.server_port}" for host in ("127.0.0.1", "localhost")}
         self.store = store
         self.worker = worker
+        self.zotero = zotero
         self.token = secrets.token_urlsafe(32)
 
 
@@ -48,10 +52,12 @@ class Handler(BaseHTTPRequestHandler):
         self.send_error(403)
         return False
 
-    def send_content(self, body, content_type, status=200):
+    def send_content(self, body, content_type, status=200, *, filename=None):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
+        if filename:
+            self.send_header("Content-Disposition", f'inline; filename="{filename}"')
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
@@ -64,7 +70,8 @@ class Handler(BaseHTTPRequestHandler):
         worker = self.server.worker
         body = page(self.server.store, view, self.server.token, message, error, worker.interval,
                     history=history, model_version=worker.model.version if worker.model else None,
-                    offline=worker.offline, tracking_interval=worker.tracking_interval, arrival=arrival)
+                    offline=worker.offline, tracking_interval=worker.tracking_interval, arrival=arrival,
+                    zotero=self.server.zotero)
         self.send_content(body.encode(), "text/html; charset=utf-8", 400 if error else 200)
 
     def do_GET(self):
@@ -79,6 +86,18 @@ class Handler(BaseHTTPRequestHandler):
                         MESSAGES.get(params.get("notice", [""])[0], ""),
                         history=params.get("scope") == ["history"],
                         arrival=arrival_filter(params.get("arrival", ["all"])[0]))
+        elif (attachment := re.fullmatch(r"/fulltext/([1-9][0-9]{0,18})", url.path)):
+            zotero = self.server.zotero
+            work_id = int(attachment[1])
+            try:
+                body = zotero.open_pdf(work_id) if zotero and work_id < 2**63 else None
+            except ValueError:
+                body = None
+            if body:
+                self.send_content(body, "application/pdf", filename="fulltext.pdf")
+            else:
+                self.send_content("全文当前不可用。请返回收件箱刷新状态。".encode(),
+                                  "text/plain; charset=utf-8", 404)
         else:
             self.send_error(404)
 
@@ -105,6 +124,7 @@ class Handler(BaseHTTPRequestHandler):
         history = data.get("scope") == "history"
         arrival = arrival_filter(data.get("arrival"))
         store = self.server.store
+        zotero = self.server.zotero
         try:
             path = urlsplit(self.path).path
             if self.server.worker.offline and path in ("/backfill", "/retry", "/citations", "/citation-retry"):
@@ -137,8 +157,19 @@ class Handler(BaseHTTPRequestHandler):
                 store.retry_citation(int(data["run_id"]))
                 notice = "citation-retried"
             elif path == "/decision":
-                store.decide(data["work"], data["decision"])
+                store.decide(data["work"], data["decision"], zotero_library=zotero.library if zotero else None)
+                if zotero:
+                    zotero.wake.set()
                 notice = "decided"
+            elif path in ("/zotero-sync", "/zotero-fetch"):
+                fetch_pdf = path == "/zotero-fetch"
+                if not zotero or (fetch_pdf and not zotero.free_pdf):
+                    raise ValueError("当前未启用对应的 Zotero 操作。")
+                if zotero.api.denied:
+                    raise ValueError("Zotero 已拒绝访问，修复权限后重启收件箱。")
+                store.queue_zotero(int(data["work"]), zotero.library, fetch_pdf=fetch_pdf)
+                zotero.wake.set()
+                notice = "zotero-queued"
             elif path == "/triage":
                 tier = "auto" if data.get("reset") == "1" else data["tier"]
                 store.revise_triage(data["work"], int(data["version"]), tier, data.get("reason", ""))
@@ -173,15 +204,23 @@ def main():
     parser.add_argument("--offline", action="store_true", help="disable all network collection")
     parser.add_argument("--model-url", help="loopback llama-server URL, e.g. http://127.0.0.1:18177")
     parser.add_argument("--model-name", help="exact model alias including its revision")
+    parser.add_argument("--zotero", choices=("read", "write"), help="enable Zotero matching or matching and writes")
+    parser.add_argument("--zotero-linked-root", type=Path, help="authorized directory for Zotero linked PDFs")
+    parser.add_argument("--zotero-free-dir", type=Path, help="private scratch parent for free PDF acquisition")
     options = parser.parse_args()
     if min(options.interval_seconds, options.tracking_interval_seconds) < 0 or not 0 <= options.port <= 65535:
         parser.error("invalid interval or port")
     if options.offline and options.interval_seconds:
         parser.error("--offline cannot be combined with periodic collection")
+    if (options.offline and options.zotero or options.zotero_linked_root and not options.zotero
+            or options.zotero_free_dir and options.zotero != "write"):
+        parser.error("Zotero requires online mode. A free PDF scratch directory requires --zotero write.")
     if bool(options.model_url) != bool(options.model_name):
         parser.error("--model-url and --model-name must be specified together")
     try:
         model = LocalModel(options.model_url, options.model_name) if options.model_url else None
+        api, free_pdf = (configure_zotero(options.zotero_linked_root, options.zotero_free_dir)
+                         if options.zotero else (None, None))
     except ValueError as error:
         parser.error(str(error))
     options.db = options.db.expanduser().resolve()
@@ -192,6 +231,7 @@ def main():
         except BlockingIOError:
             parser.error("another inbox process is using this database")
         store = Store(options.db)
+        zotero = ZoteroSync(store, api, writable=options.zotero == "write", free_pdf=free_pdf) if api else None
         if options.demo:
             with store.connection() as db:
                 initial = not store.topic(db)
@@ -200,9 +240,11 @@ def main():
         client = None if options.offline else PubMed()
         worker = Worker(store, client, options.interval_seconds, model=model, offline=options.offline,
                         tracking_interval=options.tracking_interval_seconds)
-        with InboxServer(options.port, store, worker) as server:
+        with InboxServer(options.port, store, worker, zotero=zotero) as server:
             thread = Thread(target=worker.run, daemon=True, name="inbox-worker")
             thread.start()
+            if zotero:
+                Thread(target=zotero.run, daemon=True, name="zotero-worker").start()
             print(f"Research Radar: http://127.0.0.1:{server.server_port}/", flush=True)
             try:
                 server.serve_forever()
@@ -211,6 +253,9 @@ def main():
             finally:
                 worker.stop.set()
                 worker.wake.set()
+                if zotero:
+                    zotero.stop.set()
+                    zotero.wake.set()
 
 
 if __name__ == "__main__":

@@ -81,4 +81,4 @@ python3 research/m2/resilience-gate/real-evidence/pubmed_probe.py /tmp/rr-m2-pub
 
 ## 常驻实现与 M2 原型的 PubMed 能力核对
 
-对常驻交付 `8f78cd2` 与 M2 原型逐项复核。结论：只有「截断时不发布且不推进水位」在两个实现上都有证据；「分页漂移」只有原型能证明，常驻实现没有 ESearch 分页；「最小窗饱和」两边都不能证明，常驻没有日期拆窗。常驻离线测试 99 项、3 项跳过、0 失败；原型 7 个案例按 `identity_origin` 离线复算 62 项全过，两份历史回执逐字节相同。独立冻结参考集仍缺，最小决策二选一（年度基线导出或同点探针批次），并需先确定正式对账是否覆盖 `[mdat]` 增量窗。 [核对与判定](PUBMED-IMPLEMENTATION-CHECK.md) · [常驻探针回执](evidence/resident-pubmed-probe.json) · [原型真值复算](evidence/pubmed-oracle-check.json)
+对常驻交付 `8f78cd2` 与 M2 原型逐项复核。结论：只有「截断时不发布且不推进水位」在两个实现上都有证据；「分页漂移」只有原型能证明，常驻实现没有 ESearch 分页；「最小窗饱和」两边都不能证明，常驻没有日期拆窗。常驻离线测试 99 项、3 项跳过、0 失败；原型 7 个案例按 `identity_origin` 离线复算 62 项全过，两份历史回执逐字节相同。独立冻结参考集仍缺。2026-12-10 Han 选定 **路径 B**（同点探针批次），草案已冻结请求预算、停止规则和回执口径，尚未发起请求；B 只提供交叉证据，独立真值仍需 A 或等价快照，验收口径变更待评审确认。 [核对与判定](PUBMED-IMPLEMENTATION-CHECK.md) · [同点探针冻结草案](PUBMED-SAME-POINT-PROBE-PLAN.md) · [常驻探针回执](evidence/resident-pubmed-probe.json) · [原型真值复算](evidence/pubmed-oracle-check.json)

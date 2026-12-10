@@ -4,7 +4,7 @@ import sqlite3
 import subprocess
 import sys
 import unittest
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
@@ -36,6 +36,40 @@ class Provider(PubMed):
             pmid: {"uid": pmid, "title": f"{self.title_prefix} {pmid}", "pubdate": "2025",
                    "sortpubdate": "2025/01/01 00:00", "source": "Fixture"} for pmid in ids
         }}}, "summary-sha"
+
+
+class WindowProvider(PubMed):
+    """Date-aware provider: a window's count is the sum of its day counts."""
+
+    def __init__(self, days):
+        self.days = dict(days)
+        self.ids = []
+        self.trace = []
+        cursor = 950_000_000
+        for day in sorted(self.days):
+            self.ids.extend(str(cursor + offset) for offset in range(self.days[day]))
+            cursor += self.days[day]
+        self.by_day = {}
+        cursor = 950_000_000
+        for day in sorted(self.days):
+            self.by_day[day] = [str(cursor + offset) for offset in range(self.days[day])]
+            cursor += self.days[day]
+
+    def request(self, endpoint, params):
+        if endpoint == "esummary.fcgi":
+            ids = params["id"].split(",")
+            return {"result": {"uids": ids, **{
+                pmid: {"uid": pmid, "title": f"Synthetic article {pmid}", "pubdate": "2025",
+                       "sortpubdate": "2025/01/01 00:00", "source": "Fixture"} for pmid in ids}}}, "summary-sha"
+        assert endpoint == "esearch.fcgi"
+        term = params["term"]
+        dates = term.split(" AND ")[-1].removesuffix("[crdt]")
+        first, last = [date.fromisoformat(part.replace("/", "-")) for part in dates.split(":")]
+        window = [pmid for day in sorted(self.by_day) if first <= day <= last for pmid in self.by_day[day]]
+        offset, size = params["retstart"], params["retmax"]
+        self.trace.append({"window": [str(first), str(last)], "offset": offset, "count": len(window)})
+        return {"esearchresult": {"count": str(len(window)), "retstart": str(offset),
+                                  "idlist": window[offset:offset + size]}}, "window-sha"
 
 
 class InboxTest(unittest.TestCase):
@@ -151,7 +185,7 @@ collect(store, Provider(BATCH_SIZE + 1), store.claim())
         self.assertEqual(self.store.view("all")[3][0]["new_count"], 1)
 
     def test_saturation_and_incomplete_search_never_publish(self):
-        for count, message in ((MAX_HITS + 1, "上限"), (2, "未返回全部")):
+        for count, message in ((MAX_HITS + 1, "返回条数与报告计数不符"), (2, "返回条数与报告计数不符")):
             with self.subTest(count=count):
                 run_id = self.store.enqueue("backfill")
                 provider = Provider()
@@ -159,6 +193,38 @@ collect(store, Provider(BATCH_SIZE + 1), store.claim())
                 with self.assertRaisesRegex(IncompleteWindow, message):
                     collect(self.store, provider, self.store.claim())
                 self.store.fail(run_id, "synthetic provider error")
+        self.assertEqual(self.store.view("all")[2], [])
+
+    def test_large_window_is_split_and_paged_without_loss(self):
+        provider = WindowProvider({date(2025, 1, 1): 2000, date(2025, 1, 2): 3000,
+                                  date(2025, 1, 3): 2000, date(2025, 1, 4): 3000})
+        self.store.save(dict(DEMO, start="2025-01-01", end="2025-01-04"))
+        self.store.enqueue("backfill")
+        collect(self.store, provider, self.store.claim())
+        _, _, papers, _, _, collected = self.store.view("all")
+        self.assertEqual(len(papers), 10000)
+        self.assertEqual({paper["pmid"] for paper in papers}, set(provider.ids))
+        self.assertEqual(len(set(provider.ids)), 10000)
+        self.assertTrue(collected)
+        self.assertTrue(any(row["count"] > MAX_HITS for row in provider.trace))
+        self.assertEqual(self.store.view("all")[3][0]["state"], "complete")
+
+    def test_collect_entry_reports_the_same_identifiers(self):
+        from .collect import collect as collect_window
+        provider = WindowProvider({date(2025, 1, 1): 2000, date(2025, 1, 2): 3000,
+                                   date(2025, 1, 3): 2000, date(2025, 1, 4): 3000})
+        summary, pmids, trace = collect_window("query", date(2025, 1, 1), date(2025, 1, 5),
+                                               "backfill", 0, provider)
+        self.assertEqual(summary["ids"], 10_000)
+        self.assertEqual(set(pmids), set(provider.ids))
+        self.assertEqual(sum(leaf["count"] for leaf in summary["leaves"]), 10_000)
+        self.assertGreater(summary["splits"], 0)
+        self.assertEqual(len(trace), summary["requests"])
+
+    def test_empty_window_still_completes(self):
+        provider = WindowProvider({})
+        self.store.enqueue("backfill")
+        collect(self.store, provider, self.store.claim())
         self.assertEqual(self.store.view("all")[2], [])
 
     def test_timer_uses_checkpoint_overlap_and_notices_an_update(self):

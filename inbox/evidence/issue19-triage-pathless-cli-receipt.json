@@ -1,0 +1,64 @@
+{
+  "archive": "https://github.com/bioinfo-truth/research-radar/issues/13#issuecomment-7544251458",
+  "completed_at_utc": "2026-12-09T15:51:17.944351+00:00",
+  "environment": "Linux x86_64",
+  "frozen_inputs_unchanged": true,
+  "issue": "https://github.com/bioinfo-truth/research-radar/issues/19",
+  "python": "3.14.4",
+  "receipt": {
+    "active_version": 2,
+    "candidates": {
+      "citations": 1,
+      "europepmc": 1,
+      "openalex": 1,
+      "pubmed": 1
+    },
+    "engines": {
+      "title-concepts-1": 2
+    },
+    "failures": {},
+    "merged": 2,
+    "paths": {
+      "citation_path": 2,
+      "discovery": 1
+    },
+    "sha256": {
+      "citations": "09dedd45e6f3b303bf77938c51b5241cbe7eff9490ed14bcf1e2d1dc620d247f",
+      "pubmed": "ee2c0df1bb45a938d588cf941278a45a36c3467eb820c982b32e569d0511f13b"
+    },
+    "tiers": {
+      "model_grounded": {},
+      "model_raw": {},
+      "rules": {
+        "priority": 1,
+        "review": 1
+      },
+      "visible": {
+        "priority": 1,
+        "review": 1
+      }
+    }
+  },
+  "reopen_same_result": true,
+  "sqlite": "3.46.1",
+  "works": {
+    "900001111": {
+      "decision": "included",
+      "first_observed_at": null,
+      "path_sources": [],
+      "tier": "review",
+      "title": "Exercise and asthma outcomes"
+    },
+    "900001112": {
+      "decision": "pending",
+      "first_observed_at": "2026-01-02 05:37:05",
+      "path_sources": [
+        "europepmc",
+        "openalex",
+        "pubmed"
+      ],
+      "tier": "priority",
+      "title": "Exercise in patients with asthma: a clinical trial"
+    }
+  }
+}

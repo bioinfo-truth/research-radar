@@ -65,7 +65,7 @@ class Ledger:
         prior = prior or {}
         self.used = prior.get("used", 0)
         self.by_phase = dict(prior.get("by_phase", {}))
-        self.started = time.monotonic() - prior.get("seconds", 0.0)
+        self.started = time.monotonic()  # the 15-minute guard applies to one continuous run
         self.log = []
         self.prior_used = self.used
 

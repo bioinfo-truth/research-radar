@@ -327,7 +327,7 @@ class ZoteroSync:
         if not row or row["revision"] != sync["revision"] or row["state"] != state:
             raise Superseded
         work, current_ids = self._inputs(db, sync)
-        if (work["decision"] != "included" or work["identity"] == "review" or work["reading_conflict"]
+        if (not self.store.is_included(db, work["id"], resolved=True) or work["identity"] == "review"
                 or current_ids != ids):
             raise Superseded
         return row
@@ -354,13 +354,16 @@ class ZoteroSync:
             return False
         try:
             with self.store.connection() as db:
-                sync = db.execute("""SELECT zotero_sync.* FROM zotero_sync JOIN work ON work.id=work_id
-                                     WHERE library=? AND state='queued' AND decision='included'
+                sync = db.execute("""SELECT zotero_sync.* FROM zotero_sync
+                                     WHERE library=? AND state='queued' AND EXISTS (
+                                         SELECT 1 FROM topic_work WHERE work_id=zotero_sync.work_id
+                                         AND decision='included')
                                      ORDER BY work_id LIMIT 1""", (self.library,)).fetchone()
                 if not sync:
                     return False
                 work, ids = self._inputs(db, sync)
-            if work["identity"] == "review" or work["reading_conflict"]:
+                included = self.store.is_included(db, work["id"], resolved=True)
+            if work["identity"] == "review" or not included:
                 with self.store.connection(write=True) as db:
                     db.execute("""UPDATE zotero_sync SET state='review', checked_at=CURRENT_TIMESTAMP,
                                       detail='请先核对文献身份和阅读决定。'

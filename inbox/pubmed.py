@@ -94,7 +94,11 @@ class PubMed:
             })
             # PubMed uses this informational message for some valid empty windows.
             if isinstance(payload, dict) and isinstance(data := payload.get("esearchresult"), dict):
-                if data.get("warninglist") == {"outputmessages": ["No items found."]} and data.get("count") == "0":
+                warnings = data.get("warninglist")
+                if (data.get("count") == "0" and isinstance(warnings, dict)
+                        and warnings.get("outputmessages") == ["No items found."]
+                        and all(key in ("phrasesignored", "quotedphrasesnotfound") and value == []
+                                for key, value in warnings.items() if key != "outputmessages")):
                     data = {key: value for key, value in data.items() if key != "warninglist"}
                     payload = dict(payload, esearchresult=data)
             count, records, _ = parse_page("pubmed", payload, offset, sha)

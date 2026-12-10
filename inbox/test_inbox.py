@@ -9,6 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
 from time import monotonic, sleep
+from unittest.mock import patch
 
 from .demo import DEMO
 from research.m0.collection.verify import IncompleteWindow
@@ -226,6 +227,21 @@ collect(store, Provider(BATCH_SIZE + 1), store.claim())
         self.store.enqueue("backfill")
         collect(self.store, provider, self.store.claim())
         self.assertEqual(self.store.view("all")[2], [])
+
+    def test_empty_response_allows_only_informational_pubmed_warnings(self):
+        window = (date(2025, 1, 1), date(2025, 1, 2), "incremental")
+        client = PubMed()
+        empty = {"outputmessages": ["No items found."], "phrasesignored": [], "quotedphrasesnotfound": []}
+        for warnings, valid in ((empty, True), (dict(empty, phrasesignored=["missing"]), False),
+                                (dict(empty, quotedphrasesnotfound=["missing"]), False),
+                                (dict(empty, unknown=[]), False)):
+            payload = {"esearchresult": {"count": "0", "retstart": "0", "idlist": [], "warninglist": warnings}}
+            with self.subTest(warnings=warnings), patch.object(client, "request", return_value=(payload, "fixture")):
+                if valid:
+                    self.assertEqual(client.search("fixture", *window)[0], [])
+                else:
+                    with self.assertRaises(IncompleteWindow):
+                        client.search("fixture", *window)
 
     def test_timer_uses_checkpoint_overlap_and_notices_an_update(self):
         today = datetime.now(UTC).date()

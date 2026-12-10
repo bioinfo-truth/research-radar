@@ -11,7 +11,7 @@ from operator import itemgetter
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from .store import SCHEMA_VERSION, TRIAGE_RECENCY, Store
+from .store import LEGACY_MEMBERSHIPS, SCHEMA_VERSION, TOPIC_IDS, TRIAGE_RECENCY, Store, active_topic
 from .triage import VERSION, rule_triage, triage_payload
 
 CORE = {"topic", "run", "checkpoint", "discovery", "batch", "staging"}
@@ -134,6 +134,12 @@ def verify_migration_facts(original, migrated):
                 or table_rows(original, name, columns) != table_rows(migrated, name, columns)):
             raise ValueError(f"The migration changed original records or columns: {name}")
     for name in sorted(migrated_tables - original_tables):
+        if name == "topic_work":
+            actual = Counter(map(tuple, migrated.execute("SELECT * FROM topic_work")))
+            expected = Counter(map(tuple, migrated.execute(LEGACY_MEMBERSHIPS)))
+            if actual != expected:
+                raise ValueError("The migration changed the original topic's memberships or decisions.")
+            continue
         if migrated.execute(f"SELECT 1 FROM {identifier(name)} LIMIT 1").fetchone() is not None:
             raise ValueError(f"The migration added unexpected records: {name}")
     if "triage_result" in original_tables and saved_model_choices(original) != saved_model_choices(migrated):
@@ -146,7 +152,7 @@ def changes(before, after, *, derived=0):
             "derived_added": derived}
 
 
-def compare_tables(before, after, *, legacy_upgrade, rule_topic, expected):
+def compare_tables(before, after, *, legacy_upgrade, rule_topics, expected):
     before_tables, after_tables = schema(before)[2], schema(after)[2]
     tables = {}
     pmid_tables = {"work", "identifier", "discovery"}
@@ -168,7 +174,7 @@ def compare_tables(before, after, *, legacy_upgrade, rule_topic, expected):
         left = table_rows(before, name, columns) if before_columns else Counter()
         right = table_rows(after, name, columns) if after_columns else Counter()
         derived = 0
-        if name == "triage_result" and rule_topic is not None:
+        if name == "triage_result" and rule_topics:
             key = itemgetter(*(columns.index(column) for column in TRIAGE_KEY))
             payload = itemgetter(*(columns.index(column) for column in TRIAGE_PAYLOAD))
             allowed = expected - {key(row) for row in left}
@@ -177,7 +183,7 @@ def compare_tables(before, after, *, legacy_upgrade, rule_topic, expected):
                 row_key = key(row)
                 if row_key in allowed:
                     title, identity = row_key[-2:]
-                    if payload(row) == triage_payload(*rule_triage(rule_topic, title, identity)):
+                    if payload(row) == triage_payload(*rule_triage(rule_topics[row_key[1]], title, identity)):
                         derived += count
         tables[name] = changes(left, right, derived=derived)
     return tables
@@ -194,18 +200,25 @@ def reconcile(before_path, after_path, *, upgrade=False):
                 schema_changes |= current_schema() - schema_definitions(after, normalize=True)
             required_version = SCHEMA_VERSION if upgrade else before_version
             schema_matches = not schema_changes and after_version == required_version
-            topic = Store.topic(after) if "version" in table_columns(after, "topic") else None
+            topics = {topic["version"]: topic for topic in
+                      (active_topic(after, topic_id) for topic_id in TOPIC_IDS) if topic is not None}
+            topic = active_topic(after)
             version = topic["version"] if topic is not None else None
             has_triage = set(TRIAGE_KEY) <= set(table_columns(after, "triage_result"))
             expected = set()
-            if version is not None and {"id", "title", "identity"} <= set(table_columns(after, "work")):
+            if "topic_work" in schema(after)[2]:
+                for current in topics.values():
+                    expected.update(tuple(row) for row in after.execute(
+                        """SELECT id,?,?,title,identity FROM work JOIN topic_work ON work_id=id
+                           WHERE topic_id=?""", (current["version"], VERSION, current["topic_id"])))
+            elif version is not None and {"id", "title", "identity"} <= set(table_columns(after, "work")):
                 expected = {tuple(row) for row in after.execute(
                     "SELECT id, ?, ?, title, identity FROM work", (version, VERSION))}
             stored = {tuple(row) for row in after.execute(
                 f"SELECT {', '.join(TRIAGE_KEY)} FROM triage_result")} if has_triage else set()
             missing = len(expected - stored)
             tables = compare_tables(before, after, legacy_upgrade=upgrade and before_layout == "legacy",
-                                    rule_topic=topic if upgrade and schema_matches else None, expected=expected)
+                                    rule_topics=topics if upgrade and schema_matches else None, expected=expected)
             model_selection_changes = None
             if schema_matches:
                 model_selection_changes = 0
@@ -228,15 +241,19 @@ def reconcile(before_path, after_path, *, upgrade=False):
                 "tables": tables}
 
 
-def status(path):
+def status(path, *, topic_id=1):
     """Report persisted state without exposing the topic or bibliographic text."""
     with read_snapshot(path) as db:
         layout, version, tables = schema(db)
         library = "paper" if layout == "legacy" else "work"
-        versions = [row[0] for row in db.execute("SELECT version FROM topic ORDER BY version")]
+        multi = "topic_work" in tables
+        topic_filter = "topic_id=?" if multi else "?=1"
+        topic_versions = f"SELECT version FROM topic WHERE {topic_filter}"
+        versions = [row[0] for row in db.execute(f"{topic_versions} ORDER BY version", (topic_id,))]
         active = versions[-1] if versions else None
-        latest = db.execute("""SELECT id,version,kind,state,start,end,finished_at,pmids,next_offset AS fetched,
-                                      new_count,changed_count FROM run ORDER BY id DESC LIMIT 1""").fetchone()
+        latest = db.execute(f"""SELECT id,version,kind,state,start,end,finished_at,pmids,next_offset AS fetched,
+                                        new_count,changed_count FROM run WHERE version IN ({topic_versions})
+                                 ORDER BY id DESC LIMIT 1""", (topic_id,)).fetchone()
         latest_run = dict(latest) if latest is not None else None
         if latest_run is not None:
             pmids = latest_run.pop("pmids")
@@ -251,26 +268,31 @@ def status(path):
                 "SELECT id,pmid,doi FROM seed WHERE version=? AND tracking=1 ORDER BY id", (active,))]
         scheduled_runs_supported = "citation_run" in tables and "scheduled_at" in table_columns(db, "citation_run")
         schedule_supported = scheduled_runs_supported and "citation_schedule" in tables
-        schedule = (db.execute("SELECT interval_seconds,next_due FROM citation_schedule").fetchone()
+        schedule = (db.execute("SELECT interval_seconds,next_due FROM citation_schedule WHERE id=?", (topic_id,)).fetchone()
                     if schedule_supported else None)
         latest_tracking = None
         if scheduled_runs_supported:
-            last = db.execute("""SELECT id,version,state,scheduled_at,started_at,finished_at,new_count
-                                 FROM citation_run WHERE scheduled_at IS NOT NULL
-                                 ORDER BY id DESC LIMIT 1""").fetchone()
+            last = db.execute(f"""SELECT id,version,state,scheduled_at,started_at,finished_at,new_count
+                                  FROM citation_run WHERE scheduled_at IS NOT NULL
+                                    AND version IN ({topic_versions}) ORDER BY id DESC LIMIT 1""",
+                              (topic_id,)).fetchone()
             if last is not None:
                 latest_tracking = dict(last)
                 latest_tracking["frozen_seeds"] = [dict(row) for row in db.execute(
                     """SELECT DISTINCT seed.id,seed.pmid,seed.doi FROM seed
                        JOIN citation_task ON seed.id=citation_task.seed_id
                        WHERE citation_task.run_id=? ORDER BY seed.id""", (last["id"],))]
-        return {"layout": layout, "user_version": version, "topic_versions": versions,
+        decisions_from = "topic_work WHERE topic_id=?" if multi else f"{library} WHERE ?=1"
+        decisions = dict(db.execute(f"SELECT decision,count(*) FROM {decisions_from} GROUP BY decision", (topic_id,)))
+        return {"layout": layout, "user_version": version, "topic_id": topic_id, "topic_versions": versions,
                 "active_topic_version": active,
-                "works": db.execute(f"SELECT count(*) FROM {library}").fetchone()[0],
-                "decisions": dict(db.execute(f"SELECT decision,count(*) FROM {library} GROUP BY decision")),
-                "runs": db.execute("SELECT count(*) FROM run").fetchone()[0],
+                "works": sum(decisions.values()), "decisions": decisions,
+                "global_works": db.execute(f"SELECT count(*) FROM {library}").fetchone()[0],
+                "runs": db.execute(f"SELECT count(*) FROM run WHERE version IN ({topic_versions})",
+                                   (topic_id,)).fetchone()[0],
                 "latest_run": latest_run,
-                "checkpoints": [dict(row) for row in db.execute("SELECT * FROM checkpoint ORDER BY version")],
+                "checkpoints": [dict(row) for row in db.execute(
+                    f"SELECT * FROM checkpoint WHERE version IN ({topic_versions}) ORDER BY version", (topic_id,))],
                 "tracking": {"seed_marking_supported": seed_marking_supported,
                              "schedule_supported": schedule_supported,
                              "runtime_enabled": None if schedule_supported else False,
@@ -325,7 +347,9 @@ def copy_database(source, destination, *, upgrade=False):
             # is still being written by a separate inbox process.
             baseline = staged.with_name("before.sqlite3")
             sqlite_backup(staged, baseline)
-            Store(staged).refresh_triage(history=True)
+            store = Store(staged)
+            for topic_id in TOPIC_IDS:
+                store.for_topic(topic_id).refresh_triage(history=True)
             report = reconcile(baseline, staged, upgrade=True)
             if not report["matches"]:
                 raise ValueError("Upgraded snapshot did not match the original inbox records.")
@@ -362,10 +386,13 @@ def main():
         if name == "reconcile":
             command.add_argument("--upgrade", action="store_true",
                                  help="require the current schema and complete current title-rule coverage")
+        if name == "status":
+            command.add_argument("--topic", type=int, choices=TOPIC_IDS, default=1,
+                                 help="select topic A (1) or B (2)")
     options = parser.parse_args()
     try:
         if options.command == "status":
-            report = status(options.source)
+            report = status(options.source, topic_id=options.topic)
         elif options.command == "reconcile":
             report = reconcile(options.source, options.destination, upgrade=options.upgrade)
         else:

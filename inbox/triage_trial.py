@@ -60,16 +60,22 @@ def import_search(store, search):
                 raise ValueError("离线回放发现跨快照标识冲突，需核对输入。")
             work_id = work["id"]
             store._merge_metadata(target, work, record)
+            store._attach(target, 1, work_id)
             if paper["first_observation_unknown"]:
-                target.execute("UPDATE work SET first_observation_unknown=1 WHERE id=?", (work_id,))
+                target.execute("UPDATE topic_work SET observation_unknown=1 WHERE topic_id=1 AND work_id=?",
+                               (work_id,))
             if paper["decision"] != "pending":
-                store._remember_reading(target, work)
+                membership = store._membership(target, work_id)
+                store._remember_reading(target, membership)
                 target.execute("INSERT INTO reading_event(work_id,origin_id,decision) VALUES (?,?,?)",
                                (work_id, work_id, paper["decision"]))
-                if work["decision"] == "pending":
-                    target.execute("UPDATE work SET decision=? WHERE id=?", (paper["decision"], work_id))
-                elif work["decision"] != paper["decision"]:
-                    target.execute("UPDATE work SET reading_conflict=1 WHERE id=?", (work_id,))
+                if membership["decision"] == "pending":
+                    target.execute("UPDATE topic_work SET decision=? WHERE topic_id=1 AND work_id=?",
+                                   (paper["decision"], work_id))
+                elif membership["decision"] != paper["decision"]:
+                    target.execute("UPDATE topic_work SET reading_conflict=1 WHERE topic_id=1 AND work_id=?",
+                                   (work_id,))
+            store._sync_legacy_a(target, work_id)
             target.executemany("INSERT INTO discovery(run_id,work_id) VALUES (?,?)", (
                 (run_ids[path["run_id"]], work_id)
                 for path in source.execute("SELECT run_id FROM discovery WHERE work_id=?", (paper["id"],))

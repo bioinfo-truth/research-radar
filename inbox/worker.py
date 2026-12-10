@@ -11,7 +11,7 @@ from research.m0.collection.verify import IncompleteWindow
 
 from .citations import MAX_RECORDS, CitationError, CitationClient
 from .pubmed import BATCH_SIZE
-from .store import FINISHED_TASKS, TRACKING_INTERVAL
+from .store import FINISHED_TASKS, TOPIC_IDS, TRACKING_INTERVAL
 
 MAX_PAGES = 100
 
@@ -129,15 +129,19 @@ class Worker:
 
     def run(self, *, tracking_once=False):
         next_tick = time.monotonic() + self.interval
-        next_tracking = 0
+        next_tracking = dict.fromkeys(TOPIC_IDS, 0)
+        topics = [self.store.for_topic(topic_id) for topic_id in TOPIC_IDS]
         prefer_citation = False
         while not self.stop.is_set():
             self.wake.clear()
             try:
-                if self.tracking_interval and time.time() >= next_tracking:
-                    next_tracking = self.store.schedule_tracking(self.tracking_interval)
+                if self.tracking_interval:
+                    for topic in topics:
+                        if time.time() >= next_tracking[topic.topic_id]:
+                            next_tracking[topic.topic_id] = topic.schedule_tracking(self.tracking_interval)
                 if not self.offline and self.interval and time.monotonic() >= next_tick:
-                    self.store.enqueue("incremental")
+                    for topic in topics:
+                        topic.enqueue("incremental")
                     next_tick = time.monotonic() + self.interval
                 citation = self.store.claim_citation() if not self.offline and prefer_citation else None
                 job = self.store.claim() if not self.offline and not citation else None
@@ -164,7 +168,7 @@ class Worker:
                 except Exception:
                     logging.exception("Collection failed for run %s", job["id"])
                     self.store.fail(job["id"], "采集出现内部错误，可继续此任务。")
-                self.store.refresh_triage()
+                self.store.for_topic(job["topic_id"]).refresh_triage()
                 prefer_citation = True
                 continue
             if citation:
@@ -180,16 +184,16 @@ class Worker:
                 except Exception:
                     logging.exception("Citation run failed: %s", citation["id"])
                     self.store.fail_citation(citation["id"], "引文采集出现内部错误，可继续此任务。")
-                self.store.refresh_triage()
+                self.store.for_topic(citation["topic_id"]).refresh_triage()
                 if tracking_once and citation["scheduled_at"]:
                     return citation["id"]
                 prefer_citation = False
                 continue
-            if self.model and self.store.screen_one(self.model):
+            if self.model and any(topic.screen_one(self.model) for topic in topics):
                 continue
             waits = [1]
             if self.interval and not self.offline:
                 waits.append(max(0, next_tick - time.monotonic()))
             if self.tracking_interval:
-                waits.append(max(0, next_tracking - time.time()))
+                waits.append(max(0, min(next_tracking.values()) - time.time()))
             self.wake.wait(min(waits))

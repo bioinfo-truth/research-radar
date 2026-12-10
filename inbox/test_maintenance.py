@@ -257,6 +257,7 @@ class MaintenanceTest(unittest.TestCase):
         store.save(FIXTURE)
         with store.connection(write=True) as db:
             db.execute("INSERT INTO work(title) VALUES ('Exercise and asthma')")
+            db.execute("INSERT INTO topic_work(topic_id,work_id) SELECT 1,id FROM work")
             db.executemany(
                 """INSERT INTO triage_result
                    SELECT id,1,?,title,identity,?,'direct','primary',?,'{}','','2001-01-01 00:00:00'
@@ -326,6 +327,7 @@ class MaintenanceTest(unittest.TestCase):
         store.save(FIXTURE)
         with store.connection(write=True) as db:
             db.execute("INSERT INTO work(title) VALUES ('Synthetic study')")
+            db.execute("INSERT INTO topic_work(topic_id,work_id) SELECT 1,id FROM work")
         store.refresh_triage(history=True)
         self.cli("backup", self.source, self.backup)
 
@@ -364,6 +366,7 @@ class MaintenanceTest(unittest.TestCase):
         store.save(FIXTURE)
         with store.connection(write=True) as db:
             db.execute("INSERT INTO work(title) VALUES ('Synthetic study')")
+            db.execute("INSERT INTO topic_work(topic_id,work_id) SELECT 1,id FROM work")
         store.refresh_triage(history=True)
         for idx, (name, statement) in enumerate((
             ("citation_schedule", "DROP TABLE citation_schedule"),
@@ -389,6 +392,7 @@ class MaintenanceTest(unittest.TestCase):
         store.save(FIXTURE)
         with store.connection(write=True) as db:
             db.execute("INSERT INTO work(title) VALUES ('Synthetic study')")
+            db.execute("INSERT INTO topic_work(topic_id,work_id) SELECT 1,id FROM work")
         self.cli("backup", self.source, self.backup)
         self.cli("restore", self.backup, self.restored)
         self.assertTrue(self.cli("reconcile", self.backup, self.restored)["matches"])
@@ -424,6 +428,7 @@ class MaintenanceTest(unittest.TestCase):
         store.save(FIXTURE)
         with store.connection(write=True) as db:
             db.execute("INSERT INTO work(title) VALUES ('Exercise for asthma in patients: a randomized trial')")
+            db.execute("INSERT INTO topic_work(topic_id,work_id) SELECT 1,id FROM work")
         report = self.cli("upgrade", self.source, self.upgraded)
         self.assertEqual(report["tables"]["triage_result"]["derived_added"], 1)
         for column, value in (("tier", "background"), ("relevance", "outside"), ("category", "review"),
@@ -457,6 +462,7 @@ class MaintenanceTest(unittest.TestCase):
         store.save(FIXTURE)
         with store.connection(write=True) as db:
             db.execute("INSERT INTO work(id,title) VALUES (1,'Exercise and asthma: cohort study')")
+            db.execute("INSERT INTO topic_work(topic_id,work_id) SELECT 1,id FROM work")
         store.refresh_triage(history=True)
         store.decide(1, "included")
         store.revise_triage(1, 1, "priority", "Synthetic review")
@@ -498,6 +504,7 @@ class MaintenanceTest(unittest.TestCase):
         Store(self.source).save(FIXTURE)
         with Store(self.source).connection(write=True) as db:
             db.execute("INSERT INTO work(title) VALUES ('Synthetic book')")
+            db.execute("INSERT INTO topic_work(topic_id,work_id) SELECT 1,id FROM work")
         self.cli("backup", self.source, self.backup)
         with patch.object(Store, "refresh_triage"):
             with self.assertRaisesRegex(ValueError, "did not match"):
@@ -511,6 +518,7 @@ class MaintenanceTest(unittest.TestCase):
         store.save(FIXTURE)
         with store.connection(write=True) as db:
             db.execute("INSERT INTO work(title) VALUES ('Synthetic book')")
+            db.execute("INSERT INTO topic_work(topic_id,work_id) SELECT 1,id FROM work")
         documentation = Path(__file__).with_name("UPGRADE.md").read_text(encoding="utf-8")
         commands = documentation.split("```bash\n", 1)[1].split("```", 1)[0]
         commands = commands.replace("/path/to/authorized/inbox.sqlite3", '"$1"').replace(
@@ -720,7 +728,7 @@ class MaintenanceTest(unittest.TestCase):
             self.assertIn(FIXTURE["name"], html)
             for pmid, (title, tier, category, reason) in EXAMPLES.items():
                 article = next(row for row in html.split('<li class="paper">') if f"PMID {pmid}" in row)
-                for expected in (title, tier, category, reason, VERSION, "PubMed 检索 · 定时更新"):
+                for expected in (title, tier, category, reason, VERSION, "PubMed 检索 · 增量检查"):
                     self.assertIn(expected, article)
                 self.assertNotIn("PubMed 回溯", article)
             history = self.get(url_port, "/?scope=history")
@@ -740,7 +748,7 @@ class MaintenanceTest(unittest.TestCase):
         self.exercise_due_run()
         with self.serve(None, self.source, port, offline=True) as url_port:
             verify_inbox(url_port)
-            self.assertIn("PubMed 检索 · 定时更新", self.get(url_port, "/?arrival=topic"))
+            self.assertIn("PubMed 检索 · 增量检查", self.get(url_port, "/?arrival=topic"))
             self.assertIn("定期跟踪 · Europe PMC · 前向引用", self.get(url_port, "/?arrival=tracking"))
 
     def exercise_due_run(self):

@@ -121,3 +121,10 @@ button.compact { padding: 3px 7px; }
 .tasks th { color: var(--ink); font-weight: 600; white-space: nowrap; }
 .tasks td { color: var(--muted); }
 .run-state.empty { padding: 2px 8px; background: #ebeee9; color: #4f5e55; }
+.overview { margin-bottom: 1.25rem; }
+.overview-scroll { overflow-x: auto; }
+.overview table { width: 100%; border-collapse: collapse; }
+.overview th, .overview td { padding: .6rem .5rem; text-align: left; white-space: nowrap; }
+.overview thead th { font-weight: 600; }
+.overview tbody tr { border-top: 1px solid var(--line); }
+.overview a[aria-current="true"] { color: var(--ink); font-weight: 700; }

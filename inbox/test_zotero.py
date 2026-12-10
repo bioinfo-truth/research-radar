@@ -413,6 +413,51 @@ class ZoteroTest(unittest.TestCase):
         with self.browser.open(Request(base + endpoint, data=body), timeout=3) as response:
             self.assertEqual(response.status, 200)
 
+    def test_topic_decisions_and_retriage_share_the_same_read_only_binding(self):
+        self.library.parent()
+        self.library.attachment()
+        b = self.store.for_topic(2)
+        b_version = b.save(dict(DEMO, name="Synthetic B", query="fixture-b"))
+        b.enqueue("backfill")
+        collect(self.store, Provider(), self.store.claim())
+        server, base = self.app(ZoteroSync(self.store, self.api))
+        self.select()
+        self.wait_state("ready")
+        before = self.state()
+
+        def post(action, **fields):
+            body = urlencode({"csrf": server.token, "work": self.work_id, "topic": 2,
+                              "scope": "history", **fields}).encode()
+            with self.browser.open(Request(base + action, data=body), timeout=3) as response:
+                self.assertIn("topic=2", response.url)
+                return response.read().decode()
+
+        def get(path):
+            with self.browser.open(base + path, timeout=3) as response:
+                return response.read().decode()
+
+        html = post("/decision", decision="skipped")
+        self.assertIn('class="decision skipped"', html)
+        self.assertIn(f'href="/fulltext/{self.work_id}"', html)
+        self.assertIn(f"zotero.org/{LIBRARY}/items/{MAIN}", html)
+        for path, count in (("/?topic=2&scope=history&filter=skipped", 1),
+                            ("/?topic=2&scope=history&filter=pending", 0),
+                            ("/?topic=2&scope=history&arrival=period", 1),
+                            ("/?scope=history&filter=included", 1)):
+            self.assertEqual(get(path).count('<li class="paper">'), count, path)
+        self.assertEqual(get("/catalog").count('<li class="paper">'), 1)
+        self.assertIn("主题 A</a> · <a", get("/catalog"))
+        post("/triage", version=b_version, tier="background", reason="Synthetic B decision")
+        self.assertIn('class="decision pending"', post("/decision", decision="pending"))
+        self.assertNotIn("Synthetic B decision", get("/?scope=history&filter=included"))
+        with self.browser.open(base + f"/fulltext/{self.work_id}", timeout=3) as response:
+            self.assertEqual(response.read(), PDF)
+        self.assertEqual(self.state(), before)
+        self.assertEqual((before["item_key"], before["attachment_key"]), (MAIN, ATTACHMENT))
+        self.assertEqual(self.store.view("all")[1], {"included": 1})
+        self.assertEqual(b.view("all")[1], {"pending": 1})
+        self.assertTrue(all(method == "GET" for method, _ in self.library.calls))
+
     def test_http_two_paths_reuse_existing_pdf_under_read_only_mode(self):
         self.library.parent()
         self.library.attachment()

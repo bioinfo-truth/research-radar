@@ -14,12 +14,13 @@ from .demo import DEMO
 from .pubmed import PubMed
 from .store import Store, TRACKING_INTERVAL
 from .triage_model import LocalModel
-from .web import ARRIVALS, FILTERS, inbox_url, page
+from .web import ARRIVALS, FILTERS, catalog, inbox_url, page
 from .worker import Worker
 from .zotero import ZoteroSync, configure as configure_zotero
 
 CSS = Path(__file__).with_name("style.css").read_bytes()
 MESSAGES = {"saved": "主题已保存。", "queued": "回溯已排队，请刷新采集记录查看结果。",
+            "incremental-queued": "增量检查已排队，请刷新采集记录查看结果。",
             "retried": "任务已重新排队。", "decided": "筛选决定已保存。", "demo": "已载入公开示例。",
             "seed": "课题种子已保存。", "citation": "一层引文采集已排队，请刷新查看逐组结果。",
             "citation-retried": "引文采集已重新排队。", "triage": "阅读建议已修订。",
@@ -66,9 +67,9 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def render(self, view, message="", error=False, *, history=False, arrival="all"):
+    def render(self, view, message="", error=False, *, history=False, arrival="all", topic_id=1):
         worker = self.server.worker
-        body = page(self.server.store, view, self.server.token, message, error, worker.interval,
+        body = page(self.server.store.for_topic(topic_id), view, self.server.token, message, error, worker.interval,
                     history=history, model_version=worker.model.version if worker.model else None,
                     offline=worker.offline, tracking_interval=worker.tracking_interval, arrival=arrival,
                     zotero=self.server.zotero)
@@ -82,10 +83,16 @@ class Handler(BaseHTTPRequestHandler):
             self.send_content(CSS, "text/css; charset=utf-8")
         elif url.path == "/":
             params = parse_qs(url.query)
+            topic = params.get("topic", ["1"])
+            if topic not in (["1"], ["2"]):
+                self.send_error(404)
+                return
             self.render(selected(params.get("filter", ["all"])[0]),
                         MESSAGES.get(params.get("notice", [""])[0], ""),
                         history=params.get("scope") == ["history"],
-                        arrival=arrival_filter(params.get("arrival", ["all"])[0]))
+                        arrival=arrival_filter(params.get("arrival", ["all"])[0]), topic_id=int(topic[0]))
+        elif url.path == "/catalog":
+            self.send_content(catalog(self.server.store).encode(), "text/html; charset=utf-8")
         elif (attachment := re.fullmatch(r"/fulltext/([1-9][0-9]{0,18})", url.path)):
             zotero = self.server.zotero
             work_id = int(attachment[1])
@@ -112,6 +119,8 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < size <= 40000:
                 raise ValueError
             values = parse_qs(self.rfile.read(size).decode(), max_num_fields=16, errors="strict")
+            if values.get("topic", ["1"]) not in (["1"], ["2"]):
+                raise ValueError
             data = {key: items[0] for key, items in values.items()}
         except ValueError:
             self.send_error(400)
@@ -123,21 +132,28 @@ class Handler(BaseHTTPRequestHandler):
         view = selected(data.get("filter", "all"))
         history = data.get("scope") == "history"
         arrival = arrival_filter(data.get("arrival"))
-        store = self.server.store
+        topic_id = int(data.get("topic", "1"))
+        store = self.server.store.for_topic(topic_id)
         zotero = self.server.zotero
         try:
             path = urlsplit(self.path).path
-            if self.server.worker.offline and path in ("/backfill", "/retry", "/citations", "/citation-retry"):
+            if self.server.worker.offline and path in (
+                    "/backfill", "/incremental", "/retry", "/citations", "/citation-retry"):
                 raise ValueError("离线模式已暂停网络采集。")
             if path == "/topic":
                 store.save(data, expected_version=int(data["version"]))
                 notice = "saved"
             elif path == "/demo":
+                if topic_id != 1:
+                    raise ValueError("公开示例用于空的主题 A。")
                 store.save(DEMO, expected_version=0)
                 notice = "demo"
             elif path == "/backfill":
                 store.enqueue("backfill", expected_version=int(data["version"]))
                 notice = "queued"
+            elif path == "/incremental":
+                store.enqueue("incremental", expected_version=int(data["version"]), manual=True)
+                notice = "incremental-queued"
             elif path == "/retry":
                 store.retry(int(data["run_id"]))
                 notice = "retried"
@@ -185,11 +201,11 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(400)
             return
         except ValueError as error:
-            self.render(view, str(error), error=True, history=history, arrival=arrival)
+            self.render(view, str(error), error=True, history=history, arrival=arrival, topic_id=topic_id)
             return
         self.server.worker.wake.set()
         self.send_response(303)
-        self.send_header("Location", inbox_url(view, history=history, notice=notice, arrival=arrival))
+        self.send_header("Location", inbox_url(view, history=history, notice=notice, arrival=arrival, topic_id=topic_id))
         self.end_headers()
 
 

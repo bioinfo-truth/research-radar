@@ -31,3 +31,25 @@
 独立转发器存请求摘要、场景标签、初次发起、重试间距、HTTP 状态和 Resend ID，丢包场景的上游响应不传给发送器。签名验证器使用原始请求体与 `svix-id`、`svix-timestamp`、`svix-signature`。已验签事件先持久化，同一 `svix-id` 去重，再以 `data.email_id` 关联发送 API 返回的 ID，用 `(email_id, event type)` 核对每种业务副作用只一次。保留收到的每条消息与重复数，若出现不同事件 ID 的同类事件，独立核对控制台，禁止仅靠计数折叠消去额外发送。对乱序事件分别记接受和模拟投递，终态不回退。回执分别列出原始尝试数、不同接受 ID、各事件的原始条数和去重条数、模拟投递数、未匹配事件及逐场景判定。缺少确认或无法关联则保留待确认，观察到额外接受或额外业务副作用则失败。 [Webhook 验签](https://resend.com/docs/webhooks/verify-webhooks-requests) · [投递事件字段](https://resend.com/docs/webhooks/emails/delivered) · [事件重试规则](https://resend.com/docs/webhooks/retries-and-replays)
 
 停止时保存脱敏前后账、清理人和 UTC 回执，核对撤销临时钥匙、停用或移除 webhook、关闭转发器和接收器，并清除本轮临时数据。提供方侧历史按获准留存期处理，回执标记仍留存的项目及原因。批准还须覆盖密钥和签名材料的授权访问、控制台变更、配额、观测期与证据保留。本轮只交文档，Han 尚未在本任务提供单独授权，发送、访问凭据、账户变更和 Resend 接口调用均未执行。
+
+## 2026-12-10 真实发送尝试：配置阻塞
+
+Han 已授权用测试地址真实发送并重试。执行前先做配置核查：**未发现任何 Resend 配置**，因此没有发送任何请求（`POST /emails` 为 0），Resend 仍为**缺证**。
+
+已核查且为空的来源：进程环境变量、`/etc/environment`、`~/.zshenv`、`~/.config`、`~/.antumi/credentials.json`（只有 GitHub 与模型凭据）、仓内 `.env`、可用 Docker 环境。未发现 API 密钥、已验证发件身份、webhook 签名密钥或控制台凭据。
+
+已备好的执行器具：[`notification_resend.py`](notification_resend.py)。固定幂等键、同一请求字节重试一次、只允许 `delivered[+tag]@resend.dev` 收件、回执不含密钥、用 `GET /emails/{id}` 的 `last_event` 区分受理与送达。离线自测通过：两次尝试（首次超时、同键重试）只得到一个提供方 ID，并读到 `delivered`。[配置核查](evidence/notification-live-2026-12-10/check.json) · [自测](evidence/notification-live-2026-12-10/self-test.json)
+
+### 解除阻塞所需的最小操作
+
+1. 在会话环境提供 `RESEND_API_KEY`（有发送权限的测试或正式密钥），例如写入 `~/.zshenv` 或 Antumi 凭据。
+2. 确认发件身份：默认 `onboarding@resend.dev`。若该账户只允许发往账户本人邮箱，改提供一个已验证测试域的 `RESEND_FROM`。
+3. 确认送达查询方式：同一密钥可读 `GET /emails/{id}` 的 `last_event` 即可；若只能靠 webhook，需提供签名密钥与可达端点。
+4. 确认观察窗（默认 2 分钟轮询，可放宽到 15 分钟）。
+
+以上就绪后执行一条命令即可产出受理与送达分离的回执：
+
+```bash
+python3 research/m2/resilience-gate/real-evidence/notification_resend.py \
+  --run --out research/m2/resilience-gate/real-evidence/evidence/notification-live-2026-12-10/receipt.json
+```

@@ -1,0 +1,10 @@
+{
+ "configured": false,
+ "problems": [
+  "RESEND_API_KEY is not set"
+ ],
+ "sender": "Research Radar <onboarding@resend.dev>",
+ "recipient": "delivered+rr-m2@resend.dev",
+ "has_webhook_secret": false,
+ "sends_attempted": 0
+}

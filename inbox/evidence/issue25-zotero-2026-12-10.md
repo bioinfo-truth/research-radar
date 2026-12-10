@@ -124,3 +124,26 @@ google-chrome --headless --no-first-run --no-default-browser-check \
 原始命令、版本、失败和复跑记录留在 `.rr-inbox/issue-25-url-review/`，见 `targeted-baseline-missing-research.log`、`targeted-baseline.log`、`baseline-effects.log`、`targeted-fixed.log`、`regression.log`、`browser.log` 和 `versions.log`。本轮无新增公开附件。
 
 真实 65 篇样例、真实 Zotero 隔离写入和实际免费获取均未运行。正式库样例待文库所有者提供获准样例、文库标识及书目与附件读取权限。真实隔离写入待专用文库与写权限。实际免费获取待获准 DOI、获取授权及暂存目录。上述合成结果不计入真实验收。
+
+## 下载 MIME 与非 PDF 数据附件返工复验
+
+2026-12-10 UTC，接续开发工作 `f3aa0e3f-5997-4fbc-ad1c-a1b12c261870` 及独立复验 `91abb241-e902-4163-9660-47969b444fd1`。基线为 `92b70e9229d835c660a5f0daecc287729b31076630030354224bbb5c846bb315`，原事项 `7980761f-2fdb-4dc8-be2e-f4b497c4c1dd`，来源会话 `d0a4a345-dcee-4893-9ae4-45e1125b12d3`。Linux x86_64、Python 3.14.4、SQLite 3.46.1、Git 2.53.0、Poppler 26.01.0、Chrome 155.0.8059.84、Node.js 22.22.3。使用临时 SQLite、收件箱 HTTP、回环 Zotero API 与 Storage、免费获取替身、合成 DOI `10.5555/radar25`、PMID `900000000`、CSV 和一页 PDF。来源地址用回环替身的 `/publisher/article.pdf` 计数，外部地址只作合成元数据。
+
+正文判定先排除外链、回收站及不属于该条目的附件，再比较格式证据。有具体非 PDF MIME 或库内文件名及链接文件名的已知非 PDF 后缀时可排除，例如 `text/csv` 或 `data.csv`。出现 PDF MIME、文件后缀或导入来源路径的 `.pdf` 正向线索时，矛盾保留待核。未知后缀或 MIME、URL 的非 PDF 后缀、查询及片段均不足以认定非 PDF。格式允许后比较正文题名和补充标记。缺省、通用及下载 MIME 可由正文题名引导存储核验。仅标记为补充材料时可排除，证据矛盾或用途不明时待核。就绪仍要求唯一正文及 Zotero 存储或获准链接文件的 PDF 字节通过校验。同步和打开调用同一判定。
+
+| 用例 | 业务计数 | 实测结果 |
+| --- | --- | --- |
+| `imported_url`、标题 `Full Text PDF`、来源 `/publisher/article.pdf`、无 `filename`、MIME `application/force-download` | `1/1/1/0 → 1/1/1/0` | 首次同步、显式请求及补同步均绑定原 `ATTACH22`。三个阶段打开均返回 HTTP 200 及原 PDF，读文件的请求使用原键。所有 Zotero 请求为 GET。免费调用和来源请求均为 0。 |
+| 通用 MIME `data.csv` 与可读正文共存 | `1/2/2/0 → 1/2/2/0` | 补同步后打开原正文。模拟将 CSV 的 MIME 改为 `application/pdf` 后，旧链接返回 HTTP 404，显式请求保持待核，无文件读取。恢复 CSV 的 MIME 后补同步重新绑定原 PDF。全程只发 GET，CSV 无文件读取，免费调用 0。 |
+| 仅有 `data.csv` 且无 MIME | `1/1/1/0 → 1/1/1/0 → 1/2/2/0 → 1/2/2/0` | 页面显示缺全文，普通补同步只发 GET。显式请求调用替身一次，唯一新增 `RRITEM25` 及其文件，写请求为创建、申请上传、上传、登记各一次。再补同步只发 GET，打开返回 PDF。原书目、CSV 记录及字节保留，CSV 无文件读取。 |
+
+计数顺序为书目、附件记录、已登记文件、求助请求。HTTP 入口三组均验证一个收录决定、一个决定事件和两条发现路径。格式表另验证 24 种组合，涉及导入 URL、库内文件名和链接路径、具体与通用 MIME、正文或补充题名、回收站及外链。
+
+- 将上述基线用 `git archive` 导出到 `.rr-inbox/issue-25-format-review/baseline/`，仅复制本轮 `inbox/test_zotero.py` 进入归档。以 `env -i PATH="$PATH" PYTHONDONTWRITEBYTECODE=1 python3 -m unittest -v` 运行 `inbox.test_zotero.PDFRoleTest` 和 `inbox.test_zotero.ZoteroTest` 下的 `test_imported_pdf_with_download_mime_reuses_original`、`test_generic_csv_does_not_block_readable_pdf`、`test_csv_without_mime_allows_one_explicit_acquisition`。基线三组 HTTP 初查状态依次为 `missing`、`review`、`review`，共 14 项断言失败，其中 11 项来自格式表。修复后用同一命令运行，三组入口及 24 项格式表全部通过。
+- 在归档目录执行 `env -i PATH="$PATH" PYTHONPATH="$PWD" PYTHONDONTWRITEBYTECODE=1 python3 ../baseline-effects.py`。基线显式获取后免费调用一次，绑定从原附件 `ATTACH22` 换到新键 `RRITEM25`，业务计数由 `1/1/1/0` 增至 `1/2/2/0`，来源请求 0。
+- 在工作树运行 `bash .rr-inbox/issue-25-format-review/regression.sh`，按上文固定归档和 `RR_TEST_ISSUE21_*` 配置执行 `python3 -m unittest discover -v`，94 项通过，无跳过。`python3 -m unittest -v inbox.test_zotero` 28 项、`python3 -m unittest discover -s research/m0/collection -v` 9 项通过。`python3 -m compileall -q inbox research/m0/collection research/m1/single-topic-pilot` 及 `git diff --check` 通过。既有覆盖包含 opaque URL、补充路径冲突、空附件恢复、并发、回收站、外链和唯一正文。
+- 运行 `env -i PATH="$PATH" PYTHONPATH="$PWD" PYTHONDONTWRITEBYTECODE=1 python3 .rr-inbox/issue-25-format-review/browser.py`，沿用前述 Chrome 回环与独立 profile 参数。DevTools 实际点击下载 MIME 和 CSV 共存两组的「打开 PDF」，均复用 `ATTACH22`，只发 GET。仅有 CSV 时实际点击「补同步」「免费获取全文」「打开 PDF」，仅一次免费替身调用并打开 `RRITEM25`。三组均返回 HTTP 200 `application/pdf`，截图与既有合成截图字节一致。另复验 opaque 导入 URL 的补充路径冲突，在一条回收站记录共存时点击旧链接返回 HTTP 404 `text/plain`，页面显示「全文当前不可用」，仅有 GET，附件计数保持 `1/2/2/0`。Chrome 报告桌面 D-Bus 不可用，四组均完成浏览器验收。 [既有合成截图](issue25-zotero-chrome-synthetic.png)
+
+原始命令和结果留在 `.rr-inbox/issue-25-format-review/`。最终基线与复跑分别见 `targeted-baseline-final.log`、`targeted-fixed-final.log` 和 `regression-final.log`。业务对照及浏览器见 `baseline-effects.log`、`browser.log`、`screenshots.log` 与 `versions.log`。提交内容为实现、测试、说明和本节回执。原公开图及原试验记录保留。
+
+真实 65 篇样例、真实 Zotero 隔离写入、实际免费获取均未运行。文库所有者需提供获准样例、正式文库标识及书目和附件读权限才能进行真实样例试用。真实隔离写入需专用文库及书目和附件写权限。实际免费获取需获准 DOI、获取授权及暂存目录。以上结果均来自合成隔离环境。

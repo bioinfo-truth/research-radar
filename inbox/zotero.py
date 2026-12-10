@@ -23,6 +23,20 @@ PMID = re.compile(r"[0-9]{1,12}")
 MAIN_TITLES = {"full text", "full text pdf", "正文", "全文"}
 SUPPLEMENT = re.compile(r"\b(?:supplement\w*|supporting (?:information|material\w*)|"
                         r"appendix\w*|appendices)\b|补充材料|补充资料|附录")
+PDF_MIMES = {"application/pdf", "application/x-pdf"}
+GENERIC_MIMES = {"", "application/octet-stream", "binary/octet-stream", "application/force-download",
+                 "application/download", "application/x-download"}
+NON_PDF_MIMES = {
+    "application/gzip", "application/json", "application/msword", "application/vnd.ms-excel",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "application/xhtml+xml", "application/xml", "application/zip", "image/gif", "image/jpeg",
+    "image/png", "image/svg+xml", "image/tiff", "image/webp", "text/csv", "text/html", "text/plain",
+    "text/tab-separated-values", "text/xml",
+}
+NON_PDF_SUFFIXES = (".csv", ".doc", ".docx", ".gif", ".gz", ".htm", ".html", ".jpeg", ".jpg",
+                    ".json", ".png", ".svg", ".tif", ".tiff", ".tsv", ".txt", ".webp", ".xhtml",
+                    ".xls", ".xlsx", ".xml", ".zip")
 
 
 class Superseded(Exception):
@@ -131,7 +145,7 @@ def attachment_url_path(data):
 
 
 def pdf_role(child, parent):
-    """Classify active file attachments before verifying the selected PDF's bytes."""
+    """Classify format evidence, then the role of a possible PDF."""
     data = child["data"]
     mode = data.get("linkMode")
     if (data.get("itemType") != "attachment" or data.get("parentItem") != parent["key"]
@@ -139,18 +153,17 @@ def pdf_role(child, parent):
         return None
 
     filename = data.get("filename") or ""
-    path = (data.get("path") or "").rsplit("/", 1)[-1]
-    names = (filename.lower(), path.lower())
+    path = (data.get("path") or "").removeprefix("attachments:").replace("\\", "/").rsplit("/", 1)[-1]
+    names = (filename.casefold(), path.casefold())
     mime = (data.get("contentType") or "").partition(";")[0].strip().lower()
-    marked_pdf = mime in ("application/pdf", "application/x-pdf") or any(name.endswith(".pdf") for name in names)
-    if not marked_pdf:
-        if mime not in ("", "application/octet-stream", "binary/octet-stream"):
-            return None
-        if any(name.endswith((".html", ".htm", ".xhtml")) for name in names):
-            return None
-    # An import URL can be an opaque download endpoint. Its path can describe the role,
-    # while the stored file determines whether an identified main attachment is a readable PDF.
     source_path = attachment_url_path(data) if mode == "imported_url" else ""
+    # Only the PDF suffix of a source URL is a format clue. Other URL suffixes
+    # can name an endpoint, so require storage metadata to exclude a non-PDF.
+    pdf_format = (mime in PDF_MIMES or any(name.endswith(".pdf") for name in names)
+                  or source_path.casefold().endswith(".pdf"))
+    non_pdf_format = mime in NON_PDF_MIMES or any(name.endswith(NON_PDF_SUFFIXES) for name in names)
+    if non_pdf_format:
+        return "unknown" if pdf_format else None
 
     def label(value):
         return " ".join(re.sub(r"[-_]+", " ", value.casefold()).split())
@@ -161,7 +174,9 @@ def pdf_role(child, parent):
     supplement = any(SUPPLEMENT.search(label(value)) for value in (title, filename, path, source_path))
     if supplement and not main:
         return "supplement"
-    if main and not supplement:
+    # Missing and download MIME types allow Zotero's stored bytes to establish
+    # the format when the title already identifies the role.
+    if main and not supplement and (pdf_format or mime in GENERIC_MIMES):
         return "main"
     return "unknown"
 

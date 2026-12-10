@@ -27,7 +27,7 @@ from .store import Store
 from .test_citations import FakeCitations, record
 from .test_inbox import Provider
 from .worker import Worker, collect, collect_citations
-from .zotero import FREE_TAG, FreePDF, IdentityReview, ZoteroSync
+from .zotero import FREE_TAG, FreePDF, IdentityReview, ZoteroSync, pdf_role
 from .zotero_api import ZoteroAPI
 
 DOI = "10.5555/radar25"
@@ -259,6 +259,51 @@ def discovered(path, *, conflict=False, separate=False):
     return store
 
 
+class PDFRoleTest(unittest.TestCase):
+    def test_file_format_and_role_evidence(self):
+        cases = (
+            ("download MIME with PDF URL", "main", {"contentType": "application/force-download",
+                                                    "url": "https://publisher.invalid/article.PDF?download=1"}),
+            ("opaque download", "main", {"contentType": "application/force-download",
+                                         "url": "https://publisher.invalid/delivery"}),
+            ("opaque import with missing MIME", "main", {"url": "https://publisher.invalid/delivery"}),
+            ("generic CSV", None, {"filename": "data.CSV", "contentType": "binary/octet-stream",
+                                    "title": "Data package"}),
+            ("CSV without MIME", None, {"filename": "data.csv", "title": "Data package"}),
+            ("CSV MIME without filename", None, {"contentType": "text/csv"}),
+            ("HTML snapshot without MIME", None, {"filename": "snapshot.html", "title": "Snapshot"}),
+            ("linked non-PDF path", None, {"linkMode": "linked_file", "path": "attachments:tables/data.tsv"}),
+            ("stored PDF filename", "main", {"filename": "article.PDF", "contentType": "application/octet-stream"}),
+            ("linked PDF path", "main", {"linkMode": "linked_file", "path": "attachments:article.pdf"}),
+            ("PDF MIME and parent title", "main", {"contentType": "Application/PDF; charset=binary",
+                                                   "title": "Synthetic article"}),
+            ("PDF MIME without main title", "unknown", {"contentType": "application/pdf", "title": "Data package"}),
+            ("PDF URL without main title", "unknown", {"url": "https://publisher.invalid/article.pdf",
+                                                      "title": "Untitled"}),
+            ("PDF URL with supplement title", "supplement", {"url": "https://publisher.invalid/article.pdf",
+                                                            "title": "Supporting Information"}),
+            ("main title with supplement URL", "unknown", {"contentType": "application/force-download",
+                                                           "url": "https://publisher.invalid/%73upplement/download"}),
+            ("PDF MIME with CSV filename", "unknown", {"contentType": "application/pdf", "filename": "data.csv"}),
+            ("PDF filename with CSV MIME", "unknown", {"contentType": "text/csv", "filename": "article.pdf"}),
+            ("PDF URL with CSV MIME", "unknown", {"contentType": "text/csv",
+                                                   "url": "https://publisher.invalid/article.pdf"}),
+            ("PDF filename with conflicting stored path", "unknown", {"filename": "article.pdf",
+                                                                     "path": "data.csv"}),
+            ("URL suffix does not type stored file", "unknown", {"url": "https://publisher.invalid/data.csv",
+                                                                "title": "Data package"}),
+            ("unknown filename suffix", "unknown", {"filename": "data.custom", "title": "Data package"}),
+            ("unknown MIME and no PDF format evidence", "unknown", {"contentType": "application/x-custom"}),
+            ("external link", None, {"linkMode": "linked_url", "contentType": "application/pdf"}),
+            ("trashed file", None, {"deleted": 1, "contentType": "application/pdf"}),
+        )
+        parent = {"key": MAIN, "data": {"title": "Synthetic article"}}
+        base = {"itemType": "attachment", "parentItem": MAIN, "linkMode": "imported_url", "title": "Full Text PDF"}
+        for case, expected, fields in cases:
+            with self.subTest(case=case):
+                self.assertEqual(pdf_role({"data": base | fields}, parent), expected)
+
+
 @unittest.skipUnless(shutil.which("pdfinfo"), "Zotero PDF verification requires pdfinfo")
 class ZoteroTest(unittest.TestCase):
     def setUp(self):
@@ -453,6 +498,117 @@ class ZoteroTest(unittest.TestCase):
         self.assertEqual(before, (1, 1, 1, 0))
         self.assertEqual(self.free.fetches, [])
         self.assertTrue(all(method == "GET" for method, _ in self.library.calls))
+
+    def test_imported_pdf_with_download_mime_reuses_original(self):
+        self.library.parent()
+        source = "/publisher/article.pdf"
+        attachment = self.library.attachment(linkMode="imported_url", contentType="application/force-download",
+                                             url=self.library.base + source)
+        data = attachment["data"].copy()
+        del data["filename"]
+        self.library.install(ATTACHMENT, data)
+        before = self.library.items.copy()
+        self.select()
+        server, base = self.app(self.sync)
+        self.wait_state("ready")
+        original = ("GET", f"/{LIBRARY}/items/{ATTACHMENT}/file")
+        self.assertEqual(self.state()["attachment_key"], ATTACHMENT)
+
+        for action in (None, "/zotero-fetch", "/zotero-sync"):
+            first_call = len(self.library.calls)
+            if action:
+                self.action(server, base, action)
+                self.wait_state("ready")
+            self.assertEqual(self.state()["attachment_key"], ATTACHMENT)
+            with self.browser.open(base + f"/fulltext/{self.work_id}", timeout=3) as response:
+                self.assertEqual(response.status, 200)
+                self.assertEqual(response.headers.get_content_type(), "application/pdf")
+                self.assertEqual(response.read(), PDF)
+            self.assertEqual(self.library.calls[first_call:].count(original), 2 if action else 1)
+
+        self.assertEqual(self.library.items, before)
+        self.assert_evidence((1, 1, 1, 0))
+        self.assertEqual(self.free.fetches, [])
+        self.assertTrue(all(method == "GET" and path != source for method, path in self.library.calls))
+
+    def test_generic_csv_does_not_block_readable_pdf(self):
+        self.library.parent()
+        csv = self.library.attachment(b"name,value\nexample,1\n", key="DATAPK22", title="Data package",
+                                      filename="data.csv", contentType="application/octet-stream")
+        self.library.attachment()
+        self.select()
+        server, base = self.app(self.sync)
+        self.wait_state("ready")
+        self.action(server, base, "/zotero-sync")
+        self.wait_state("ready")
+        self.assertEqual(self.state()["attachment_key"], ATTACHMENT)
+        fulltext = base + f"/fulltext/{self.work_id}"
+        with self.browser.open(fulltext, timeout=3) as response:
+            self.assertEqual(response.read(), PDF)
+        self.assertEqual(self.library.items["DATAPK22"], csv)
+
+        self.library.install("DATAPK22", csv["data"] | {"contentType": "application/pdf"})
+        first_call = len(self.library.calls)
+        self.assert_fulltext_unavailable(fulltext)
+        self.wait_state("review")
+        self.action(server, base, "/zotero-fetch")
+        self.wait_state("review")
+        self.assertFalse(any("/file" in path for _, path in self.library.calls[first_call:]))
+        self.library.install("DATAPK22", csv["data"])
+        self.action(server, base, "/zotero-sync")
+        self.wait_state("ready")
+        self.assertEqual(self.state()["attachment_key"], ATTACHMENT)
+        self.assert_evidence((1, 2, 2, 0))
+        self.assertEqual(self.free.fetches, [])
+        self.assertNotIn(("GET", f"/{LIBRARY}/items/DATAPK22/file"), self.library.calls)
+        self.assertNotIn(("GET", "/storage/read/DATAPK22"), self.library.calls)
+        self.assertTrue(all(method == "GET" for method, _ in self.library.calls))
+
+    def test_csv_without_mime_allows_one_explicit_acquisition(self):
+        parent = self.library.parent()
+        contents = b"name,value\nexample,1\n"
+        data = self.library.attachment(contents, title="Data package", filename="data.csv")["data"].copy()
+        del data["contentType"]
+        csv = self.library.install(ATTACHMENT, data)
+        self.select()
+        server, base = self.app(self.sync)
+        self.wait_state("missing")
+        with self.browser.open(base + "/?filter=included", timeout=3) as response:
+            html = response.read().decode()
+        self.assertIn("全文缺失", html)
+        self.assertIn("免费获取全文", html)
+        self.assertNotIn("打开 PDF", html)
+        self.action(server, base, "/zotero-sync")
+        self.wait_state("missing")
+        self.assert_evidence((1, 1, 1, 0))
+        self.assertEqual(self.free.fetches, [])
+        self.assertTrue(all(method == "GET" for method, _ in self.library.calls))
+
+        self.action(server, base, "/zotero-fetch")
+        self.wait_state("ready")
+        new_key = self.state()["attachment_key"]
+        self.assertNotEqual(new_key, ATTACHMENT)
+        self.assert_evidence((1, 2, 2, 0))
+        self.assertEqual(self.library.attachment_counts(trashed=False), (2, 2))
+        self.assertEqual(self.library.attachment_counts(trashed=True), (0, 0))
+        self.assertEqual([(method, path) for method, path in self.library.calls if method != "GET"], [
+            ("POST", f"/{LIBRARY}/items"), ("POST", f"/{LIBRARY}/items/{new_key}/file"),
+            ("POST", f"/storage/upload/{new_key}"), ("POST", f"/{LIBRARY}/items/{new_key}/file"),
+        ])
+        first_call = len(self.library.calls)
+        self.action(server, base, "/zotero-sync")
+        self.wait_state("ready")
+        with self.browser.open(base + f"/fulltext/{self.work_id}", timeout=3) as response:
+            self.assertEqual(response.read(), PDF)
+        self.assertEqual(self.state()["attachment_key"], new_key)
+        self.assertEqual(self.library.items[MAIN], parent)
+        self.assertEqual(self.library.items[ATTACHMENT], csv)
+        self.assertEqual(self.library.files[ATTACHMENT], contents)
+        self.assertEqual(self.free.fetches, [DOI])
+        self.assert_evidence((1, 2, 2, 0))
+        self.assertTrue(all(method == "GET" for method, _ in self.library.calls[first_call:]))
+        self.assertNotIn(("GET", f"/{LIBRARY}/items/{ATTACHMENT}/file"), self.library.calls)
+        self.assertNotIn(("GET", f"/storage/read/{ATTACHMENT}"), self.library.calls)
 
     def test_imported_supplement_download_blocks_sync_and_stale_open(self):
         self.library.parent()

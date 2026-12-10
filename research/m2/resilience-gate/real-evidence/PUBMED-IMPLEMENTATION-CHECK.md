@@ -21,7 +21,8 @@
 | 维度 | 常驻 `8f78cd2` | M2 原型 | 影响 |
 | --- | --- | --- | --- |
 | 单窗上限 | 500（[`MAX_HITS`](https://github.com/bioinfo-truth/research-radar/blob/8f78cd279ffbd6cabf738e2ebe9c299866838858cec178d8ce67201c8bb10dc8/inbox/pubmed.py#L18)） | 10,000（`contract_cap`） | 500 是策略值，不是提供方限制（官方单查询可取前 10,000 条）。实测 19,275 条的宽窗在常驻实现上必然整窗失败。 |
-| 超限处理 | 拒绝整窗，不拆窗 | 二分日期拆窗，1 日仍饱和才失败 | 常驻没有任何覆盖 >500 真实父窗的路径；原型的拆窗只在夹具上验证过。 |
+| 超限处理 | 拒绝整窗，不拆窗 | 二分日期拆窗，1 日仍饱和才失败 | 常驻没有任何覆盖 >500 真实父窗的路径；原型在真实父窗上还会撞到 deep-offset 限制（见下）。 |
+| 可枚举叶上限 | 500（策略值） | 名义 10,000 | 实测 `retstart=7000` 即受限（`start and count adjusted to 7000, 2999`），10,000 的叶取不全；同点探针因此把叶上限降到 6,000。原型需同步下调或改用 History。 |
 | 增量查询语义 | 增量窗用 `(crdt OR mdat)`（[`search`](https://github.com/bioinfo-truth/research-radar/blob/8f78cd279ffbd6cabf738e2ebe9c299866838858cec178d8ce67201c8bb10dc8/inbox/pubmed.py#L67-L72)） | 与参考集草案一致，只用 `[crdt]` | 按 CRDT 建的参考集与增量窗不可比：`mdat` 会把「被修改」当「新命中」。正式差集必须限定在 backfill 窗，或先定义 mdat 的映射规则。 |
 | 水位 | `checkpoint(version,end)` 单值、单调取大（`max`） | `search_cursor(covered_until,generation)`，代次递增 | 常驻无法从水位本身判断「是否重放过」，只能靠回执。 |
 | 失败后的调度 | backfill 需人工 `retry`；增量每天因 `end` 变化生成新任务、同一段 `start` 再次失败（[`enqueue`](https://github.com/bioinfo-truth/research-radar/blob/8f78cd279ffbd6cabf738e2ebe9c299866838858cec178d8ce67201c8bb10dc8/inbox/store.py#L517-L527)） | 失败停在 `saturated_day`，需人工缩窗 | 一个持续 >500 的窗口会让常驻水位永久冻结且每天重复失败。探针 `retry_after_saturation` 记录两次同样的拒绝、水位仍为 0。 |
@@ -48,6 +49,7 @@
 - **B 能证明**：同一冻结时刻的父窗计数与拆窗计数是否自洽、叶边界是否连续不重叠、1,000 偏移处是否稳定、分页集合是否可重放，以及该时刻的 query translation 与警告原文。
 - **B 不能证明**：独立于提供方索引的完整性。两路都读同一实时索引，`U − R` 只能暴露不一致，不能判定谁缺。
 - **验收影响**：若只用 B 关闭 PubMed 门禁，等于把「独立冻结真值」降为「同点可复现 + 交叉一致」。这是验收口径变更，需评审方在 #7 明确同意；否则 B 执行后仍需 A 或等价的独立快照补最后一环。
+- **执行结果（2026-12-10）**：55 次请求，19,275 个唯一 PMID，六个叶计数自洽、边界重读稳定、最小叶重放一致，判定 `self-consistent`。[结果与分区](PUBMED-SAME-POINT-RESULT.md)
 
 ## 已定范围：正式差集只覆盖 backfill 窗
 

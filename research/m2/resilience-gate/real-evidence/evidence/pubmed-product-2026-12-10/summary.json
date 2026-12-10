@@ -1,0 +1,62 @@
+{
+ "end": "2026-01-01",
+ "finished_utc": "2026-12-10T15:55:48.413943Z",
+ "ids": 19275,
+ "ids_sha256": "587b44a5148d8f9f31a9e3011421ace55392a37e996c614491e25dfd21417f86",
+ "kind": "backfill",
+ "leaf_limit": 6000,
+ "leaves": [
+  {
+   "count": 538,
+   "window": [
+    "1990-01-01",
+    "2008-01-01"
+   ]
+  },
+  {
+   "count": 1799,
+   "window": [
+    "2008-01-01",
+    "2016-12-31"
+   ]
+  },
+  {
+   "count": 3218,
+   "window": [
+    "2016-12-31",
+    "2021-07-02"
+   ]
+  },
+  {
+   "count": 5332,
+   "window": [
+    "2021-07-02",
+    "2023-10-02"
+   ]
+  },
+  {
+   "count": 3821,
+   "window": [
+    "2023-10-02",
+    "2024-11-16"
+   ]
+  },
+  {
+   "count": 4567,
+   "window": [
+    "2024-11-16",
+    "2026-01-01"
+   ]
+  }
+ ],
+ "page_size": 1000,
+ "pages": 22,
+ "platform": "Linux-7.0.0-38-generic-x86_64-with-glibc2.43",
+ "python": "3.14.4",
+ "query": "(bibliometric*[Title/Abstract] OR \"citation analysis\"[Title/Abstract])",
+ "requests": 27,
+ "spacing_seconds": 1.25,
+ "splits": 5,
+ "start": "1990-01-01",
+ "started_utc": "2026-12-10T15:55:15.090607Z"
+}

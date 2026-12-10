@@ -147,3 +147,25 @@ google-chrome --headless --no-first-run --no-default-browser-check \
 原始命令和结果留在 `.rr-inbox/issue-25-format-review/`。最终基线与复跑分别见 `targeted-baseline-final.log`、`targeted-fixed-final.log` 和 `regression-final.log`。业务对照及浏览器见 `baseline-effects.log`、`browser.log`、`screenshots.log` 与 `versions.log`。提交内容为实现、测试、说明和本节回执。原公开图及原试验记录保留。
 
 真实 65 篇样例、真实 Zotero 隔离写入、实际免费获取均未运行。文库所有者需提供获准样例、正式文库标识及书目和附件读权限才能进行真实样例试用。真实隔离写入需专用文库及书目和附件写权限。实际免费获取需获准 DOI、获取授权及暂存目录。以上结果均来自合成隔离环境。
+
+## 媒体与正文的格式判定复验
+
+2026-12-10 UTC，接续开发 `0f617313-50ba-4f77-83cc-e86ad1d31668`，对应独立复验 `d7f52a2d-0dcf-459e-bb29-c7bcc6767893`、委派 `7f4349ee-e2fb-4af8-9c97-caffcd72911f`、事项 `7980761f-2fdb-4dc8-be2e-f4b497c4c1dd`、来源会话 `d0a4a345-dcee-4893-9ae4-45e1125b12d3`。基线为 `485a9fae0c659b029e9c0bab3d604f20fbe67a5b20bcca52db64c375823a1124`。仍用临时 SQLite、真实收件箱 HTTP 入口、回环 Zotero API 与 Storage、免费获取替身、合成 DOI、PMID 和一页 PDF。视频记录使用合成键 `VIDATT22` 与占位字节，检查其文件访问次数为零。环境为 Linux x86_64、Git 2.53.0、Python 3.14.4、SQLite 3.46.1、Poppler 26.01.0、Chrome 155.0.8059.84 和 Node.js 22.22.3。另用 Python 3.11.16 验证最低支持版本的 MIME 映射。
+
+附件的 MIME 与库内后缀都归为 PDF、明确非 PDF 或无结论。媒体 MIME 家族覆盖音频、视频、图像、文本和模型。其余具体格式采用独立 `MimeTypes()` 实例的 Python 内置表，并补齐支持版本间的常用格式差异。压缩容器按外层后缀判断。缺省、通用传输 MIME 和未知值可保持无结论，已支持的下载 MIME 仍可按题名进入字节核验。同一附件出现两类明确证据时进入待核。PDF 就绪仍需 Zotero 储存文件或获准链接文件的字节校验，导入地址仅提供元数据。于 2026-12-10 核对 CPython 标准库构造及压缩表，仅调用标准库接口，项目无第三方源码副本。 [CPython 3.11.0 构造函数](https://github.com/python/cpython/blob/v3.11.0/Lib/mimetypes.py#L67) · [CPython 3.14.4 构造函数](https://github.com/python/cpython/blob/v3.14.4/Lib/mimetypes.py#L62) · [CPython 3.14.4 内置表](https://github.com/python/cpython/blob/v3.14.4/Lib/mimetypes.py#L449) · [PSF License](https://github.com/python/cpython/blob/v3.14.4/LICENSE)
+
+| 合成用例 | 旧版入口结果 | 修复后结果 |
+| --- | --- | --- |
+| `ATTACH22` 与 `Video 1`（`video.mp4`、`video/mp4`）共存 | 既有链接 HTTP 404，补同步进入 `review` | HTTP 200 返回原 PDF，打开及补同步均沿用 `ATTACH22`。全程 GET，视频文件读取、来源请求及免费调用各 0 次，`1/2/2/0 → 1/2/2/0`。 |
+| `article.pdf` 的 MIME 改为 `video/mp4` | 旧链接 HTTP 200，补同步及显式获取均为 `ready`，冲突后仍读了文件 | 旧链接 HTTP 404 `text/plain`，清除附件绑定。补同步及显式获取均保持 `review`。冲突后只查条目和附件元数据，文件读取、来源请求、免费调用及外写各 0 次，`1/1/1/0 → 1/1/1/0`。 |
+| 仅有使用通用 MIME 的 `video.mp4` | 同步进入 `review` | 首查和补同步均缺全文且只有 GET。显式获取调用替身一次，唯一新增 `RRITEM24` 和一个 PDF 文件。重复请求复用原获取结果，打开返回 HTTP 200。原视频记录与字节保留，视频读取、来源请求、求助各 0 次，`1/1/1/0 → 1/2/2/0 → 1/2/2/0`。 |
+
+计数依次为书目、附件记录、已登记文件和求助。三个 HTTP 用例均核对一个收录决定、一个决定事件和两条发现路径。另核对 35 个边界组合及 10 组格式各 6 种 MIME/文件名组合，包含具体格式、双方冲突、下载、缺省、未知、压缩、回收、外链和未知媒体占位符。单独模拟 Python 全局 MIME 映射覆盖，确认项目仍按内置映射判定。
+
+- 用 `git archive` 导出 `485a9fa`，仅复制本轮 `inbox/test_zotero.py`。在归档目录用 `env -i PATH="$PATH" PYTHONDONTWRITEBYTECODE=1 python3 -m unittest -v` 运行 `inbox.test_zotero.PDFRoleTest` 及 `ZoteroTest` 的 `test_video_does_not_block_read_only_open_or_sync`、`test_video_mime_with_pdf_filename_blocks_sync_and_stale_open`、`test_media_without_specific_mime_allows_one_explicit_acquisition`。旧版复现见上表。首次夹具含 Zotero 键不允许的字母 `O`，导致共存及仅视频场景在元数据校验时失败。换为合法的 `VIDATT22` 后重新跑基线和修复版，后者 6/6 通过。
+- `bash .rr-inbox/issue-25-media-review/regression.sh` 使用上文固定源码归档与 `RR_TEST_ISSUE21_*` 路径，`python3 -m unittest discover -v` 通过 99/99，无跳过。`python3 -m unittest -v inbox.test_zotero` 33/33、M0 `python3 -m unittest discover -s research/m0/collection -v` 9/9、字节码编译及差异检查通过。清空环境后以 `python3.11 -m unittest -v inbox.test_zotero` 复跑通过 33/33。其中保留下载 MIME、CSV、外链、回收站、字节校验及挂起恢复原测试。
+- 使用 `env -i PATH="$PATH" PYTHONPATH="$PWD" PYTHONDONTWRITEBYTECODE=1 python3 .rr-inbox/issue-25-media-review/browser.py` 运行 7 组 Chrome 回环场景。DevTools 实际点击按钮和链接，下载 MIME、CSV 共存、仅 CSV、视频共存和仅视频五组打开 HTTP 200，PDF 阅读器加载。原 opaque URL 补充冲突及本轮 MIME 冲突点击旧链接均返回 404。MIME 冲突复验另实际点击「补同步」，仍待核。Chrome 报告桌面 D-Bus 不可用，七组均完成验收。五张私有截图与 [已公开合成截图](issue25-zotero-chrome-synthetic.png) 字节一致。
+
+原始记录位于 `.rr-inbox/issue-25-media-review/`。首次失败保存为 `targeted-baseline.log` 和 `regression.log`，有效对照及最终结果见 `targeted-baseline-final.log`、`targeted-fixed.log`、`regression-final.log`、`zotero-python311.log`、`browser.log`、`screenshots.log` 和 `versions.log`。本轮提交范围为实现、测试、说明与回执，截图及原始日志保留在证据目录。
+
+真实 65 篇样例验收未运行，恢复条件为文库所有者提供获准样例、正式文库标识及书目和附件读权限。真实隔离写入未运行，需专用文库及书目和附件写权限。实际免费获取未运行，需获准 DOI、获取授权及私有暂存目录。

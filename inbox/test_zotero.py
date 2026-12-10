@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import mimetypes
 import os
 import shutil
 import sqlite3
@@ -294,6 +295,23 @@ class PDFRoleTest(unittest.TestCase):
                                                                 "title": "Data package"}),
             ("unknown filename suffix", "unknown", {"filename": "data.custom", "title": "Data package"}),
             ("unknown MIME and no PDF format evidence", "unknown", {"contentType": "application/x-custom"}),
+            ("unknown MIME with PDF name", "main", {"contentType": "application/x-custom",
+                                                   "filename": "article.pdf"}),
+            ("generic binary name allows PDF verification", "main", {"contentType": "application/octet-stream",
+                                                                      "filename": "download.bin"}),
+            ("download MIME with opaque name", "main", {"contentType": "application/x-download",
+                                                         "filename": "download.custom"}),
+            ("vendor media MIME with opaque name", None, {"contentType": "Video/vnd.fixture+mp4; codecs=fixture"}),
+            ("unknown media placeholder", "unknown", {"contentType": "video/unknown"}),
+            ("media wildcard", "unknown", {"contentType": "video/*"}),
+            ("PDF alias", "main", {"contentType": "application/x-pdf"}),
+            ("compressed PDF name", None, {"filename": "article.PDF.GZ"}),
+            ("compressed PDF name with PDF MIME", "unknown", {"filename": "article.pdf.xz",
+                                                              "contentType": "application/pdf"}),
+            ("compressed PDF name with PDF URL", "unknown", {"filename": "article.pdf.zst",
+                                                             "url": "https://publisher.invalid/article.pdf"}),
+            ("compressed URL cannot classify stored PDF", "main", {"filename": "article.pdf",
+                                                                   "url": "https://publisher.invalid/article.pdf.gz"}),
             ("external link", None, {"linkMode": "linked_url", "contentType": "application/pdf"}),
             ("trashed file", None, {"deleted": 1, "contentType": "application/pdf"}),
         )
@@ -302,6 +320,33 @@ class PDFRoleTest(unittest.TestCase):
         for case, expected, fields in cases:
             with self.subTest(case=case):
                 self.assertEqual(pdf_role({"data": base | fields}, parent), expected)
+
+    def test_concrete_formats_in_mime_and_stored_name(self):
+        parent = {"key": MAIN, "data": {"title": "Synthetic article"}}
+        base = {"itemType": "attachment", "parentItem": MAIN, "linkMode": "imported_file", "title": "Full Text PDF"}
+        for mime, name in (("audio/opus", "clip.OPUS"), ("video/mp4", "video.MP4"),
+                           ("image/avif", "image.avif"), ("text/markdown", "notes.md"),
+                           ("model/gltf-binary", "model.glb"),
+                           ("application/vnd.openxmlformats-officedocument.wordprocessingml.document", "report.docx"),
+                           ("application/vnd.ms-powerpoint", "slides.ppt"),
+                           ("application/x-7z-compressed", "data.7z"), ("application/zip", "data.zip"),
+                           ("application/x-bzip2", "data.TAR.BZ2")):
+            for content_type, filename, expected in (
+                (mime, "opaque", None), (mime, name, None), ("application/force-download", name, None),
+                (None, name, None), (mime, "article.pdf", "unknown"), ("application/pdf", name, "unknown"),
+            ):
+                with self.subTest(mime=mime, content_type=content_type, filename=filename):
+                    child = {"data": base | {"contentType": content_type, "filename": filename}}
+                    self.assertEqual(pdf_role(child, parent), expected)
+
+    def test_global_mime_changes_do_not_affect_attachment_format(self):
+        parent = {"key": MAIN, "data": {"title": "Synthetic article"}}
+        base = {"itemType": "attachment", "parentItem": MAIN, "linkMode": "imported_file", "title": "Full Text PDF"}
+        with patch.dict(mimetypes.types_map, {".mp4": "application/pdf", ".custom": "video/mp4"}):
+            video = {"data": base | {"filename": "video.mp4"}}
+            unknown = {"data": base | {"filename": "unknown.custom", "title": "Untitled"}}
+            self.assertIsNone(pdf_role(video, parent))
+            self.assertEqual(pdf_role(unknown, parent), "unknown")
 
 
 @unittest.skipUnless(shutil.which("pdfinfo"), "Zotero PDF verification requires pdfinfo")
@@ -530,6 +575,91 @@ class ZoteroTest(unittest.TestCase):
         self.assert_evidence((1, 1, 1, 0))
         self.assertEqual(self.free.fetches, [])
         self.assertTrue(all(method == "GET" and path != source for method, path in self.library.calls))
+
+    def test_video_does_not_block_read_only_open_or_sync(self):
+        self.library.parent()
+        self.library.attachment(linkMode="imported_url", url=self.library.base + "/publisher/article.pdf")
+        self.select()
+        server, base = self.app(ZoteroSync(self.store, self.api))
+        self.wait_state("ready")
+        self.library.attachment(b"synthetic video", key="VIDATT22", title="Video 1", filename="video.mp4",
+                                contentType="video/mp4")
+        first_call = len(self.library.calls)
+        with self.subTest(entry="existing link"):
+            with self.browser.open(base + f"/fulltext/{self.work_id}", timeout=3) as response:
+                self.assertEqual(response.status, 200)
+                self.assertEqual(response.headers.get_content_type(), "application/pdf")
+                self.assertEqual(response.read(), PDF)
+            self.assertEqual(self.state()["attachment_key"], ATTACHMENT)
+        with self.subTest(entry="retry sync"):
+            self.action(server, base, "/zotero-sync")
+            self.wait_state("ready")
+            self.assertEqual(self.state()["attachment_key"], ATTACHMENT)
+
+        self.assert_evidence((1, 2, 2, 0))
+        self.assertEqual(self.free.fetches, [])
+        self.assertTrue(all(method == "GET" for method, _ in self.library.calls))
+        self.assertFalse(any("VIDATT22" in path or "/publisher/" in path for _, path in self.library.calls))
+        self.assertEqual(self.library.calls[first_call:].count(("GET", f"/{LIBRARY}/items/{ATTACHMENT}/file")), 2)
+
+    def test_video_mime_with_pdf_filename_blocks_sync_and_stale_open(self):
+        self.library.parent()
+        self.library.attachment(filename="article.pdf", linkMode="imported_url",
+                                url=self.library.base + "/publisher/delivery")
+        self.select()
+        server, base = self.app(self.sync)
+        self.wait_state("ready")
+        first_call = len(self.library.calls)
+        self.library.install(ATTACHMENT, self.library.items[ATTACHMENT]["data"] | {"contentType": "video/mp4"})
+
+        with self.subTest(entry="existing link"):
+            self.assert_fulltext_unavailable(base + f"/fulltext/{self.work_id}")
+            self.assertEqual(self.state()["state"], "review")
+            self.assertIsNone(self.state()["attachment_key"])
+        for endpoint in ("/zotero-sync", "/zotero-fetch"):
+            with self.subTest(entry=endpoint):
+                self.action(server, base, endpoint)
+                self.wait_state("review")
+                self.assertIn("正文身份不明", self.state()["detail"])
+                self.assertIsNone(self.state()["attachment_key"])
+
+        self.assert_evidence((1, 1, 1, 0))
+        self.assertEqual(self.free.fetches, [])
+        self.assertTrue(all(method == "GET" for method, _ in self.library.calls))
+        self.assertFalse(any(path.endswith("/file") or path.startswith(("/storage/", "/publisher/"))
+                             for _, path in self.library.calls[first_call:]))
+
+    def test_media_without_specific_mime_allows_one_explicit_acquisition(self):
+        self.library.parent()
+        video = self.library.attachment(b"synthetic video", key="VIDATT22", title="Video 1", filename="video.mp4",
+                                        contentType="application/octet-stream", linkMode="imported_url",
+                                        url=self.library.base + "/publisher/video.mp4")
+        self.select()
+        server, base = self.app(self.sync)
+        self.wait_state("missing")
+        self.action(server, base, "/zotero-sync")
+        self.wait_state("missing")
+        self.assert_evidence((1, 1, 1, 0))
+        self.assertEqual(self.free.fetches, [])
+        self.assertTrue(all(method == "GET" for method, _ in self.library.calls))
+
+        self.action(server, base, "/zotero-fetch")
+        self.wait_state("ready")
+        new_key = self.state()["attachment_key"]
+        self.assertNotEqual(new_key, "VIDATT22")
+        first_call = len(self.library.calls)
+        self.action(server, base, "/zotero-fetch")
+        self.wait_state("ready")
+        with self.browser.open(base + f"/fulltext/{self.work_id}", timeout=3) as response:
+            self.assertEqual(response.headers.get_content_type(), "application/pdf")
+            self.assertEqual(response.read(), PDF)
+        self.assertEqual(self.state()["attachment_key"], new_key)
+        self.assertEqual(self.free.fetches, [DOI])
+        self.assert_evidence((1, 2, 2, 0))
+        self.assertEqual(self.library.items["VIDATT22"], video)
+        self.assertEqual(self.library.files["VIDATT22"], b"synthetic video")
+        self.assertTrue(all(method == "GET" for method, _ in self.library.calls[first_call:]))
+        self.assertFalse(any("VIDATT22" in path or "/publisher/" in path for _, path in self.library.calls))
 
     def test_generic_csv_does_not_block_readable_pdf(self):
         self.library.parent()

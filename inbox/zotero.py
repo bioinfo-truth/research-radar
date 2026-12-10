@@ -9,6 +9,7 @@ import shutil
 import sqlite3
 import subprocess
 import time
+from mimetypes import MimeTypes
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event, Lock
@@ -26,17 +27,39 @@ SUPPLEMENT = re.compile(r"\b(?:supplement\w*|supporting (?:information|material\
 PDF_MIMES = {"application/pdf", "application/x-pdf"}
 GENERIC_MIMES = {"", "application/octet-stream", "binary/octet-stream", "application/force-download",
                  "application/download", "application/x-download"}
-NON_PDF_MIMES = {
-    "application/gzip", "application/json", "application/msword", "application/vnd.ms-excel",
-    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    "application/xhtml+xml", "application/xml", "application/zip", "image/gif", "image/jpeg",
-    "image/png", "image/svg+xml", "image/tiff", "image/webp", "text/csv", "text/html", "text/plain",
-    "text/tab-separated-values", "text/xml",
+MEDIA_MIME = re.compile(r"(?:audio|video|image|text|model)/[a-z0-9][a-z0-9!#$&^_.+-]*")
+# A separate instance uses Python's built-in mappings, independent of host MIME files.
+BUILTIN_MIMES = MimeTypes()
+# Keep common formats covered across supported Python versions as the tables change.
+STORED_MIMES = BUILTIN_MIMES.types_map[False] | BUILTIN_MIMES.types_map[True] | {
+    ".7z": "application/x-7z-compressed",
+    ".bz2": "application/x-bzip2",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".epub": "application/epub+zip",
+    ".flac": "audio/flac",
+    ".glb": "model/gltf-binary",
+    ".gltf": "model/gltf+json",
+    ".gz": "application/gzip",
+    ".m4a": "audio/mp4",
+    ".md": "text/markdown",
+    ".mkv": "video/matroska",
+    ".odp": "application/vnd.oasis.opendocument.presentation",
+    ".ods": "application/vnd.oasis.opendocument.spreadsheet",
+    ".odt": "application/vnd.oasis.opendocument.text",
+    ".ogg": "audio/ogg",
+    ".ogv": "video/ogg",
+    ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    ".rar": "application/vnd.rar",
+    ".tsv": "text/tab-separated-values",
+    ".xhtml": "application/xhtml+xml",
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ".xz": "application/x-xz",
+    ".zst": "application/zstd",
 }
-NON_PDF_SUFFIXES = (".csv", ".doc", ".docx", ".gif", ".gz", ".htm", ".html", ".jpeg", ".jpg",
-                    ".json", ".png", ".svg", ".tif", ".tiff", ".tsv", ".txt", ".webp", ".xhtml",
-                    ".xls", ".xlsx", ".xml", ".zip")
+KNOWN_MIMES = frozenset(STORED_MIMES.values()) | {
+    "application/xml", "application/x-gzip", "application/x-rar-compressed", "application/x-zip-compressed",
+}
+COMPRESSED_SUFFIXES = {suffix.casefold() for suffix in BUILTIN_MIMES.encodings_map} | BUILTIN_MIMES.suffix_map.keys()
 
 
 class Superseded(Exception):
@@ -144,6 +167,26 @@ def attachment_url_path(data):
         return ""
 
 
+def mime_format(mime):
+    if mime in PDF_MIMES:
+        return "pdf"
+    if mime in GENERIC_MIMES:
+        return None
+    if mime in KNOWN_MIMES or (MEDIA_MIME.fullmatch(mime)
+                               and mime.partition("/")[2] not in ("unknown", "x-unknown")):
+        return "non_pdf"
+    return None
+
+
+def stored_format(name):
+    _, dot, extension = name.rpartition(".")
+    suffix = dot + extension.casefold()
+    # The outer compression suffix describes the stored file, including article.pdf.gz.
+    if suffix in COMPRESSED_SUFFIXES:
+        return "non_pdf"
+    return mime_format(STORED_MIMES.get(suffix, ""))
+
+
 def pdf_role(child, parent):
     """Classify format evidence, then the role of a possible PDF."""
     data = child["data"]
@@ -154,15 +197,13 @@ def pdf_role(child, parent):
 
     filename = data.get("filename") or ""
     path = (data.get("path") or "").removeprefix("attachments:").replace("\\", "/").rsplit("/", 1)[-1]
-    names = (filename.casefold(), path.casefold())
     mime = (data.get("contentType") or "").partition(";")[0].strip().lower()
     source_path = attachment_url_path(data) if mode == "imported_url" else ""
+    formats = {mime_format(mime), stored_format(filename), stored_format(path)}
     # Only the PDF suffix of a source URL is a format clue. Other URL suffixes
     # can name an endpoint, so require storage metadata to exclude a non-PDF.
-    pdf_format = (mime in PDF_MIMES or any(name.endswith(".pdf") for name in names)
-                  or source_path.casefold().endswith(".pdf"))
-    non_pdf_format = mime in NON_PDF_MIMES or any(name.endswith(NON_PDF_SUFFIXES) for name in names)
-    if non_pdf_format:
+    pdf_format = "pdf" in formats or source_path.casefold().endswith(".pdf")
+    if "non_pdf" in formats:
         return "unknown" if pdf_format else None
 
     def label(value):

@@ -1,0 +1,34 @@
+{
+  "both_clean": true,
+  "isolation": [
+    {
+      "internal_network": true,
+      "published_host_ports": 0,
+      "readiness_attempts": 1,
+      "readiness_workflow_completed": true
+    },
+    {
+      "internal_network": true,
+      "published_host_ports": 0,
+      "readiness_attempts": 1,
+      "readiness_workflow_completed": true
+    }
+  ],
+  "matching_sha256": {
+    "cleanup": "c1d4b6dfcc04882913e563e7eb6441362fe9cb252cb5bee2cad51015043fcd70",
+    "first-window": "5788d1ab19a16f2cee99827671566f1f36e704ef30d26840304a1d6bb5dd248c",
+    "guards": "a943fb4b683232013152129a75067ee72a03dc87732d2fa26b4e03f067baf426",
+    "interrupted": "cc05768229af994a3eeb0487575b807d486e4c53973ed927901db753180b5391",
+    "notification-final": "9dbdb19296c9109f554cad7cf1263c35dbadac0e954016484c1e195c84605776",
+    "notification-first": "1275ca319f39501a707c3529db2f7eb9d8a6282fd91e22f8a04116772ea6efe8",
+    "notification-process": "9444ab2df9b23fdd1cedcf71c94246cb87133ef61a5924353cf95445b6205a69",
+    "outage": "4d712792528ebf274cd8839a0bb7ce47768bc154322194f98a641f562f13cd9d",
+    "pubmed": "d8d648d6674d177d3f4b1d53be0f60b8f1e45ffd60420fa55318d4590b6f0bba",
+    "recovery": "1337437f4895705631956e02d2118b03c29995e6ee6f1dbd9d1e113dec56a382",
+    "restart-3": "9a99691285b6249a5aaa7514bdf9512a1df747abd0616309a59de2f2ff61ecca",
+    "restart-4": "256f469e95e483d9f317ffb57f0c8c38d3a88b6031d3ea763d1086edc2aa2159",
+    "scheduler-process": "da6f1ecc6231be2f58f546ac46e164124cf4fb7be8a2891a6bec4f75567235fd"
+  },
+  "passed": true,
+  "semantic_differences": []
+}

@@ -1,0 +1,1306 @@
+{
+  "issue": "https://github.com/bioinfo-truth/research-radar/issues/19",
+  "archive": "https://github.com/bioinfo-truth/research-radar/issues/13#issuecomment-7544251458",
+  "completed_at_utc": "2026-12-09T15:22:05.378406+00:00",
+  "environment": "Linux x86_64",
+  "python": "3.14.4",
+  "sqlite": "3.46.1",
+  "tests_run": 8,
+  "passed": true,
+  "failures": [],
+  "cases": {
+    "busy_and_frozen_seeds": {
+      "manual": {
+        "id": 1,
+        "version": 1,
+        "start": "2015-01-01",
+        "end": "2025-12-31",
+        "state": "complete",
+        "created_at": "2026-12-09 15:22:02",
+        "finished_at": "2026-12-09 15:22:03",
+        "candidates": 0,
+        "new_count": 0,
+        "conflict_count": 0,
+        "error": null,
+        "scheduled_at": null,
+        "started_at": "2026-12-09T15:22:02.995Z",
+        "tasks": [
+          {
+            "run_id": 1,
+            "seed_id": 1,
+            "source": "europepmc",
+            "direction": "backward",
+            "state": "empty",
+            "cursor": "{\"handle\": {\"key\": \"900000101\"}, \"next\": null, \"fetched\": 0, \"total\": 0, \"truncated\": false, \"done\": true, \"pages\": 1}",
+            "total": 0,
+            "fetched": 0,
+            "unique_count": 0,
+            "new_count": 0,
+            "error": null,
+            "finished_at": "2026-12-09 15:22:03",
+            "tracking_reason": "",
+            "seed_pmid": "900000101",
+            "seed_doi": null,
+            "seed_title": "Fixture seed 900000101"
+          },
+          {
+            "run_id": 1,
+            "seed_id": 1,
+            "source": "europepmc",
+            "direction": "forward",
+            "state": "empty",
+            "cursor": "{\"handle\": {\"key\": \"900000101\"}, \"next\": null, \"fetched\": 0, \"total\": 0, \"truncated\": false, \"done\": true, \"pages\": 1}",
+            "total": 0,
+            "fetched": 0,
+            "unique_count": 0,
+            "new_count": 0,
+            "error": null,
+            "finished_at": "2026-12-09 15:22:03",
+            "tracking_reason": "",
+            "seed_pmid": "900000101",
+            "seed_doi": null,
+            "seed_title": "Fixture seed 900000101"
+          },
+          {
+            "run_id": 1,
+            "seed_id": 1,
+            "source": "openalex",
+            "direction": "backward",
+            "state": "empty",
+            "cursor": "{\"handle\": {\"key\": \"900000101\"}, \"next\": null, \"fetched\": 0, \"total\": 0, \"truncated\": false, \"done\": true, \"pages\": 1}",
+            "total": 0,
+            "fetched": 0,
+            "unique_count": 0,
+            "new_count": 0,
+            "error": null,
+            "finished_at": "2026-12-09 15:22:03",
+            "tracking_reason": "",
+            "seed_pmid": "900000101",
+            "seed_doi": null,
+            "seed_title": "Fixture seed 900000101"
+          },
+          {
+            "run_id": 1,
+            "seed_id": 1,
+            "source": "openalex",
+            "direction": "forward",
+            "state": "empty",
+            "cursor": "{\"handle\": {\"key\": \"900000101\"}, \"next\": null, \"fetched\": 0, \"total\": 0, \"truncated\": false, \"done\": true, \"pages\": 1}",
+            "total": 0,
+            "fetched": 0,
+            "unique_count": 0,
+            "new_count": 0,
+            "error": null,
+            "finished_at": "2026-12-09 15:22:03",
+            "tracking_reason": "",
+            "seed_pmid": "900000101",
+            "seed_doi": null,
+            "seed_title": "Fixture seed 900000101"
+          },
+          {
+            "run_id": 1,
+            "seed_id": 2,
+            "source": "europepmc",
+            "direction": "backward",
+            "state": "empty",
+            "cursor": "{\"handle\": {\"key\": \"900000102\"}, \"next\": null, \"fetched\": 0, \"total\": 0, \"truncated\": false, \"done\": true, \"pages\": 1}",
+            "total": 0,
+            "fetched": 0,
+            "unique_count": 0,
+            "new_count": 0,
+            "error": null,
+            "finished_at": "2026-12-09 15:22:03",
+            "tracking_reason": "",
+            "seed_pmid": "900000102",
+            "seed_doi": null,
+            "seed_title": "Fixture seed 900000102"
+          },
+          {
+            "run_id": 1,
+            "seed_id": 2,
+            "source": "europepmc",
+            "direction": "forward",
+            "state": "empty",
+            "cursor": "{\"handle\": {\"key\": \"900000102\"}, \"next\": null, \"fetched\": 0, \"total\": 0, \"truncated\": false, \"done\": true, \"pages\": 1}",
+            "total": 0,
+            "fetched": 0,
+            "unique_count": 0,
+            "new_count": 0,
+            "error": null,
+            "finished_at": "2026-12-09 15:22:03",
+            "tracking_reason": "",
+            "seed_pmid": "900000102",
+            "seed_doi": null,
+            "seed_title": "Fixture seed 900000102"
+          },
+          {
+            "run_id": 1,
+            "seed_id": 2,
+            "source": "openalex",
+            "direction": "backward",
+            "state": "empty",
+            "cursor": "{\"handle\": {\"key\": \"900000102\"}, \"next\": null, \"fetched\": 0, \"total\": 0, \"truncated\": false, \"done\": true, \"pages\": 1}",
+            "total": 0,
+            "fetched": 0,
+            "unique_count": 0,
+            "new_count": 0,
+            "error": null,
+            "finished_at": "2026-12-09 15:22:03",
+            "tracking_reason": "",
+            "seed_pmid": "900000102",
+            "seed_doi": null,
+            "seed_title": "Fixture seed 900000102"
+          },
+          {
+            "run_id": 1,
+            "seed_id": 2,
+            "source": "openalex",
+            "direction": "forward",
+            "state": "empty",
+            "cursor": "{\"handle\": {\"key\": \"900000102\"}, \"next\": null, \"fetched\": 0, \"total\": 0, \"truncated\": false, \"done\": true, \"pages\": 1}",
+            "total": 0,
+            "fetched": 0,
+            "unique_count": 0,
+            "new_count": 0,
+            "error": null,
+            "finished_at": "2026-12-09 15:22:03",
+            "tracking_reason": "",
+            "seed_pmid": "900000102",
+            "seed_doi": null,
+            "seed_title": "Fixture seed 900000102"
+          }
+        ]
+      },
+      "due_while_busy": {
+        "id": 2,
+        "version": 1,
+        "start": "2015-01-01",
+        "end": "2025-12-31",
+        "state": "queued",
+        "created_at": "2026-12-09 15:22:03",
+        "finished_at": null,
+        "candidates": null,
+        "new_count": null,
+        "conflict_count": null,
+        "error": null,
+        "scheduled_at": "2026-12-09T14:22:12.979+00:00",
+        "started_at": null,
+        "tasks": [
+          {
+            "run_id": 2,
+            "seed_id": 1,
+            "source": "europepmc",
+            "direction": "forward",
+            "state": "queued",
+            "cursor": null,
+            "total": null,
+            "fetched": 0,
+            "unique_count": 0,
+            "error": null,
+            "finished_at": null,
+            "tracking_reason": "Original reason",
+            "seed_pmid": "900000101",
+            "seed_doi": null,
+            "seed_title": "Fixture seed 900000101"
+          },
+          {
+            "run_id": 2,
+            "seed_id": 1,
+            "source": "openalex",
+            "direction": "forward",
+            "state": "queued",
+            "cursor": null,
+            "total": null,
+            "fetched": 0,
+            "unique_count": 0,
+            "error": null,
+            "finished_at": null,
+            "tracking_reason": "Original reason",
+            "seed_pmid": "900000101",
+            "seed_doi": null,
+            "seed_title": "Fixture seed 900000101"
+          }
+        ],
+        "seeds": [
+          {
+            "id": 1,
+            "pmid": "900000101",
+            "doi": null,
+            "title": "Fixture seed 900000101",
+            "tracking_reason": "Original reason"
+          }
+        ]
+      },
+      "first": {
+        "id": 2,
+        "version": 1,
+        "start": "2015-01-01",
+        "end": "2025-12-31",
+        "state": "complete",
+        "created_at": "2026-12-09 15:22:03",
+        "finished_at": "2026-12-09T15:22:03.093Z",
+        "candidates": 0,
+        "new_count": 0,
+        "conflict_count": 0,
+        "error": null,
+        "scheduled_at": "2026-12-09T14:22:12.979+00:00",
+        "started_at": "2026-12-09T15:22:03.078Z",
+        "tasks": [
+          {
+            "run_id": 2,
+            "seed_id": 1,
+            "source": "europepmc",
+            "direction": "forward",
+            "state": "empty",
+            "cursor": "{\"handle\": {\"key\": \"900000101\"}, \"next\": null, \"fetched\": 0, \"total\": 0, \"truncated\": false, \"done\": true, \"pages\": 1}",
+            "total": 0,
+            "fetched": 0,
+            "unique_count": 0,
+            "error": null,
+            "finished_at": "2026-12-09 15:22:03",
+            "tracking_reason": "Original reason",
+            "seed_pmid": "900000101",
+            "seed_doi": null,
+            "seed_title": "Fixture seed 900000101"
+          },
+          {
+            "run_id": 2,
+            "seed_id": 1,
+            "source": "openalex",
+            "direction": "forward",
+            "state": "empty",
+            "cursor": "{\"handle\": {\"key\": \"900000101\"}, \"next\": null, \"fetched\": 0, \"total\": 0, \"truncated\": false, \"done\": true, \"pages\": 1}",
+            "total": 0,
+            "fetched": 0,
+            "unique_count": 0,
+            "error": null,
+            "finished_at": "2026-12-09 15:22:03",
+            "tracking_reason": "Original reason",
+            "seed_pmid": "900000101",
+            "seed_doi": null,
+            "seed_title": "Fixture seed 900000101"
+          }
+        ],
+        "seeds": [
+          {
+            "id": 1,
+            "pmid": "900000101",
+            "doi": null,
+            "title": "Fixture seed 900000101",
+            "tracking_reason": "Original reason"
+          }
+        ]
+      },
+      "next": {
+        "id": 3,
+        "version": 2,
+        "start": "2015-01-01",
+        "end": "2025-12-31",
+        "state": "complete",
+        "created_at": "2026-12-09 15:22:03",
+        "finished_at": "2026-12-09T15:22:03.116Z",
+        "candidates": 0,
+        "new_count": 0,
+        "conflict_count": 0,
+        "error": null,
+        "scheduled_at": "2026-12-09T14:22:23.979+00:00",
+        "started_at": "2026-12-09T15:22:03.098Z",
+        "tasks": [
+          {
+            "run_id": 3,
+            "seed_id": 4,
+            "source": "europepmc",
+            "direction": "forward",
+            "state": "empty",
+            "cursor": "{\"handle\": {\"key\": \"900000102\"}, \"next\": null, \"fetched\": 0, \"total\": 0, \"truncated\": false, \"done\": true, \"pages\": 1}",
+            "total": 0,
+            "fetched": 0,
+            "unique_count": 0,
+            "error": null,
+            "finished_at": "2026-12-09 15:22:03",
+            "tracking_reason": "New reason",
+            "seed_pmid": "900000102",
+            "seed_doi": null,
+            "seed_title": "Fixture seed 900000102"
+          },
+          {
+            "run_id": 3,
+            "seed_id": 4,
+            "source": "openalex",
+            "direction": "forward",
+            "state": "empty",
+            "cursor": "{\"handle\": {\"key\": \"900000102\"}, \"next\": null, \"fetched\": 0, \"total\": 0, \"truncated\": false, \"done\": true, \"pages\": 1}",
+            "total": 0,
+            "fetched": 0,
+            "unique_count": 0,
+            "error": null,
+            "finished_at": "2026-12-09 15:22:03",
+            "tracking_reason": "New reason",
+            "seed_pmid": "900000102",
+            "seed_doi": null,
+            "seed_title": "Fixture seed 900000102"
+          }
+        ],
+        "seeds": [
+          {
+            "id": 4,
+            "pmid": "900000102",
+            "doi": null,
+            "title": "Fixture seed 900000102",
+            "tracking_reason": "New reason"
+          }
+        ]
+      }
+    },
+    "late_identity_merge": {
+      "first": {
+        "id": 1,
+        "version": 1,
+        "start": "2015-01-01",
+        "end": "2025-12-31",
+        "state": "complete",
+        "created_at": "2026-12-09 15:22:03",
+        "finished_at": "2026-12-09T15:22:03.184Z",
+        "candidates": 2,
+        "new_count": 1,
+        "conflict_count": 0,
+        "error": null,
+        "scheduled_at": "2026-12-09T14:22:13.139+00:00",
+        "started_at": "2026-12-09T15:22:03.158Z",
+        "tasks": [
+          {
+            "run_id": 1,
+            "seed_id": 1,
+            "source": "europepmc",
+            "direction": "forward",
+            "state": "empty",
+            "cursor": "{\"handle\": {\"key\": \"900000101\"}, \"next\": null, \"fetched\": 0, \"total\": 0, \"truncated\": false, \"done\": true, \"pages\": 1}",
+            "total": 0,
+            "fetched": 0,
+            "unique_count": 0,
+            "error": null,
+            "finished_at": "2026-12-09 15:22:03",
+            "tracking_reason": "Original reason",
+            "seed_pmid": "900000101",
+            "seed_doi": null,
+            "seed_title": "Fixture seed 900000101"
+          },
+          {
+            "run_id": 1,
+            "seed_id": 1,
+            "source": "openalex",
+            "direction": "forward",
+            "state": "complete",
+            "cursor": "{\"handle\": {\"key\": \"900000101\"}, \"next\": null, \"fetched\": 2, \"total\": 2, \"truncated\": false, \"done\": true, \"pages\": 1}",
+            "total": 2,
+            "fetched": 2,
+            "unique_count": 2,
+            "error": null,
+            "finished_at": "2026-12-09 15:22:03",
+            "tracking_reason": "Original reason",
+            "seed_pmid": "900000101",
+            "seed_doi": null,
+            "seed_title": "Fixture seed 900000101"
+          }
+        ],
+        "seeds": [
+          {
+            "id": 1,
+            "pmid": "900000101",
+            "doi": null,
+            "title": "Fixture seed 900000101",
+            "tracking_reason": "Original reason"
+          }
+        ]
+      },
+      "second": {
+        "id": 2,
+        "version": 1,
+        "start": "2015-01-01",
+        "end": "2025-12-31",
+        "state": "complete",
+        "created_at": "2026-12-09 15:22:03",
+        "finished_at": "2026-12-09T15:22:03.216Z",
+        "candidates": 1,
+        "new_count": 0,
+        "conflict_count": 0,
+        "error": null,
+        "scheduled_at": "2026-12-09T14:22:23.139+00:00",
+        "started_at": "2026-12-09T15:22:03.192Z",
+        "tasks": [
+          {
+            "run_id": 2,
+            "seed_id": 1,
+            "source": "europepmc",
+            "direction": "forward",
+            "state": "empty",
+            "cursor": "{\"handle\": {\"key\": \"900000101\"}, \"next\": null, \"fetched\": 0, \"total\": 0, \"truncated\": false, \"done\": true, \"pages\": 1}",
+            "total": 0,
+            "fetched": 0,
+            "unique_count": 0,
+            "error": null,
+            "finished_at": "2026-12-09 15:22:03",
+            "tracking_reason": "Original reason",
+            "seed_pmid": "900000101",
+            "seed_doi": null,
+            "seed_title": "Fixture seed 900000101"
+          },
+          {
+            "run_id": 2,
+            "seed_id": 1,
+            "source": "openalex",
+            "direction": "forward",
+            "state": "complete",
+            "cursor": "{\"handle\": {\"key\": \"900000101\"}, \"next\": null, \"fetched\": 1, \"total\": 1, \"truncated\": false, \"done\": true, \"pages\": 1}",
+            "total": 1,
+            "fetched": 1,
+            "unique_count": 1,
+            "error": null,
+            "finished_at": "2026-12-09 15:22:03",
+            "tracking_reason": "Original reason",
+            "seed_pmid": "900000101",
+            "seed_doi": null,
+            "seed_title": "Fixture seed 900000101"
+          }
+        ],
+        "seeds": [
+          {
+            "id": 1,
+            "pmid": "900000101",
+            "doi": null,
+            "title": "Fixture seed 900000101",
+            "tracking_reason": "Original reason"
+          }
+        ]
+      },
+      "reconciled": {
+        "id": 1,
+        "version": 1,
+        "start": "2015-01-01",
+        "end": "2025-12-31",
+        "state": "complete",
+        "created_at": "2026-12-09 15:22:03",
+        "finished_at": "2026-12-09T15:22:03.184Z",
+        "candidates": 1,
+        "new_count": 0,
+        "conflict_count": 0,
+        "error": null,
+        "scheduled_at": "2026-12-09T14:22:13.139+00:00",
+        "started_at": "2026-12-09T15:22:03.158Z",
+        "tasks": [
+          {
+            "run_id": 1,
+            "seed_id": 1,
+            "source": "europepmc",
+            "direction": "forward",
+            "state": "empty",
+            "cursor": "{\"handle\": {\"key\": \"900000101\"}, \"next\": null, \"fetched\": 0, \"total\": 0, \"truncated\": false, \"done\": true, \"pages\": 1}",
+            "total": 0,
+            "fetched": 0,
+            "unique_count": 0,
+            "error": null,
+            "finished_at": "2026-12-09 15:22:03",
+            "tracking_reason": "Original reason",
+            "seed_pmid": "900000101",
+            "seed_doi": null,
+            "seed_title": "Fixture seed 900000101"
+          },
+          {
+            "run_id": 1,
+            "seed_id": 1,
+            "source": "openalex",
+            "direction": "forward",
+            "state": "complete",
+            "cursor": "{\"handle\": {\"key\": \"900000101\"}, \"next\": null, \"fetched\": 2, \"total\": 2, \"truncated\": false, \"done\": true, \"pages\": 1}",
+            "total": 2,
+            "fetched": 2,
+            "unique_count": 2,
+            "error": null,
+            "finished_at": "2026-12-09 15:22:03",
+            "tracking_reason": "Original reason",
+            "seed_pmid": "900000101",
+            "seed_doi": null,
+            "seed_title": "Fixture seed 900000101"
+          }
+        ],
+        "finished_counts": {
+          "candidates": 2,
+          "new_count": 1
+        },
+        "seeds": [
+          {
+            "id": 1,
+            "pmid": "900000101",
+            "doi": null,
+            "title": "Fixture seed 900000101",
+            "tracking_reason": "Original reason"
+          }
+        ]
+      }
+    },
+    "same_round_merge_and_dual_discovery": {
+      "run": {
+        "id": 1,
+        "version": 1,
+        "start": "2015-01-01",
+        "end": "2025-12-31",
+        "state": "complete",
+        "created_at": "2026-12-09 15:22:03",
+        "finished_at": "2026-12-09T15:22:03.298Z",
+        "candidates": 2,
+        "new_count": 1,
+        "conflict_count": 0,
+        "error": null,
+        "scheduled_at": "2026-12-09T14:22:13.242+00:00",
+        "started_at": "2026-12-09T15:22:03.265Z",
+        "tasks": [
+          {
+            "run_id": 1,
+            "seed_id": 1,
+            "source": "europepmc",
+            "direction": "forward",
+            "state": "complete",
+            "cursor": "{\"handle\": {\"key\": \"900000101\"}, \"next\": null, \"fetched\": 2, \"total\": 2, \"truncated\": false, \"done\": true, \"pages\": 1}",
+            "total": 2,
+            "fetched": 2,
+            "unique_count": 2,
+            "error": null,
+            "finished_at": "2026-12-09 15:22:03",
+            "tracking_reason": "Original reason",
+            "seed_pmid": "900000101",
+            "seed_doi": null,
+            "seed_title": "Fixture seed 900000101"
+          },
+          {
+            "run_id": 1,
+            "seed_id": 1,
+            "source": "openalex",
+            "direction": "forward",
+            "state": "complete",
+            "cursor": "{\"handle\": {\"key\": \"900000101\"}, \"next\": null, \"fetched\": 1, \"total\": 1, \"truncated\": false, \"done\": true, \"pages\": 1}",
+            "total": 1,
+            "fetched": 1,
+            "unique_count": 1,
+            "error": null,
+            "finished_at": "2026-12-09 15:22:03",
+            "tracking_reason": "Original reason",
+            "seed_pmid": "900000101",
+            "seed_doi": null,
+            "seed_title": "Fixture seed 900000101"
+          },
+          {
+            "run_id": 1,
+            "seed_id": 2,
+            "source": "europepmc",
+            "direction": "forward",
+            "state": "complete",
+            "cursor": "{\"handle\": {\"key\": \"900000102\"}, \"next\": null, \"fetched\": 1, \"total\": 1, \"truncated\": false, \"done\": true, \"pages\": 1}",
+            "total": 1,
+            "fetched": 1,
+            "unique_count": 1,
+            "error": null,
+            "finished_at": "2026-12-09 15:22:03",
+            "tracking_reason": "Original reason",
+            "seed_pmid": "900000102",
+            "seed_doi": null,
+            "seed_title": "Fixture seed 900000102"
+          },
+          {
+            "run_id": 1,
+            "seed_id": 2,
+            "source": "openalex",
+            "direction": "forward",
+            "state": "complete",
+            "cursor": "{\"handle\": {\"key\": \"900000102\"}, \"next\": null, \"fetched\": 1, \"total\": 1, \"truncated\": false, \"done\": true, \"pages\": 1}",
+            "total": 1,
+            "fetched": 1,
+            "unique_count": 1,
+            "error": null,
+            "finished_at": "2026-12-09 15:22:03",
+            "tracking_reason": "Original reason",
+            "seed_pmid": "900000102",
+            "seed_doi": null,
+            "seed_title": "Fixture seed 900000102"
+          }
+        ],
+        "seeds": [
+          {
+            "id": 1,
+            "pmid": "900000101",
+            "doi": null,
+            "title": "Fixture seed 900000101",
+            "tracking_reason": "Original reason"
+          },
+          {
+            "id": 2,
+            "pmid": "900000102",
+            "doi": null,
+            "title": "Fixture seed 900000102",
+            "tracking_reason": "Original reason"
+          }
+        ]
+      },
+      "topic_rerun_new_count": 0,
+      "arrivals": {
+        "900000000": "topic",
+        "900001001": "tracking"
+      },
+      "new_work_paths": [
+        {
+          "kind": "pubmed",
+          "version": 1,
+          "run_kind": "backfill",
+          "start": "2015-01-01",
+          "end": "2026-01-01",
+          "run_id": 2,
+          "run_ids": [
+            2
+          ]
+        },
+        {
+          "kind": "citation",
+          "version": 1,
+          "source": "europepmc",
+          "direction": "forward",
+          "seed_id": 1,
+          "scheduled": 1,
+          "seed_pmid": "900000101",
+          "seed_title": "Fixture seed 900000101",
+          "start": "2015-01-01",
+          "end": "2025-12-31",
+          "run_id": 1,
+          "run_ids": [
+            1
+          ]
+        },
+        {
+          "kind": "citation",
+          "version": 1,
+          "source": "europepmc",
+          "direction": "forward",
+          "seed_id": 2,
+          "scheduled": 1,
+          "seed_pmid": "900000102",
+          "seed_title": "Fixture seed 900000102",
+          "start": "2015-01-01",
+          "end": "2025-12-31",
+          "run_id": 1,
+          "run_ids": [
+            1
+          ]
+        },
+        {
+          "kind": "citation",
+          "version": 1,
+          "source": "openalex",
+          "direction": "forward",
+          "seed_id": 2,
+          "scheduled": 1,
+          "seed_pmid": "900000102",
+          "seed_title": "Fixture seed 900000102",
+          "start": "2015-01-01",
+          "end": "2025-12-31",
+          "run_id": 1,
+          "run_ids": [
+            1
+          ]
+        }
+      ]
+    },
+    "coverage_limits": {
+      "partial": {
+        "id": 1,
+        "version": 1,
+        "start": "2015-01-01",
+        "end": "2025-12-31",
+        "state": "partial",
+        "created_at": "2026-12-09 15:22:03",
+        "finished_at": "2026-12-09T15:22:03.367Z",
+        "candidates": 0,
+        "new_count": 0,
+        "conflict_count": 0,
+        "error": "2 组查询未完整成功，结果不完整。",
+        "scheduled_at": "2026-12-09T14:22:13.337+00:00",
+        "started_at": "2026-12-09T15:22:03.342Z",
+        "tasks": [
+          {
+            "run_id": 1,
+            "seed_id": 1,
+            "source": "europepmc",
+            "direction": "forward",
+            "state": "incomplete",
+            "cursor": "{\"handle\": {\"key\": \"900000101\"}, \"next\": null, \"fetched\": 0, \"total\": null, \"truncated\": false, \"done\": true, \"pages\": 1}",
+            "total": null,
+            "fetched": 0,
+            "unique_count": 0,
+            "error": "来源未报告总数，无法核对覆盖。",
+            "finished_at": "2026-12-09 15:22:03",
+            "tracking_reason": "Original reason",
+            "seed_pmid": "900000101",
+            "seed_doi": null,
+            "seed_title": "Fixture seed 900000101"
+          },
+          {
+            "run_id": 1,
+            "seed_id": 1,
+            "source": "openalex",
+            "direction": "forward",
+            "state": "truncated",
+            "cursor": "{\"handle\": {\"key\": \"900000101\"}, \"next\": null, \"fetched\": 0, \"total\": 1001, \"truncated\": true, \"done\": true, \"pages\": 1}",
+            "total": 1001,
+            "fetched": 0,
+            "unique_count": 0,
+            "error": null,
+            "finished_at": "2026-12-09 15:22:03",
+            "tracking_reason": "Original reason",
+            "seed_pmid": "900000101",
+            "seed_doi": null,
+            "seed_title": "Fixture seed 900000101"
+          }
+        ],
+        "seeds": [
+          {
+            "id": 1,
+            "pmid": "900000101",
+            "doi": null,
+            "title": "Fixture seed 900000101",
+            "tracking_reason": "Original reason"
+          }
+        ]
+      },
+      "failed": {
+        "id": 2,
+        "version": 1,
+        "start": "2015-01-01",
+        "end": "2025-12-31",
+        "state": "failed",
+        "created_at": "2026-12-09 15:22:03",
+        "finished_at": "2026-12-09T15:22:03.392Z",
+        "candidates": 0,
+        "new_count": 0,
+        "conflict_count": 0,
+        "error": "2 组查询未完整成功，结果不完整。",
+        "scheduled_at": "2026-12-09T14:22:23.337+00:00",
+        "started_at": "2026-12-09T15:22:03.381Z",
+        "tasks": [
+          {
+            "run_id": 2,
+            "seed_id": 1,
+            "source": "europepmc",
+            "direction": "forward",
+            "state": "failed",
+            "cursor": null,
+            "total": null,
+            "fetched": 0,
+            "unique_count": 0,
+            "error": "fixture EPMC refusal",
+            "finished_at": "2026-12-09 15:22:03",
+            "tracking_reason": "Original reason",
+            "seed_pmid": "900000101",
+            "seed_doi": null,
+            "seed_title": "Fixture seed 900000101"
+          },
+          {
+            "run_id": 2,
+            "seed_id": 1,
+            "source": "openalex",
+            "direction": "forward",
+            "state": "failed",
+            "cursor": null,
+            "total": null,
+            "fetched": 0,
+            "unique_count": 0,
+            "error": "fixture OA refusal",
+            "finished_at": "2026-12-09 15:22:03",
+            "tracking_reason": "Original reason",
+            "seed_pmid": "900000101",
+            "seed_doi": null,
+            "seed_title": "Fixture seed 900000101"
+          }
+        ],
+        "seeds": [
+          {
+            "id": 1,
+            "pmid": "900000101",
+            "doi": null,
+            "title": "Fixture seed 900000101",
+            "tracking_reason": "Original reason"
+          }
+        ]
+      }
+    },
+    "offline_trial_entry": {
+      "seed_pmids": [
+        "42860401",
+        "43034047",
+        "43109530"
+      ],
+      "tracking_after_http_actions": [
+        0,
+        1
+      ],
+      "citation_runs": []
+    },
+    "failure_interruption_recovery_and_replay": {
+      "failed": {
+        "id": 1,
+        "version": 1,
+        "start": "2015-01-01",
+        "end": "2025-12-31",
+        "state": "partial",
+        "created_at": "2026-12-09 15:22:03",
+        "finished_at": "2026-12-09T15:22:04.009Z",
+        "candidates": 0,
+        "new_count": 0,
+        "conflict_count": 0,
+        "error": "1 组查询未完整成功，结果不完整。",
+        "scheduled_at": "2026-12-09T14:22:13.972+00:00",
+        "started_at": "2026-12-09T15:22:03.992Z",
+        "tasks": [
+          {
+            "run_id": 1,
+            "seed_id": 1,
+            "source": "europepmc",
+            "direction": "forward",
+            "state": "failed",
+            "cursor": "{\"handle\": {\"key\": \"900000101\"}, \"next\": 1, \"fetched\": 1, \"total\": 3, \"truncated\": false, \"done\": false, \"pages\": 1}",
+            "total": 3,
+            "fetched": 1,
+            "unique_count": 0,
+            "error": "fixture HTTP 503",
+            "finished_at": "2026-12-09 15:22:04",
+            "tracking_reason": "Original reason",
+            "seed_pmid": "900000101",
+            "seed_doi": null,
+            "seed_title": "Fixture seed 900000101"
+          },
+          {
+            "run_id": 1,
+            "seed_id": 1,
+            "source": "openalex",
+            "direction": "forward",
+            "state": "empty",
+            "cursor": "{\"handle\": {\"key\": \"900000101\"}, \"next\": null, \"fetched\": 0, \"total\": 0, \"truncated\": false, \"done\": true, \"pages\": 1}",
+            "total": 0,
+            "fetched": 0,
+            "unique_count": 0,
+            "error": null,
+            "finished_at": "2026-12-09 15:22:04",
+            "tracking_reason": "Original reason",
+            "seed_pmid": "900000101",
+            "seed_doi": null,
+            "seed_title": "Fixture seed 900000101"
+          }
+        ],
+        "seeds": [
+          {
+            "id": 1,
+            "pmid": "900000101",
+            "doi": null,
+            "title": "Fixture seed 900000101",
+            "tracking_reason": "Original reason"
+          }
+        ]
+      },
+      "process_exit_code": 73,
+      "interrupted": {
+        "id": 1,
+        "version": 1,
+        "start": "2015-01-01",
+        "end": "2025-12-31",
+        "state": "running",
+        "created_at": "2026-12-09 15:22:03",
+        "finished_at": null,
+        "candidates": 0,
+        "new_count": 0,
+        "conflict_count": 0,
+        "error": null,
+        "scheduled_at": "2026-12-09T14:22:13.972+00:00",
+        "started_at": "2026-12-09T15:22:03.992Z",
+        "tasks": [
+          {
+            "run_id": 1,
+            "seed_id": 1,
+            "source": "europepmc",
+            "direction": "forward",
+            "state": "running",
+            "cursor": "{\"handle\": {\"key\": \"900000101\"}, \"next\": 2, \"fetched\": 2, \"total\": 3, \"truncated\": false, \"done\": false, \"pages\": 2}",
+            "total": 3,
+            "fetched": 2,
+            "unique_count": 0,
+            "error": null,
+            "finished_at": null,
+            "tracking_reason": "Original reason",
+            "seed_pmid": "900000101",
+            "seed_doi": null,
+            "seed_title": "Fixture seed 900000101"
+          },
+          {
+            "run_id": 1,
+            "seed_id": 1,
+            "source": "openalex",
+            "direction": "forward",
+            "state": "empty",
+            "cursor": "{\"handle\": {\"key\": \"900000101\"}, \"next\": null, \"fetched\": 0, \"total\": 0, \"truncated\": false, \"done\": true, \"pages\": 1}",
+            "total": 0,
+            "fetched": 0,
+            "unique_count": 0,
+            "error": null,
+            "finished_at": "2026-12-09 15:22:04",
+            "tracking_reason": "Original reason",
+            "seed_pmid": "900000101",
+            "seed_doi": null,
+            "seed_title": "Fixture seed 900000101"
+          }
+        ],
+        "seeds": [
+          {
+            "id": 1,
+            "pmid": "900000101",
+            "doi": null,
+            "title": "Fixture seed 900000101",
+            "tracking_reason": "Original reason"
+          }
+        ]
+      },
+      "resumed_calls": [
+        [
+          "europepmc",
+          "900000101",
+          "forward",
+          2
+        ]
+      ],
+      "recovered": {
+        "id": 1,
+        "version": 1,
+        "start": "2015-01-01",
+        "end": "2025-12-31",
+        "state": "complete",
+        "created_at": "2026-12-09 15:22:03",
+        "finished_at": "2026-12-09T15:22:04.145Z",
+        "candidates": 3,
+        "new_count": 2,
+        "conflict_count": 0,
+        "error": null,
+        "scheduled_at": "2026-12-09T14:22:13.972+00:00",
+        "started_at": "2026-12-09T15:22:03.992Z",
+        "tasks": [
+          {
+            "run_id": 1,
+            "seed_id": 1,
+            "source": "europepmc",
+            "direction": "forward",
+            "state": "complete",
+            "cursor": "{\"handle\": {\"key\": \"900000101\"}, \"next\": null, \"fetched\": 3, \"total\": 3, \"truncated\": false, \"done\": true, \"pages\": 3}",
+            "total": 3,
+            "fetched": 3,
+            "unique_count": 3,
+            "error": null,
+            "finished_at": "2026-12-09 15:22:04",
+            "tracking_reason": "Original reason",
+            "seed_pmid": "900000101",
+            "seed_doi": null,
+            "seed_title": "Fixture seed 900000101"
+          },
+          {
+            "run_id": 1,
+            "seed_id": 1,
+            "source": "openalex",
+            "direction": "forward",
+            "state": "empty",
+            "cursor": "{\"handle\": {\"key\": \"900000101\"}, \"next\": null, \"fetched\": 0, \"total\": 0, \"truncated\": false, \"done\": true, \"pages\": 1}",
+            "total": 0,
+            "fetched": 0,
+            "unique_count": 0,
+            "error": null,
+            "finished_at": "2026-12-09 15:22:04",
+            "tracking_reason": "Original reason",
+            "seed_pmid": "900000101",
+            "seed_doi": null,
+            "seed_title": "Fixture seed 900000101"
+          }
+        ],
+        "seeds": [
+          {
+            "id": 1,
+            "pmid": "900000101",
+            "doi": null,
+            "title": "Fixture seed 900000101",
+            "tracking_reason": "Original reason"
+          }
+        ]
+      },
+      "rerun": {
+        "id": 2,
+        "version": 1,
+        "start": "2015-01-01",
+        "end": "2025-12-31",
+        "state": "complete",
+        "created_at": "2026-12-09 15:22:04",
+        "finished_at": "2026-12-09T15:22:04.175Z",
+        "candidates": 3,
+        "new_count": 0,
+        "conflict_count": 0,
+        "error": null,
+        "scheduled_at": "2026-12-09T14:22:23.972+00:00",
+        "started_at": "2026-12-09T15:22:04.151Z",
+        "tasks": [
+          {
+            "run_id": 2,
+            "seed_id": 1,
+            "source": "europepmc",
+            "direction": "forward",
+            "state": "complete",
+            "cursor": "{\"handle\": {\"key\": \"900000101\"}, \"next\": null, \"fetched\": 3, \"total\": 3, \"truncated\": false, \"done\": true, \"pages\": 3}",
+            "total": 3,
+            "fetched": 3,
+            "unique_count": 3,
+            "error": null,
+            "finished_at": "2026-12-09 15:22:04",
+            "tracking_reason": "Original reason",
+            "seed_pmid": "900000101",
+            "seed_doi": null,
+            "seed_title": "Fixture seed 900000101"
+          },
+          {
+            "run_id": 2,
+            "seed_id": 1,
+            "source": "openalex",
+            "direction": "forward",
+            "state": "empty",
+            "cursor": "{\"handle\": {\"key\": \"900000101\"}, \"next\": null, \"fetched\": 0, \"total\": 0, \"truncated\": false, \"done\": true, \"pages\": 1}",
+            "total": 0,
+            "fetched": 0,
+            "unique_count": 0,
+            "error": null,
+            "finished_at": "2026-12-09 15:22:04",
+            "tracking_reason": "Original reason",
+            "seed_pmid": "900000101",
+            "seed_doi": null,
+            "seed_title": "Fixture seed 900000101"
+          }
+        ],
+        "seeds": [
+          {
+            "id": 1,
+            "pmid": "900000101",
+            "doi": null,
+            "title": "Fixture seed 900000101",
+            "tracking_reason": "Original reason"
+          }
+        ]
+      },
+      "manual_revision": {
+        "id": 1,
+        "work_id": 1,
+        "origin_id": 1,
+        "version": 1,
+        "tier": "background",
+        "reason": "Fixture manual revision",
+        "active": 1,
+        "created_at": "2026-12-09 15:22:03"
+      },
+      "reading_decision": "included"
+    },
+    "resume_frozen_round_from_trial_entry": {
+      "failed": {
+        "id": 1,
+        "version": 1,
+        "start": "2015-01-01",
+        "end": "2025-12-31",
+        "state": "failed",
+        "created_at": "2026-12-09 15:22:04",
+        "finished_at": "2026-12-09T15:22:04.211Z",
+        "candidates": 0,
+        "new_count": 0,
+        "conflict_count": 0,
+        "error": "2 组查询未完整成功，结果不完整。",
+        "scheduled_at": "2026-12-09T14:22:14.197+00:00",
+        "started_at": "2026-12-09T15:22:04.203Z",
+        "tasks": [
+          {
+            "run_id": 1,
+            "seed_id": 1,
+            "source": "europepmc",
+            "direction": "forward",
+            "state": "failed",
+            "cursor": null,
+            "total": null,
+            "fetched": 0,
+            "unique_count": 0,
+            "error": "来源未收录该种子",
+            "finished_at": "2026-12-09 15:22:04",
+            "tracking_reason": "Original reason",
+            "seed_pmid": "900000101",
+            "seed_doi": null,
+            "seed_title": "Fixture seed 900000101"
+          },
+          {
+            "run_id": 1,
+            "seed_id": 1,
+            "source": "openalex",
+            "direction": "forward",
+            "state": "failed",
+            "cursor": null,
+            "total": null,
+            "fetched": 0,
+            "unique_count": 0,
+            "error": "来源未收录该种子",
+            "finished_at": "2026-12-09 15:22:04",
+            "tracking_reason": "Original reason",
+            "seed_pmid": "900000101",
+            "seed_doi": null,
+            "seed_title": "Fixture seed 900000101"
+          }
+        ],
+        "seeds": [
+          {
+            "id": 1,
+            "pmid": "900000101",
+            "doi": null,
+            "title": "Fixture seed 900000101",
+            "tracking_reason": "Original reason"
+          }
+        ]
+      },
+      "resumed": {
+        "issue": "https://github.com/bioinfo-truth/research-radar/issues/19",
+        "archive": "https://github.com/bioinfo-truth/research-radar/issues/13#issuecomment-7544251458",
+        "timer_started_at": "2026-12-09T15:22:04.265222+00:00",
+        "interval_seconds": 10,
+        "python": "3.14.4",
+        "sqlite": "3.46.1",
+        "environment": "Linux x86_64",
+        "baseline": {
+          "topic_candidates": 0,
+          "citation_candidates": 0,
+          "unique_works": 0
+        },
+        "run": {
+          "id": 1,
+          "version": 1,
+          "start": "2015-01-01",
+          "end": "2025-12-31",
+          "state": "complete",
+          "created_at": "2026-12-09 15:22:04",
+          "finished_at": "2026-12-09T15:22:04.284Z",
+          "candidates": 0,
+          "new_count": 0,
+          "conflict_count": 0,
+          "error": null,
+          "scheduled_at": "2026-12-09T14:22:14.197+00:00",
+          "started_at": "2026-12-09T15:22:04.203Z",
+          "tasks": [
+            {
+              "run_id": 1,
+              "seed_id": 1,
+              "source": "europepmc",
+              "direction": "forward",
+              "state": "empty",
+              "cursor": "{\"handle\": {\"key\": \"900000101\"}, \"next\": null, \"fetched\": 0, \"total\": 0, \"truncated\": false, \"done\": true, \"pages\": 1}",
+              "total": 0,
+              "fetched": 0,
+              "unique_count": 0,
+              "error": null,
+              "finished_at": "2026-12-09 15:22:04",
+              "tracking_reason": "Original reason",
+              "seed_pmid": "900000101",
+              "seed_doi": null,
+              "seed_title": "Fixture seed 900000101"
+            },
+            {
+              "run_id": 1,
+              "seed_id": 1,
+              "source": "openalex",
+              "direction": "forward",
+              "state": "empty",
+              "cursor": "{\"handle\": {\"key\": \"900000101\"}, \"next\": null, \"fetched\": 0, \"total\": 0, \"truncated\": false, \"done\": true, \"pages\": 1}",
+              "total": 0,
+              "fetched": 0,
+              "unique_count": 0,
+              "error": null,
+              "finished_at": "2026-12-09 15:22:04",
+              "tracking_reason": "Original reason",
+              "seed_pmid": "900000101",
+              "seed_doi": null,
+              "seed_title": "Fixture seed 900000101"
+            }
+          ],
+          "seeds": [
+            {
+              "id": 1,
+              "pmid": "900000101",
+              "doi": null,
+              "title": "Fixture seed 900000101",
+              "tracking_reason": "Original reason"
+            }
+          ]
+        }
+      }
+    },
+    "busy_topic_worker": {
+      "due_during_topic_query": "2026-12-09T15:22:05.306+00:00",
+      "finished": {
+        "id": 1,
+        "version": 1,
+        "start": "2015-01-01",
+        "end": "2025-12-31",
+        "state": "complete",
+        "created_at": "2026-12-09 15:22:05",
+        "finished_at": "2026-12-09T15:22:05.373Z",
+        "candidates": 0,
+        "new_count": 0,
+        "conflict_count": 0,
+        "error": null,
+        "scheduled_at": "2026-12-09T15:22:05.306+00:00",
+        "started_at": "2026-12-09T15:22:05.354Z",
+        "tasks": [
+          {
+            "run_id": 1,
+            "seed_id": 1,
+            "source": "europepmc",
+            "direction": "forward",
+            "state": "empty",
+            "cursor": "{\"handle\": {\"key\": \"900000101\"}, \"next\": null, \"fetched\": 0, \"total\": 0, \"truncated\": false, \"done\": true, \"pages\": 1}",
+            "total": 0,
+            "fetched": 0,
+            "unique_count": 0,
+            "error": null,
+            "finished_at": "2026-12-09 15:22:05",
+            "tracking_reason": "Original reason",
+            "seed_pmid": "900000101",
+            "seed_doi": null,
+            "seed_title": "Fixture seed 900000101"
+          },
+          {
+            "run_id": 1,
+            "seed_id": 1,
+            "source": "openalex",
+            "direction": "forward",
+            "state": "empty",
+            "cursor": "{\"handle\": {\"key\": \"900000101\"}, \"next\": null, \"fetched\": 0, \"total\": 0, \"truncated\": false, \"done\": true, \"pages\": 1}",
+            "total": 0,
+            "fetched": 0,
+            "unique_count": 0,
+            "error": null,
+            "finished_at": "2026-12-09 15:22:05",
+            "tracking_reason": "Original reason",
+            "seed_pmid": "900000101",
+            "seed_doi": null,
+            "seed_title": "Fixture seed 900000101"
+          }
+        ],
+        "seeds": [
+          {
+            "id": 1,
+            "pmid": "900000101",
+            "doi": null,
+            "title": "Fixture seed 900000101",
+            "tracking_reason": "Original reason"
+          }
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,634 @@
+{
+  "audit": [
+    {
+      "details": {
+        "count": 10001,
+        "covered_until": "2025-02-05"
+      },
+      "event": "complete",
+      "subject": "split"
+    },
+    {
+      "details": {
+        "count": 10001
+      },
+      "event": "replay",
+      "subject": "split"
+    },
+    {
+      "details": {
+        "reason": "saturated_day",
+        "window": [
+          "2025-03-01",
+          "2025-03-03"
+        ]
+      },
+      "event": "incomplete",
+      "subject": "unsplittable"
+    },
+    {
+      "details": {
+        "reason": "saturated_day",
+        "window": [
+          "2025-03-09",
+          "2025-03-10"
+        ]
+      },
+      "event": "incomplete",
+      "subject": "exact_cap"
+    },
+    {
+      "details": {
+        "reason": "count_drift",
+        "window": [
+          "2025-04-01",
+          "2025-04-02"
+        ]
+      },
+      "event": "incomplete",
+      "subject": "drift"
+    },
+    {
+      "details": {
+        "reason": "truncated_page",
+        "window": [
+          "2025-04-04",
+          "2025-04-05"
+        ]
+      },
+      "event": "incomplete",
+      "subject": "truncated"
+    },
+    {
+      "details": {
+        "reason": "duplicate_across_windows",
+        "window": [
+          "2025-05-01",
+          "2025-05-03"
+        ]
+      },
+      "event": "incomplete",
+      "subject": "overlap"
+    },
+    {
+      "details": {
+        "reason": "before_commit",
+        "window": [
+          "2025-06-01",
+          "2025-06-02"
+        ]
+      },
+      "event": "incomplete",
+      "subject": "transaction"
+    },
+    {
+      "details": {
+        "count": 3,
+        "covered_until": "2025-06-02"
+      },
+      "event": "complete",
+      "subject": "transaction"
+    },
+    {
+      "details": {
+        "count": 3
+      },
+      "event": "replay",
+      "subject": "transaction"
+    }
+  ],
+  "cases": {
+    "drift": {
+      "after": {
+        "count": 0,
+        "covered_until": "2025-04-01",
+        "generation": 0,
+        "ids_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+      },
+      "before": {
+        "count": 0,
+        "covered_until": "2025-04-01",
+        "generation": 0,
+        "ids_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+      },
+      "trial": {
+        "leaves": [],
+        "outcome": "incomplete",
+        "reason": "count_drift",
+        "requests": [
+          {
+            "count": 5,
+            "offset": 0,
+            "query": "public park bridge catalog AND 2025/04/01:2025/04/01[crdt]",
+            "returned": 2,
+            "sha256": "a9a1d685a95d6fc316fe97da16cea1ecedb5a6fab497d23b55863350e9303334"
+          },
+          {
+            "count": 6,
+            "offset": 2,
+            "query": "public park bridge catalog AND 2025/04/01:2025/04/01[crdt]",
+            "returned": 2,
+            "sha256": "96c42481a085463517cdc5c4f210ada73215b7d76ff479bfe4db93ecbee5b6e4"
+          }
+        ],
+        "splits": []
+      }
+    },
+    "exact_cap": {
+      "after": {
+        "count": 0,
+        "covered_until": "2025-03-09",
+        "generation": 0,
+        "ids_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+      },
+      "before": {
+        "count": 0,
+        "covered_until": "2025-03-09",
+        "generation": 0,
+        "ids_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+      },
+      "trial": {
+        "leaves": [],
+        "outcome": "incomplete",
+        "reason": "saturated_day",
+        "requests": [
+          {
+            "count": 10000,
+            "offset": 0,
+            "query": "public park bridge catalog AND 2025/03/09:2025/03/09[crdt]",
+            "returned": 2000,
+            "sha256": "b43c7aeb33652507df07ed978f5d7966de6b89168d610b160cc80ec38e0334a1"
+          }
+        ],
+        "splits": [
+          [
+            "2025-03-09",
+            "2025-03-10"
+          ]
+        ]
+      }
+    },
+    "overlap": {
+      "after": {
+        "count": 0,
+        "covered_until": "2025-05-01",
+        "generation": 0,
+        "ids_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+      },
+      "before": {
+        "count": 0,
+        "covered_until": "2025-05-01",
+        "generation": 0,
+        "ids_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+      },
+      "trial": {
+        "leaves": [
+          {
+            "complete_count": 6000,
+            "window": [
+              "2025-05-01",
+              "2025-05-02"
+            ]
+          },
+          {
+            "complete_count": 6000,
+            "window": [
+              "2025-05-02",
+              "2025-05-03"
+            ]
+          }
+        ],
+        "outcome": "incomplete",
+        "reason": "duplicate_across_windows",
+        "requests": [
+          {
+            "count": 10000,
+            "offset": 0,
+            "query": "public park bridge catalog AND 2025/05/01:2025/05/02[crdt]",
+            "returned": 2000,
+            "sha256": "3534eeeca48c2221713bb4ad766f75429cf17f08d5750e5788bb4e980e75eabc"
+          },
+          {
+            "count": 6000,
+            "offset": 0,
+            "query": "public park bridge catalog AND 2025/05/01:2025/05/01[crdt]",
+            "returned": 2000,
+            "sha256": "14c081135b03ee922c52e13fd3fd257b1a42ea89bec2c78d0ca4fb2d89e8572d"
+          },
+          {
+            "count": 6000,
+            "offset": 2000,
+            "query": "public park bridge catalog AND 2025/05/01:2025/05/01[crdt]",
+            "returned": 2000,
+            "sha256": "6f5625550a7d972f081687f17648e09894dbbbac74ee788f12325feebd0c27e1"
+          },
+          {
+            "count": 6000,
+            "offset": 4000,
+            "query": "public park bridge catalog AND 2025/05/01:2025/05/01[crdt]",
+            "returned": 2000,
+            "sha256": "ce205fec91697596dc04f843569aa8f7fcd2b3cfa150718c367457faef258934"
+          },
+          {
+            "count": 6000,
+            "offset": 0,
+            "query": "public park bridge catalog AND 2025/05/02:2025/05/02[crdt]",
+            "returned": 2000,
+            "sha256": "5000804544949270cbf743f53b54b7f6829e869b9e1a2bbc41551e9931847ca2"
+          },
+          {
+            "count": 6000,
+            "offset": 2000,
+            "query": "public park bridge catalog AND 2025/05/02:2025/05/02[crdt]",
+            "returned": 2000,
+            "sha256": "252124bb333592bd01f1e1a6cbb7553c061d4e8704728814747bc83b0868b25d"
+          },
+          {
+            "count": 6000,
+            "offset": 4000,
+            "query": "public park bridge catalog AND 2025/05/02:2025/05/02[crdt]",
+            "returned": 2000,
+            "sha256": "f4864aef290fd6088c353589bba5b7ce24ee4b314632100be64474c1c9c95482"
+          }
+        ],
+        "splits": [
+          [
+            "2025-05-01",
+            "2025-05-03"
+          ]
+        ]
+      }
+    },
+    "split": {
+      "after": {
+        "count": 10001,
+        "covered_until": "2025-02-05",
+        "generation": 1,
+        "ids_sha256": "51c6607a64efb288764e6da7fabf36959bff0fa578dd58e8f1b5593cdaae65a6"
+      },
+      "before": {
+        "count": 0,
+        "covered_until": "2025-02-01",
+        "generation": 0,
+        "ids_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+      },
+      "replay": {
+        "leaves": [
+          {
+            "complete_count": 6000,
+            "window": [
+              "2025-02-01",
+              "2025-02-03"
+            ]
+          },
+          {
+            "complete_count": 4001,
+            "window": [
+              "2025-02-03",
+              "2025-02-05"
+            ]
+          }
+        ],
+        "outcome": "complete",
+        "requests": [
+          {
+            "count": 10000,
+            "offset": 0,
+            "query": "public park bridge catalog AND 2025/02/01:2025/02/04[crdt]",
+            "returned": 2000,
+            "sha256": "c7783229d51db012449c6b1cb9287064de22e2e6300b63ba718be64b39863a9c"
+          },
+          {
+            "count": 6000,
+            "offset": 0,
+            "query": "public park bridge catalog AND 2025/02/01:2025/02/02[crdt]",
+            "returned": 2000,
+            "sha256": "f4f250b5d5c3616c450e8ddff5088c1a24473061080ec9da7d3f5ceeebffa950"
+          },
+          {
+            "count": 6000,
+            "offset": 2000,
+            "query": "public park bridge catalog AND 2025/02/01:2025/02/02[crdt]",
+            "returned": 2000,
+            "sha256": "ab45d7c5a5f5352148e935bcfd9e7dd1ba3a5cd1395663c7d3073ee471f74685"
+          },
+          {
+            "count": 6000,
+            "offset": 4000,
+            "query": "public park bridge catalog AND 2025/02/01:2025/02/02[crdt]",
+            "returned": 2000,
+            "sha256": "8019ba0bd533ff35a033136596174b45c9a5fd8ca69576fbd3dcd969bcc36d3e"
+          },
+          {
+            "count": 4001,
+            "offset": 0,
+            "query": "public park bridge catalog AND 2025/02/03:2025/02/04[crdt]",
+            "returned": 2000,
+            "sha256": "e72d5d81696a8d9ce2f6fddf567e81661901726fcd77b98daabaa17eb794ce9a"
+          },
+          {
+            "count": 4001,
+            "offset": 2000,
+            "query": "public park bridge catalog AND 2025/02/03:2025/02/04[crdt]",
+            "returned": 2000,
+            "sha256": "c1d8506489909623ecd7ffe4026351236a2be64f8521a84270281413f6001de7"
+          },
+          {
+            "count": 4001,
+            "offset": 4000,
+            "query": "public park bridge catalog AND 2025/02/03:2025/02/04[crdt]",
+            "returned": 1,
+            "sha256": "b35c8b10684d63e32e9c51f570ce39793c7f264ae0f5db5657e552d78919e045"
+          }
+        ],
+        "splits": [
+          [
+            "2025-02-01",
+            "2025-02-05"
+          ]
+        ]
+      },
+      "trial": {
+        "leaves": [
+          {
+            "complete_count": 6000,
+            "window": [
+              "2025-02-01",
+              "2025-02-03"
+            ]
+          },
+          {
+            "complete_count": 4001,
+            "window": [
+              "2025-02-03",
+              "2025-02-05"
+            ]
+          }
+        ],
+        "outcome": "complete",
+        "requests": [
+          {
+            "count": 10000,
+            "offset": 0,
+            "query": "public park bridge catalog AND 2025/02/01:2025/02/04[crdt]",
+            "returned": 2000,
+            "sha256": "c7783229d51db012449c6b1cb9287064de22e2e6300b63ba718be64b39863a9c"
+          },
+          {
+            "count": 6000,
+            "offset": 0,
+            "query": "public park bridge catalog AND 2025/02/01:2025/02/02[crdt]",
+            "returned": 2000,
+            "sha256": "f4f250b5d5c3616c450e8ddff5088c1a24473061080ec9da7d3f5ceeebffa950"
+          },
+          {
+            "count": 6000,
+            "offset": 2000,
+            "query": "public park bridge catalog AND 2025/02/01:2025/02/02[crdt]",
+            "returned": 2000,
+            "sha256": "ab45d7c5a5f5352148e935bcfd9e7dd1ba3a5cd1395663c7d3073ee471f74685"
+          },
+          {
+            "count": 6000,
+            "offset": 4000,
+            "query": "public park bridge catalog AND 2025/02/01:2025/02/02[crdt]",
+            "returned": 2000,
+            "sha256": "8019ba0bd533ff35a033136596174b45c9a5fd8ca69576fbd3dcd969bcc36d3e"
+          },
+          {
+            "count": 4001,
+            "offset": 0,
+            "query": "public park bridge catalog AND 2025/02/03:2025/02/04[crdt]",
+            "returned": 2000,
+            "sha256": "e72d5d81696a8d9ce2f6fddf567e81661901726fcd77b98daabaa17eb794ce9a"
+          },
+          {
+            "count": 4001,
+            "offset": 2000,
+            "query": "public park bridge catalog AND 2025/02/03:2025/02/04[crdt]",
+            "returned": 2000,
+            "sha256": "c1d8506489909623ecd7ffe4026351236a2be64f8521a84270281413f6001de7"
+          },
+          {
+            "count": 4001,
+            "offset": 4000,
+            "query": "public park bridge catalog AND 2025/02/03:2025/02/04[crdt]",
+            "returned": 1,
+            "sha256": "b35c8b10684d63e32e9c51f570ce39793c7f264ae0f5db5657e552d78919e045"
+          }
+        ],
+        "splits": [
+          [
+            "2025-02-01",
+            "2025-02-05"
+          ]
+        ]
+      }
+    },
+    "transaction": {
+      "after": {
+        "count": 0,
+        "covered_until": "2025-06-01",
+        "generation": 0,
+        "ids_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+      },
+      "after_resume": {
+        "count": 3,
+        "covered_until": "2025-06-02",
+        "generation": 1,
+        "ids_sha256": "bc41a54c3ca27636658f00f88d83f5a828773ac7a080d079297f83c81db9f187"
+      },
+      "before": {
+        "count": 0,
+        "covered_until": "2025-06-01",
+        "generation": 0,
+        "ids_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+      },
+      "replay": {
+        "leaves": [
+          {
+            "complete_count": 3,
+            "window": [
+              "2025-06-01",
+              "2025-06-02"
+            ]
+          }
+        ],
+        "outcome": "complete",
+        "requests": [
+          {
+            "count": 3,
+            "offset": 0,
+            "query": "public park bridge catalog AND 2025/06/01:2025/06/01[crdt]",
+            "returned": 2,
+            "sha256": "1d8a6fdae7751b876296b47a9f5eea04794ce85f26b620826de787d31cd26ecb"
+          },
+          {
+            "count": 3,
+            "offset": 2,
+            "query": "public park bridge catalog AND 2025/06/01:2025/06/01[crdt]",
+            "returned": 1,
+            "sha256": "cd01ed594f9b47ab00a17897fef3d116a19d940e7d288bdfe4829936b96c3ac6"
+          }
+        ],
+        "splits": []
+      },
+      "resume": {
+        "leaves": [
+          {
+            "complete_count": 3,
+            "window": [
+              "2025-06-01",
+              "2025-06-02"
+            ]
+          }
+        ],
+        "outcome": "complete",
+        "requests": [
+          {
+            "count": 3,
+            "offset": 0,
+            "query": "public park bridge catalog AND 2025/06/01:2025/06/01[crdt]",
+            "returned": 2,
+            "sha256": "1d8a6fdae7751b876296b47a9f5eea04794ce85f26b620826de787d31cd26ecb"
+          },
+          {
+            "count": 3,
+            "offset": 2,
+            "query": "public park bridge catalog AND 2025/06/01:2025/06/01[crdt]",
+            "returned": 1,
+            "sha256": "cd01ed594f9b47ab00a17897fef3d116a19d940e7d288bdfe4829936b96c3ac6"
+          }
+        ],
+        "splits": []
+      },
+      "trial": {
+        "leaves": [
+          {
+            "complete_count": 3,
+            "window": [
+              "2025-06-01",
+              "2025-06-02"
+            ]
+          }
+        ],
+        "outcome": "incomplete",
+        "reason": "before_commit",
+        "requests": [
+          {
+            "count": 3,
+            "offset": 0,
+            "query": "public park bridge catalog AND 2025/06/01:2025/06/01[crdt]",
+            "returned": 2,
+            "sha256": "1d8a6fdae7751b876296b47a9f5eea04794ce85f26b620826de787d31cd26ecb"
+          },
+          {
+            "count": 3,
+            "offset": 2,
+            "query": "public park bridge catalog AND 2025/06/01:2025/06/01[crdt]",
+            "returned": 1,
+            "sha256": "cd01ed594f9b47ab00a17897fef3d116a19d940e7d288bdfe4829936b96c3ac6"
+          }
+        ],
+        "splits": []
+      }
+    },
+    "truncated": {
+      "after": {
+        "count": 0,
+        "covered_until": "2025-04-04",
+        "generation": 0,
+        "ids_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+      },
+      "before": {
+        "count": 0,
+        "covered_until": "2025-04-04",
+        "generation": 0,
+        "ids_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+      },
+      "trial": {
+        "leaves": [],
+        "outcome": "incomplete",
+        "reason": "truncated_page",
+        "requests": [
+          {
+            "count": 5,
+            "offset": 0,
+            "query": "public park bridge catalog AND 2025/04/04:2025/04/04[crdt]",
+            "returned": 2,
+            "sha256": "a1b6fe13752ff2a055290abb6e567c9e03a3f00eb7b8c5c6b2697955f379bcad"
+          },
+          {
+            "count": 5,
+            "offset": 2,
+            "query": "public park bridge catalog AND 2025/04/04:2025/04/04[crdt]",
+            "returned": 1,
+            "sha256": "8cdc8e53cc9fb9571178da8fca1aafa8e179fff6f001b0167c5a373a6b54de87"
+          }
+        ],
+        "splits": []
+      }
+    },
+    "unsplittable": {
+      "after": {
+        "count": 0,
+        "covered_until": "2025-03-01",
+        "generation": 0,
+        "ids_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+      },
+      "before": {
+        "count": 0,
+        "covered_until": "2025-03-01",
+        "generation": 0,
+        "ids_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+      },
+      "trial": {
+        "leaves": [
+          {
+            "complete_count": 2,
+            "window": [
+              "2025-03-01",
+              "2025-03-02"
+            ]
+          }
+        ],
+        "outcome": "incomplete",
+        "reason": "saturated_day",
+        "requests": [
+          {
+            "count": 10000,
+            "offset": 0,
+            "query": "public park bridge catalog AND 2025/03/01:2025/03/02[crdt]",
+            "returned": 2000,
+            "sha256": "83021829b9cb3f37773557d5e93afaf6c8ae0785d5c4d0e67a8411f684553ebe"
+          },
+          {
+            "count": 2,
+            "offset": 0,
+            "query": "public park bridge catalog AND 2025/03/01:2025/03/01[crdt]",
+            "returned": 2,
+            "sha256": "73b3b6753bbea43fc43910458dca4a04d9699641406f75d229582ee1b6456bde"
+          },
+          {
+            "count": 10000,
+            "offset": 0,
+            "query": "public park bridge catalog AND 2025/03/02:2025/03/02[crdt]",
+            "returned": 2000,
+            "sha256": "af3c7021336f2165cf5205e7e5db58ea3fe395b762f3db0ef85c47bd24acadc4"
+          }
+        ],
+        "splits": [
+          [
+            "2025-03-01",
+            "2025-03-03"
+          ],
+          [
+            "2025-03-02",
+            "2025-03-03"
+          ]
+        ]
+      }
+    }
+  },
+  "live_api_requests": 0
+}

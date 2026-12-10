@@ -1,0 +1,13 @@
+{
+  "case": "two",
+  "cleanup": {
+    "resources_created": false,
+    "status": "not_applicable"
+  },
+  "correctness": "missing",
+  "execution": "blocked",
+  "failures": [],
+  "frozen_commit": "f518e41e74f8e3ac460764e9d6b050e89f2c130f9945d3f7ab5548cb28d3ee9d",
+  "repeat": 1,
+  "timing": "missing"
+}

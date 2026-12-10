@@ -1,0 +1,32 @@
+{
+  "absent_due_days": [
+    "2025-01-06",
+    "2025-01-07"
+  ],
+  "observed_utc": "2026-12-08T10:50:55.294+00:00",
+  "persisted_windows": [
+    {
+      "attempts": 1,
+      "due_day": "2025-01-05",
+      "result": {
+        "end": "2025-01-05",
+        "lane": "incremental",
+        "sources": {
+          "europe_pmc": {
+            "committed_pages": 2,
+            "duplicate_pages": 0,
+            "resumed_at": 0
+          },
+          "pubmed": {
+            "committed_pages": 2,
+            "duplicate_pages": 0,
+            "resumed_at": 0
+          }
+        },
+        "start": "2025-01-03"
+      },
+      "retry_on": null,
+      "status": "complete"
+    }
+  ]
+}

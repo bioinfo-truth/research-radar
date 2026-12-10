@@ -1,0 +1,245 @@
+{
+  "cases": {
+    "lost_basic": {
+      "receipt": null,
+      "receiver_attempts": [
+        {
+          "attempt": 1,
+          "outcome": "accepted_response_lost",
+          "wire_key": null
+        }
+      ],
+      "receiver_deliveries": [
+        {
+          "receipt": "accepted-lost_basic-1",
+          "wire_key": null
+        }
+      ],
+      "sender_attempts": [
+        {
+          "attempt": 1,
+          "classification": "unconfirmed",
+          "receipt": null
+        }
+      ],
+      "state": "pending_confirmation"
+    },
+    "lost_key": {
+      "receipt": "accepted-lost_key-1",
+      "receiver_attempts": [
+        {
+          "attempt": 1,
+          "outcome": "accepted_response_lost",
+          "wire_key": "fixture-lost_key"
+        },
+        {
+          "attempt": 2,
+          "outcome": "duplicate_acknowledged",
+          "wire_key": "fixture-lost_key"
+        }
+      ],
+      "receiver_deliveries": [
+        {
+          "receipt": "accepted-lost_key-1",
+          "wire_key": "fixture-lost_key"
+        }
+      ],
+      "sender_attempts": [
+        {
+          "attempt": 1,
+          "classification": "unconfirmed",
+          "receipt": null
+        },
+        {
+          "attempt": 2,
+          "classification": "acknowledged",
+          "receipt": "accepted-lost_key-1"
+        }
+      ],
+      "state": "delivered"
+    },
+    "reject_basic": {
+      "receipt": "accepted-reject_basic-2",
+      "receiver_attempts": [
+        {
+          "attempt": 1,
+          "outcome": "explicit_reject",
+          "wire_key": null
+        },
+        {
+          "attempt": 2,
+          "outcome": "accepted",
+          "wire_key": null
+        }
+      ],
+      "receiver_deliveries": [
+        {
+          "receipt": "accepted-reject_basic-2",
+          "wire_key": null
+        }
+      ],
+      "sender_attempts": [
+        {
+          "attempt": 1,
+          "classification": "rejected",
+          "receipt": null
+        },
+        {
+          "attempt": 2,
+          "classification": "acknowledged",
+          "receipt": "accepted-reject_basic-2"
+        }
+      ],
+      "state": "delivered"
+    },
+    "reject_key": {
+      "receipt": "accepted-reject_key-2",
+      "receiver_attempts": [
+        {
+          "attempt": 1,
+          "outcome": "explicit_reject",
+          "wire_key": "fixture-reject_key"
+        },
+        {
+          "attempt": 2,
+          "outcome": "accepted",
+          "wire_key": "fixture-reject_key"
+        }
+      ],
+      "receiver_deliveries": [
+        {
+          "receipt": "accepted-reject_key-2",
+          "wire_key": "fixture-reject_key"
+        }
+      ],
+      "sender_attempts": [
+        {
+          "attempt": 1,
+          "classification": "rejected",
+          "receipt": null
+        },
+        {
+          "attempt": 2,
+          "classification": "acknowledged",
+          "receipt": "accepted-reject_key-2"
+        }
+      ],
+      "state": "delivered"
+    }
+  },
+  "duplicate_tick_unchanged": true,
+  "sender_audit": [
+    {
+      "details": {
+        "attempt": 1
+      },
+      "event": "attempt",
+      "subject": "reject_key"
+    },
+    {
+      "details": {
+        "attempt": 1,
+        "receipt": null,
+        "state": "retryable"
+      },
+      "event": "rejected",
+      "subject": "reject_key"
+    },
+    {
+      "details": {
+        "attempt": 1
+      },
+      "event": "attempt",
+      "subject": "reject_basic"
+    },
+    {
+      "details": {
+        "attempt": 1,
+        "receipt": null,
+        "state": "retryable"
+      },
+      "event": "rejected",
+      "subject": "reject_basic"
+    },
+    {
+      "details": {
+        "attempt": 1
+      },
+      "event": "attempt",
+      "subject": "lost_key"
+    },
+    {
+      "details": {
+        "attempt": 1,
+        "receipt": null,
+        "state": "pending_confirmation"
+      },
+      "event": "unconfirmed",
+      "subject": "lost_key"
+    },
+    {
+      "details": {
+        "attempt": 1
+      },
+      "event": "attempt",
+      "subject": "lost_basic"
+    },
+    {
+      "details": {
+        "attempt": 1,
+        "receipt": null,
+        "state": "pending_confirmation"
+      },
+      "event": "unconfirmed",
+      "subject": "lost_basic"
+    },
+    {
+      "details": {
+        "attempt": 2
+      },
+      "event": "attempt",
+      "subject": "reject_key"
+    },
+    {
+      "details": {
+        "attempt": 2,
+        "receipt": "accepted-reject_key-2",
+        "state": "delivered"
+      },
+      "event": "acknowledged",
+      "subject": "reject_key"
+    },
+    {
+      "details": {
+        "attempt": 2
+      },
+      "event": "attempt",
+      "subject": "reject_basic"
+    },
+    {
+      "details": {
+        "attempt": 2,
+        "receipt": "accepted-reject_basic-2",
+        "state": "delivered"
+      },
+      "event": "acknowledged",
+      "subject": "reject_basic"
+    },
+    {
+      "details": {
+        "attempt": 2
+      },
+      "event": "attempt",
+      "subject": "lost_key"
+    },
+    {
+      "details": {
+        "attempt": 2,
+        "receipt": "accepted-lost_key-1",
+        "state": "delivered"
+      },
+      "event": "acknowledged",
+      "subject": "lost_key"
+    }
+  ]
+}

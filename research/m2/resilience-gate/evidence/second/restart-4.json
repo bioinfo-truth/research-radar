@@ -1,0 +1,6 @@
+{
+  "boot_count": 4,
+  "purpose": "post-recovery idempotence",
+  "same_snapshot": true,
+  "sha256": "e87bc048904d3afb92873a9002f044ca00429d119e47ce56e3a3fefd18b5b4eb"
+}

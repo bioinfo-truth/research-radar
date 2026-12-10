@@ -1,0 +1,42 @@
+{
+  "revision": 1,
+  "base_m1": "d42460818841d10b31f27b66c4deedf379d3afeb9d9f11cef85cb895e47ad42e",
+  "versions": {
+    "python": "3.12.11",
+    "python_image": "sha256:519591d6871b7bc437060736b9f7456b8731f1499a57e22e6c285135ae657bf7",
+    "postgresql": "17.5",
+    "postgres_image": "sha256:6567bca8d7bc8c82c5922425a0baee57be8402df92bae5eacad5f01ae9544daa",
+    "temporal": "1.29.7",
+    "temporal_image": "sha256:f14912b699cf73015ad5c4fc18d522d4b014db90e794039214dfb7c022c2644f",
+    "temporal_sdk": "1.15.0"
+  },
+  "schedule": {
+    "first_due": "2025-01-05",
+    "interrupted": "2025-01-06",
+    "restart_clock": "2025-01-08",
+    "pending_retry_available": "2025-01-07",
+    "expected_attempts": {"2025-01-05": 1, "2025-01-06": 2, "2025-01-07": 1, "2025-01-08": 1},
+    "expected_unmaterialized_while_stopped": ["2025-01-07", "2025-01-08"],
+    "idempotent_restarts": 2
+  },
+  "pubmed": {
+    "contract_cap": 10000,
+    "cases": {
+      "split": {"start":"2025-02-01","daily_counts":[3000,3000,2000,2001],"page_size":2000,"identity_origin":910000000,"expected_count":10001,"expected_leaves":[["2025-02-01","2025-02-03"],["2025-02-03","2025-02-05"]]},
+      "unsplittable": {"start":"2025-03-01","daily_counts":[2,10001],"page_size":2000,"identity_origin":920000000,"failure":"saturated_day"},
+      "exact_cap": {"start":"2025-03-09","daily_counts":[10000],"page_size":2000,"identity_origin":930000000,"failure":"saturated_day"},
+      "drift": {"start":"2025-04-01","daily_counts":[5],"page_size":2,"identity_origin":940000000,"failure":"count_drift"},
+      "truncated": {"start":"2025-04-04","daily_counts":[5],"page_size":2,"identity_origin":950000000,"failure":"truncated_page"},
+      "overlap": {"start":"2025-05-01","daily_counts":[6000,6000],"page_size":2000,"identity_origin":960000000,"failure":"duplicate_across_windows"},
+      "transaction": {"start":"2025-06-01","daily_counts":[3],"page_size":2,"identity_origin":970000000,"expected_count":3,"failure":"before_commit"}
+    }
+  },
+  "notification": {
+    "cases": {
+      "reject_key": {"fault":"reject","supports_key":true,"attempts":2,"deliveries":1,"sender_final":"delivered"},
+      "reject_basic": {"fault":"reject","supports_key":false,"attempts":2,"deliveries":1,"sender_final":"delivered"},
+      "lost_key": {"fault":"ack_lost","supports_key":true,"attempts":2,"deliveries":1,"sender_final":"delivered"},
+      "lost_basic": {"fault":"ack_lost","supports_key":false,"attempts":1,"deliveries":1,"sender_final":"pending_confirmation"}
+    }
+  }
+}

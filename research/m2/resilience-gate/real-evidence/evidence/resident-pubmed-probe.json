@@ -1,0 +1,263 @@
+{
+ "assertions": "passed",
+ "batch_size": 50,
+ "checked_commit": "8f78cd279ffbd6cabf738e2ebe9c299866838858cec178d8ce67201c8bb10dc8",
+ "esearch_offsets": [
+  0
+ ],
+ "esearch_requests": 6,
+ "esearch_retmax": [
+  500
+ ],
+ "max_hits": 500,
+ "network_requests": 0,
+ "platform": "Linux-7.0.0-38-generic-x86_64-with-glibc2.43",
+ "python": "3.14.4",
+ "root_files_sha256": {
+  "inbox/pubmed.py": "598650b4febcb5ddea108bd98304c40e4e35b326d0229c204185de1ccdd1f3e5",
+  "inbox/store.py": "1b797d2e73e751415d948a2fe6e968001f2237704ff634d3017c26f4cd46cd45",
+  "inbox/worker.py": "7b2c08693311ce5174fe67f053fa9df7e6499757d78fe4a50f5a5c38c63899b7",
+  "research/m0/collection/verify.py": "4797019c2b26b170c6b996acc267a7f02729dd375f9eb323d34d74eebfde5f1c"
+ },
+ "scenarios": {
+  "complete_window": {
+   "attempts": [
+    {
+     "error": null,
+     "esearch": [
+      {
+       "ids": null,
+       "retmax": 500,
+       "retstart": 0
+      }
+     ],
+     "esummary": [
+      {
+       "ids": 50,
+       "retmax": null,
+       "retstart": null
+      },
+      {
+       "ids": 50,
+       "retmax": null,
+       "retstart": null
+      },
+      {
+       "ids": 20,
+       "retmax": null,
+       "retstart": null
+      }
+     ],
+     "run": 1
+    }
+   ],
+   "case": "complete_window",
+   "durable": {
+    "checkpoint": [
+     {
+      "end": "2026-01-01",
+      "version": 1
+     }
+    ],
+    "counts": {
+     "batch": 3,
+     "checkpoint": 1,
+     "discovery": 120,
+     "identifier": 120,
+     "staging": 0,
+     "work": 120
+    },
+    "run": {
+     "error": null,
+     "has_pmids": true,
+     "next_offset": 120,
+     "state": "complete"
+    }
+   },
+   "identifiers": 120,
+   "max_hits": 500,
+   "page_size": 50,
+   "reported_count": 120,
+   "topic_end": "2026-01-01"
+  },
+  "retry_after_saturation": {
+   "attempts": [
+    {
+     "error": "命中 501 篇，超过 500 篇上限。请缩小检索范围。",
+     "esearch": [
+      {
+       "ids": null,
+       "retmax": 500,
+       "retstart": 0
+      }
+     ],
+     "esummary": [],
+     "run": 1
+    },
+    {
+     "error": "命中 501 篇，超过 500 篇上限。请缩小检索范围。",
+     "esearch": [
+      {
+       "ids": null,
+       "retmax": 500,
+       "retstart": 0
+      }
+     ],
+     "esummary": [],
+     "run": 2
+    }
+   ],
+   "case": "retry_after_saturation",
+   "durable": {
+    "checkpoint": [],
+    "counts": {
+     "batch": 0,
+     "checkpoint": 0,
+     "discovery": 0,
+     "identifier": 0,
+     "staging": 0,
+     "work": 0
+    },
+    "run": {
+     "error": "命中 501 篇，超过 500 篇上限。请缩小检索范围。",
+     "has_pmids": false,
+     "next_offset": 0,
+     "state": "failed"
+    }
+   },
+   "identifiers": 500,
+   "max_hits": 500,
+   "page_size": 50,
+   "reported_count": 501,
+   "topic_end": "2026-01-01"
+  },
+  "saturated_window": {
+   "attempts": [
+    {
+     "error": "命中 501 篇，超过 500 篇上限。请缩小检索范围。",
+     "esearch": [
+      {
+       "ids": null,
+       "retmax": 500,
+       "retstart": 0
+      }
+     ],
+     "esummary": [],
+     "run": 1
+    }
+   ],
+   "case": "saturated_window",
+   "durable": {
+    "checkpoint": [],
+    "counts": {
+     "batch": 0,
+     "checkpoint": 0,
+     "discovery": 0,
+     "identifier": 0,
+     "staging": 0,
+     "work": 0
+    },
+    "run": {
+     "error": "命中 501 篇，超过 500 篇上限。请缩小检索范围。",
+     "has_pmids": false,
+     "next_offset": 0,
+     "state": "failed"
+    }
+   },
+   "identifiers": 500,
+   "max_hits": 500,
+   "page_size": 50,
+   "reported_count": 501,
+   "topic_end": "2026-01-01"
+  },
+  "short_page": {
+   "attempts": [
+    {
+     "error": "PubMed 未返回全部 PMID",
+     "esearch": [
+      {
+       "ids": null,
+       "retmax": 500,
+       "retstart": 0
+      }
+     ],
+     "esummary": [],
+     "run": 1
+    }
+   ],
+   "case": "short_page",
+   "durable": {
+    "checkpoint": [],
+    "counts": {
+     "batch": 0,
+     "checkpoint": 0,
+     "discovery": 0,
+     "identifier": 0,
+     "staging": 0,
+     "work": 0
+    },
+    "run": {
+     "error": "PubMed 未返回全部 PMID",
+     "has_pmids": false,
+     "next_offset": 0,
+     "state": "failed"
+    }
+   },
+   "identifiers": 499,
+   "max_hits": 500,
+   "page_size": 50,
+   "reported_count": 500,
+   "topic_end": "2026-01-01"
+  },
+  "summary_batch_missing": {
+   "attempts": [
+    {
+     "error": "PubMed 书目批次缺失或重复",
+     "esearch": [
+      {
+       "ids": null,
+       "retmax": 500,
+       "retstart": 0
+      }
+     ],
+     "esummary": [
+      {
+       "ids": 50,
+       "retmax": null,
+       "retstart": null
+      },
+      {
+       "ids": 50,
+       "retmax": null,
+       "retstart": null
+      }
+     ],
+     "run": 1
+    }
+   ],
+   "case": "summary_batch_missing",
+   "durable": {
+    "checkpoint": [],
+    "counts": {
+     "batch": 1,
+     "checkpoint": 0,
+     "discovery": 0,
+     "identifier": 0,
+     "staging": 50,
+     "work": 0
+    },
+    "run": {
+     "error": "PubMed 书目批次缺失或重复",
+     "has_pmids": true,
+     "next_offset": 50,
+     "state": "failed"
+    }
+   },
+   "identifiers": 120,
+   "max_hits": 500,
+   "page_size": 50,
+   "reported_count": 120,
+   "topic_end": "2026-01-01"
+  }
+ }
+}

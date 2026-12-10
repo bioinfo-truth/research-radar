@@ -1,0 +1,49 @@
+x-app: &app
+  image: ${RR_M2_IMAGE:?Run through run.sh}
+  working_dir: /gate
+  environment:
+    PYTHONPATH: /gate:/m1:/m0-collection
+    PYTHONDONTWRITEBYTECODE: '1'
+  volumes:
+    - .:/gate:ro
+    - ../../m1/single-topic-pilot:/m1:ro
+    - ../../m0/collection:/m0-collection:ro
+
+services:
+  postgres:
+    image: postgres@sha256:6567bca8d7bc8c82c5922425a0baee57be8402df92bae5eacad5f01ae9544daa
+    environment:
+      POSTGRES_HOST_AUTH_METHOD: trust
+    volumes:
+      - ../../m1/single-topic-pilot/init.sql:/docker-entrypoint-initdb.d/10-database.sql:ro
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, postgres, -d, app]
+      interval: 1s
+      timeout: 2s
+      retries: 30
+  temporal:
+    image: temporalio/auto-setup@sha256:f14912b699cf73015ad5c4fc18d522d4b014db90e794039214dfb7c022c2644f
+    environment:
+      DB: postgres12
+      DB_PORT: '5432'
+      POSTGRES_SEEDS: postgres
+      POSTGRES_USER: postgres
+    depends_on:
+      postgres:
+        condition: service_healthy
+  driver:
+    <<: *app
+    build: ../../m0/workflow-bench
+    command: [sleep, infinity]
+  worker:
+    <<: *app
+    command: [python, /m1/pilot.py, worker]
+  scheduler:
+    <<: *app
+    command: [python, /gate/gate.py, scheduler]
+  notification:
+    <<: *app
+    command: [python, /gate/gate.py, receiver]
+networks:
+  default:
+    internal: true

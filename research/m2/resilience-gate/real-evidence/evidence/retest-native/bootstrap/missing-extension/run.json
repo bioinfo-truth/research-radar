@@ -1,0 +1,41 @@
+{
+  "case": "two",
+  "detail": "Command '(PosixPath('/tmp/rr-c06-native-build.xBeVJWp8/temporal/temporal-sql-tool'), '--endpoint', '127.0.0.1', '--port', '5432', '--user', 'postgres', '--plugin', 'postgres12', '--database', 'temporal_visibility', 'update-schema', '-d', PosixPath('/tmp/rr-c06-native-build.xBeVJWp8/temporal-schema/schema/postgresql/v12/visibility/versioned'))' returned non-zero exit status 1.",
+  "environment": {
+    "architecture": "x86_64",
+    "executables_sha256": {
+      "postgres": "34ff7db698afcefd4e77311dde14edc362a30a7c6f8ab17f93110a6ae9df4066",
+      "temporal": "18a3d9dcb5b8bdff0f334988be80c8d66e4c81638f39eeca12d53b99117f3c0f",
+      "temporal_sql_tool": "2260c1515f82a4e56f677b12740853e600624bdae2f0706531d20659fe9f8244"
+    },
+    "isolation": "private loopback-only network namespace",
+    "platform": "Linux",
+    "python": "3.12.11",
+    "python_packages": {
+      "nexus-rpc": "1.1.0",
+      "protobuf": "5.29.6",
+      "psycopg": "3.2.9",
+      "psycopg-binary": "3.2.9",
+      "temporalio": "1.15.0",
+      "types-protobuf": "7.35.1.20261122",
+      "typing_extensions": "4.16.0"
+    },
+    "schema_source_sha256": "17f01fef5b9d8e3704cf6e660e997d3597451d53da2c8da2bfdf762a97a566c0",
+    "versions": {
+      "postgres": "postgres (PostgreSQL) 17.5",
+      "temporal": "temporal version 1.29.7",
+      "temporal_sql_tool": "temporal-sql-tool version 1.29.7"
+    }
+  },
+  "execution_backend": "native-linux",
+  "frozen_commit": "317f3d3e3ec353484055f9050d855b245ee0c2faffe1818c3adf169e7a1f1e8d",
+  "input_sha256": {
+    "expected.json": "8dfd168c231f2e6a99ff3c50cfc017c1034540a28a7fcab48accb4d0da262d1f",
+    "fixture.json": "3dcf205403bb2d044c8b577ce53009c4f60d4c98d8a5edaa1e5898c07a45aa0d",
+    "native-temporal.yaml": "c5d57bff9a4809625c27b61bd5de0d5385adada4ed2869b28481fc088253565e",
+    "protocol.json": "5cb37c72fe0c00cbd89ab41e180339e64d5fe263f2700baa33330ad5a18c2f2f"
+  },
+  "mode": "bootstrap",
+  "repeat": 1,
+  "status": "incomplete_observation"
+}

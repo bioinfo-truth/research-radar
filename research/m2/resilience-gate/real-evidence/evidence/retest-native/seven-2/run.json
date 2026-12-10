@@ -1,0 +1,66 @@
+{
+  "calendar_sha256": "2b074bdb027719750463439a6e948e8e65b2a9a8048df6afeb18518e56585157",
+  "case": "seven",
+  "command": [
+    "native.py",
+    "--host-network",
+    "4026531833",
+    "--runtime",
+    "/tmp/rr-c06-native-build.xBeVJWp8",
+    "--output",
+    "/tmp/rr-c06-native-runs.7pXKr0Sz/seven-2",
+    "run",
+    "--case",
+    "seven",
+    "--repeat",
+    "2",
+    "--commit",
+    "8dd01eab028577fe7fb6baa738995a2e6ee71b73d3df5335a421ed7a404f5e83"
+  ],
+  "environment": {
+    "architecture": "x86_64",
+    "executables_sha256": {
+      "postgres": "34ff7db698afcefd4e77311dde14edc362a30a7c6f8ab17f93110a6ae9df4066",
+      "temporal": "18a3d9dcb5b8bdff0f334988be80c8d66e4c81638f39eeca12d53b99117f3c0f",
+      "temporal_sql_tool": "2260c1515f82a4e56f677b12740853e600624bdae2f0706531d20659fe9f8244"
+    },
+    "isolation": "private loopback-only network namespace",
+    "platform": "Linux",
+    "python": "3.12.11",
+    "python_packages": {
+      "nexus-rpc": "1.1.0",
+      "protobuf": "5.29.6",
+      "psycopg": "3.2.9",
+      "psycopg-binary": "3.2.9",
+      "temporalio": "1.15.0",
+      "types-protobuf": "7.35.1.20261122",
+      "typing_extensions": "4.16.0"
+    },
+    "schema_source_sha256": "17f01fef5b9d8e3704cf6e660e997d3597451d53da2c8da2bfdf762a97a566c0",
+    "versions": {
+      "postgres": "postgres (PostgreSQL) 17.5",
+      "temporal": "temporal version 1.29.7",
+      "temporal_sql_tool": "temporal-sql-tool version 1.29.7"
+    }
+  },
+  "execution_backend": "native-linux",
+  "frozen_commit": "8dd01eab028577fe7fb6baa738995a2e6ee71b73d3df5335a421ed7a404f5e83",
+  "input_sha256": {
+    "expected.json": "8dfd168c231f2e6a99ff3c50cfc017c1034540a28a7fcab48accb4d0da262d1f",
+    "fixture.json": "3dcf205403bb2d044c8b577ce53009c4f60d4c98d8a5edaa1e5898c07a45aa0d",
+    "native-temporal.yaml": "c5d57bff9a4809625c27b61bd5de0d5385adada4ed2869b28481fc088253565e",
+    "protocol.json": "5cb37c72fe0c00cbd89ab41e180339e64d5fe263f2700baa33330ad5a18c2f2f"
+  },
+  "mode": "run",
+  "repeat": 2,
+  "replay_end": 3989550.447603068,
+  "runtime_facts": {
+    "packages": {
+      "psycopg": "3.2.9",
+      "temporalio": "1.15.0"
+    },
+    "postgresql_version_num": 170005,
+    "python": "3.12.11"
+  },
+  "status": "observed"
+}

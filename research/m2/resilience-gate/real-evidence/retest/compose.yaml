@@ -1,0 +1,10 @@
+services:
+  driver:
+    volumes:
+      - ./real-evidence/retest/fixture.json:/m1/fixture.json:ro
+  worker:
+    volumes:
+      - ./real-evidence/retest/fixture.json:/m1/fixture.json:ro
+  scheduler:
+    volumes:
+      - ./real-evidence/retest/fixture.json:/m1/fixture.json:ro

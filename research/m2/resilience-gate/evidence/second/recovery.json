@@ -1,0 +1,401 @@
+{
+  "audit": [
+    {
+      "details": {},
+      "event": "boot",
+      "subject": "calendar"
+    },
+    {
+      "details": {
+        "through": "2025-01-05"
+      },
+      "event": "discovered",
+      "subject": "2025-01-05"
+    },
+    {
+      "details": {
+        "attempt": 1
+      },
+      "event": "claimed",
+      "subject": "2025-01-05"
+    },
+    {
+      "details": {
+        "attempt": 1,
+        "result": {
+          "end": "2025-01-05",
+          "lane": "incremental",
+          "sources": {
+            "europe_pmc": {
+              "committed_pages": 2,
+              "duplicate_pages": 0,
+              "resumed_at": 0
+            },
+            "pubmed": {
+              "committed_pages": 2,
+              "duplicate_pages": 0,
+              "resumed_at": 0
+            }
+          },
+          "start": "2025-01-03"
+        }
+      },
+      "event": "complete",
+      "subject": "2025-01-05"
+    },
+    {
+      "details": {
+        "through": "2025-01-06"
+      },
+      "event": "discovered",
+      "subject": "2025-01-06"
+    },
+    {
+      "details": {
+        "attempt": 1
+      },
+      "event": "claimed",
+      "subject": "2025-01-06"
+    },
+    {
+      "details": {
+        "attempt": 1,
+        "result": {
+          "failure": "FixturePageInterrupted"
+        }
+      },
+      "event": "retry",
+      "subject": "2025-01-06"
+    },
+    {
+      "details": {},
+      "event": "boot",
+      "subject": "calendar"
+    },
+    {
+      "details": {
+        "through": "2025-01-08"
+      },
+      "event": "discovered",
+      "subject": "2025-01-07"
+    },
+    {
+      "details": {
+        "through": "2025-01-08"
+      },
+      "event": "discovered",
+      "subject": "2025-01-08"
+    },
+    {
+      "details": {
+        "attempt": 2
+      },
+      "event": "claimed",
+      "subject": "2025-01-06"
+    },
+    {
+      "details": {
+        "attempt": 2,
+        "result": {
+          "end": "2025-01-06",
+          "lane": "incremental",
+          "sources": {
+            "europe_pmc": {
+              "committed_pages": 1,
+              "duplicate_pages": 0,
+              "resumed_at": 1
+            },
+            "pubmed": {
+              "committed_pages": 0,
+              "duplicate_pages": 0,
+              "resumed_at": null
+            }
+          },
+          "start": "2025-01-04"
+        }
+      },
+      "event": "complete",
+      "subject": "2025-01-06"
+    },
+    {
+      "details": {
+        "attempt": 1
+      },
+      "event": "claimed",
+      "subject": "2025-01-07"
+    },
+    {
+      "details": {
+        "attempt": 1,
+        "result": {
+          "end": "2025-01-07",
+          "lane": "incremental",
+          "sources": {
+            "europe_pmc": {
+              "committed_pages": 1,
+              "duplicate_pages": 0,
+              "resumed_at": 0
+            },
+            "pubmed": {
+              "committed_pages": 1,
+              "duplicate_pages": 0,
+              "resumed_at": 0
+            }
+          },
+          "start": "2025-01-05"
+        }
+      },
+      "event": "complete",
+      "subject": "2025-01-07"
+    },
+    {
+      "details": {
+        "attempt": 1
+      },
+      "event": "claimed",
+      "subject": "2025-01-08"
+    },
+    {
+      "details": {
+        "attempt": 1,
+        "result": {
+          "end": "2025-01-08",
+          "lane": "incremental",
+          "sources": {
+            "europe_pmc": {
+              "committed_pages": 1,
+              "duplicate_pages": 0,
+              "resumed_at": 0
+            },
+            "pubmed": {
+              "committed_pages": 1,
+              "duplicate_pages": 0,
+              "resumed_at": 0
+            }
+          },
+          "start": "2025-01-06"
+        }
+      },
+      "event": "complete",
+      "subject": "2025-01-08"
+    }
+  ],
+  "last_cursors": [
+    {
+      "covered_until": "2025-01-08",
+      "generation": 4,
+      "next_marker": null,
+      "next_page": 1,
+      "observations": 0,
+      "pages": [
+        0
+      ],
+      "source": "europe_pmc",
+      "status": "complete"
+    },
+    {
+      "covered_until": "2025-01-08",
+      "generation": 4,
+      "next_marker": null,
+      "next_page": 1,
+      "observations": 0,
+      "pages": [
+        0
+      ],
+      "source": "pubmed",
+      "status": "complete"
+    }
+  ],
+  "projection_sha256": "1553f1406230e696bdf10d71720a0fb52a9de401c749720a9913f43ecb1aa4c7",
+  "projection_windows": [
+    {
+      "end": "2025-01-04",
+      "ids": {
+        "europe_pmc": [
+          "900000002",
+          "900000003",
+          "900000004"
+        ],
+        "pubmed": [
+          "900000001",
+          "900000002",
+          "900000003"
+        ]
+      },
+      "lane": "backfill",
+      "new": [
+        "900000001",
+        "900000002",
+        "900000003",
+        "900000004"
+      ],
+      "start": "2025-01-01"
+    },
+    {
+      "end": "2025-01-05",
+      "ids": {
+        "europe_pmc": [
+          "900000003",
+          "900000006",
+          "900000007"
+        ],
+        "pubmed": [
+          "900000003",
+          "900000005",
+          "900000006"
+        ]
+      },
+      "lane": "incremental",
+      "new": [
+        "900000005",
+        "900000006",
+        "900000007"
+      ],
+      "start": "2025-01-03"
+    },
+    {
+      "end": "2025-01-06",
+      "ids": {
+        "europe_pmc": [
+          "900000006",
+          "900000007",
+          "900000008",
+          "900000010"
+        ],
+        "pubmed": [
+          "900000006",
+          "900000008",
+          "900000009"
+        ]
+      },
+      "lane": "incremental",
+      "new": [
+        "900000008",
+        "900000009",
+        "900000010"
+      ],
+      "start": "2025-01-04"
+    },
+    {
+      "end": "2025-01-07",
+      "ids": {
+        "europe_pmc": [
+          "900000008",
+          "900000010"
+        ],
+        "pubmed": [
+          "900000008",
+          "900000009"
+        ]
+      },
+      "lane": "incremental",
+      "new": [],
+      "start": "2025-01-05"
+    },
+    {
+      "end": "2025-01-08",
+      "ids": {
+        "europe_pmc": [],
+        "pubmed": []
+      },
+      "lane": "incremental",
+      "new": [],
+      "start": "2025-01-06"
+    }
+  ],
+  "rows": [
+    {
+      "attempts": 1,
+      "due_day": "2025-01-05",
+      "result": {
+        "end": "2025-01-05",
+        "lane": "incremental",
+        "sources": {
+          "europe_pmc": {
+            "committed_pages": 2,
+            "duplicate_pages": 0,
+            "resumed_at": 0
+          },
+          "pubmed": {
+            "committed_pages": 2,
+            "duplicate_pages": 0,
+            "resumed_at": 0
+          }
+        },
+        "start": "2025-01-03"
+      },
+      "retry_on": null,
+      "status": "complete"
+    },
+    {
+      "attempts": 2,
+      "due_day": "2025-01-06",
+      "result": {
+        "end": "2025-01-06",
+        "lane": "incremental",
+        "sources": {
+          "europe_pmc": {
+            "committed_pages": 1,
+            "duplicate_pages": 0,
+            "resumed_at": 1
+          },
+          "pubmed": {
+            "committed_pages": 0,
+            "duplicate_pages": 0,
+            "resumed_at": null
+          }
+        },
+        "start": "2025-01-04"
+      },
+      "retry_on": null,
+      "status": "complete"
+    },
+    {
+      "attempts": 1,
+      "due_day": "2025-01-07",
+      "result": {
+        "end": "2025-01-07",
+        "lane": "incremental",
+        "sources": {
+          "europe_pmc": {
+            "committed_pages": 1,
+            "duplicate_pages": 0,
+            "resumed_at": 0
+          },
+          "pubmed": {
+            "committed_pages": 1,
+            "duplicate_pages": 0,
+            "resumed_at": 0
+          }
+        },
+        "start": "2025-01-05"
+      },
+      "retry_on": null,
+      "status": "complete"
+    },
+    {
+      "attempts": 1,
+      "due_day": "2025-01-08",
+      "result": {
+        "end": "2025-01-08",
+        "lane": "incremental",
+        "sources": {
+          "europe_pmc": {
+            "committed_pages": 1,
+            "duplicate_pages": 0,
+            "resumed_at": 0
+          },
+          "pubmed": {
+            "committed_pages": 1,
+            "duplicate_pages": 0,
+            "resumed_at": 0
+          }
+        },
+        "start": "2025-01-06"
+      },
+      "retry_on": null,
+      "status": "complete"
+    }
+  ],
+  "stable_snapshot_sha256": "e87bc048904d3afb92873a9002f044ca00429d119e47ce56e3a3fefd18b5b4eb"
+}

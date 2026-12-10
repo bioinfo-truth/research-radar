@@ -30,7 +30,7 @@ BUDGET = 64
 MAX_SECONDS = 900
 ENDPOINT = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi"
 ONE_DAY = timedelta(days=1)
-PHASE_CAPS = {"count": 8, "enum": 24, "boundary": 8, "replay": 10, "retry": 14}
+PHASE_CAPS = {"count": 9, "enum": 24, "boundary": 12, "replay": 10, "retry": 9}
 EMPTY_WINDOW = {"outputmessages": ["No items found."]}
 
 
@@ -61,11 +61,13 @@ def utc():
 class Ledger:
     """Enforces the frozen totals: 64 requests, 15 minutes, per-phase caps."""
 
-    def __init__(self):
-        self.used = 0
-        self.by_phase = {}
-        self.started = time.monotonic()
+    def __init__(self, prior=None):
+        prior = prior or {}
+        self.used = prior.get("used", 0)
+        self.by_phase = dict(prior.get("by_phase", {}))
+        self.started = time.monotonic() - prior.get("seconds", 0.0)
         self.log = []
+        self.prior_used = self.used
 
     def take(self, phase):
         if self.used >= BUDGET:
@@ -181,6 +183,8 @@ class Probe:
             return count, ids
 
     def count(self, window):
+        if window in self.counts:
+            return self.counts[window]
         count, _ = self.call("count", window, 0, 1)
         self.counts[window] = count
         return count
@@ -267,6 +271,7 @@ def main():
     parser.add_argument("--live", action="store_true")
     parser.add_argument("--authorization", default="")
     parser.add_argument("--budget", type=int, default=0)
+    parser.add_argument("--resume", default="", help="previous run directory with summary.json")
     args = parser.parse_args()
     if args.live == args.dry_run:
         raise SystemExit("choose exactly one of --live or --dry-run")
@@ -278,9 +283,20 @@ def main():
         if not hasattr(time, "monotonic"):
             raise SystemExit("monotonic clock missing")
 
-    ledger = Ledger()
+    prior = {}
+    if args.resume:
+        previous = json.loads((Path(args.resume) / "summary.json").read_text())
+        if previous["query"] != QUERY or previous["parent"] != [str(START), str(END)]:
+            raise SystemExit("resume run has different query or parent window")
+        seconds = (datetime.fromisoformat(previous["finished_utc"].replace("Z", "+00:00"))
+                   - datetime.fromisoformat(previous["started_utc"].replace("Z", "+00:00"))).total_seconds()
+        prior = {"used": previous["requests"], "by_phase": previous["by_phase"], "seconds": seconds}
+    ledger = Ledger(prior)
     transport = SyntheticTransport() if args.dry_run else LiveTransport()
     probe = Probe(transport, ledger)
+    if args.resume:
+        probe.counts = {tuple(date.fromisoformat(part) for part in key.split("|")): value
+                        for key, value in previous["counts"].items()}
     verdict, reasons, replay = "self-consistent", [], {}
     try:
         probe.split()
@@ -296,7 +312,9 @@ def main():
         "cap": CAP, "page": PAGE, "spacing_seconds": SPACING, "budget": BUDGET,
         "leaves": [{"window": [str(a), str(b)], "count": count} for (a, b), count in probe.leaves],
         "counts": {f"{a}|{b}": count for (a, b), count in probe.counts.items()},
-        "requests": len(ledger.log), "by_phase": ledger.by_phase,
+        "requests": len(ledger.log), "requests_this_run": len(ledger.log),
+        "requests_total": ledger.used, "by_phase": ledger.by_phase,
+        "resumed_from": args.resume or None,
         "ids": len(ids), "ids_sha256": digest(canonical(sorted(ids))) if ids else None,
         "verdict": verdict, "reasons": reasons, "replay": replay,
         "python": platform.python_version(), "platform": platform.platform(),

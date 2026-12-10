@@ -19,7 +19,8 @@
 ## 合成回归
 
 - `python3 -m unittest -v inbox.test_topics` 覆盖并发入队及筛选、提交故障回滚、单主题失败与另一主题零新增成功、水位隔离、进程在首批提交后退出并恢复、同窗重放及迟到标识归并。
-- `python3 -m unittest -v inbox.test_inbox` 覆盖父窗 6,001 与子窗并集 6,000、嵌套拆窗中的跨窗重叠及缺失、失败后无发布或水位推进、重试去重、分页重复、计数漂移、不可拆单日和有效空结果。
+- `python3 -m unittest -v inbox.test_inbox` 覆盖父窗 6,001 与子窗并集 6,000、总数相同但子窗并集缺少父窗首屏已观察到的 PMID，以及嵌套父窗首屏的编号缺失、重复和条数不符。隔离合成库经 worker 记录失败原因，未建立快照、入库或推进主题水位。修正响应后重试，合法跨窗重叠只入库一次。保留叶窗重复、计数漂移、不可拆单日及有效空结果覆盖。
+- 每层拆窗核对父窗报告计数和已观察的首屏编号，trace 保留请求窗口、偏移、计数、返回条数和响应哈希。首屏之外未直接观察到的父窗编号由子窗提供，因此这一核对无法发现只涉及首屏之外且总数保持不变的替换。父窗请求仍限首屏。
 - `python3 -m unittest -v inbox.test_tracking` 覆盖旧 `--collect` 和 `--track-once` 在 B 的手动引文或计划引文及 PubMed 已排队时完成 A 的任务，验证 B 的任务及定时状态保持，以及旧 schema 的在途引文迁移。
 - `python3 -m unittest -v inbox.test_zotero.ZoteroTest.test_topic_decisions_and_retriage_share_the_same_read_only_binding` 验证一份书目、一条只读 Zotero 绑定、两个筛选决定及同一个 PDF 入口。测试服务只接收到 GET。
 - Chrome 155 在合成库通过桌面点击与移动布局检查。全局 3 篇，A、B 各 2 条关联。两主题本期新增、待筛、收录、垃圾箱、关联数逐项对应明细，最近成功检查指向对应轮次。B 恢复后 A 仍收录。 [运行入口](../README.md)

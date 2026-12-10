@@ -108,12 +108,18 @@ class PubMed:
                           "returned": len(page), "sha256": sha})
             if count > LEAF_LIMIT:
                 check((last - first) > ONE_DAY, f"{first} 单日命中 {count} 篇，无法再拆窗")
+                window = f"拆窗 {first} 至 {last}"
+                expected = min(PAGE_SIZE, count)
+                check(len(page) == expected, f"{window}：父窗首屏返回 {len(page)} 条，预期 {expected} 条")
+                check(len(set(page)) == len(page), f"{window}：父窗首屏返回重复编号")
                 middle = first + timedelta(days=(last - first).days // 2)
                 found = scan(first, middle)
                 # A PMID may match crdt in one child and mdat in another.
                 found.update(scan(middle, last))
                 check(len(found) == count,
-                      f"拆窗 {first} 至 {last} 的唯一编号数 {len(found)} 与报告计数 {count} 不符")
+                      f"{window} 的唯一编号数 {len(found)} 与报告计数 {count} 不符")
+                missing = sum(pmid not in found for pmid in page)
+                check(missing == 0, f"{window}：子窗并集缺少父窗首屏中的 {missing} 个编号")
                 return found
             found = {}
             check(count != 0 or not page, "返回条数与报告计数不符")

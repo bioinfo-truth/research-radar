@@ -14,7 +14,7 @@ from unittest.mock import patch
 from .demo import DEMO
 from research.m0.collection.verify import IncompleteWindow
 
-from .pubmed import BATCH_SIZE, MAX_HITS, ONE_DAY, PubMed
+from .pubmed import BATCH_SIZE, MAX_HITS, ONE_DAY, PAGE_SIZE, PubMed
 from .store import Store
 from .web import page
 from .worker import Worker, collect
@@ -40,13 +40,14 @@ class Provider(PubMed):
 
 
 class WindowProvider(PubMed):
-    """Date-aware provider with independently reported window/page counts."""
+    """Date-aware provider with independently reported window/page responses."""
 
     def __init__(self, days):
         self.days = dict(days)
         self.ids = []
         self.trace = []
         self.reported = {}
+        self.pages = {}
         cursor = 950_000_000
         for day in sorted(self.days):
             self.ids.extend(str(cursor + offset) for offset in range(self.days[day]))
@@ -71,9 +72,9 @@ class WindowProvider(PubMed):
                                     for pmid in self.by_day[day]))
         offset, size = params["retstart"], params["retmax"]
         count = self.reported.get((first, last, offset), len(window))
+        page = self.pages.get((first, last, offset), window[offset:offset + size])
         self.trace.append({"window": [str(first), str(last)], "offset": offset, "count": count, "term": term})
-        return {"esearchresult": {"count": str(count), "retstart": str(offset),
-                                  "idlist": window[offset:offset + size]}}, "window-sha"
+        return {"esearchresult": {"count": str(count), "retstart": str(offset), "idlist": page}}, "window-sha"
 
 
 class InboxTest(unittest.TestCase):
@@ -224,6 +225,9 @@ collect(store, Provider(BATCH_SIZE + 1), store.claim())
         self.assertEqual(sum(leaf["count"] for leaf in summary["leaves"]), 10_000)
         self.assertGreater(summary["splits"], 0)
         self.assertEqual(len(trace), summary["requests"])
+        self.assertEqual([row for row in trace if row["window"] == ["2025-01-01", "2025-01-05"]],
+                         [{"window": ["2025-01-01", "2025-01-05"], "offset": 0,
+                           "count": 10_000, "returned": PAGE_SIZE, "sha256": "window-sha"}])
 
     def test_rejects_parent_reporting_6001_when_children_only_return_6000(self):
         first, second, end = (date(2025, 1, day) for day in (1, 2, 3))
@@ -231,6 +235,68 @@ collect(store, Provider(BATCH_SIZE + 1), store.claim())
         provider.reported[first, second, 0] = 6001
         with self.assertRaisesRegex(IncompleteWindow, "唯一编号数 6000 与报告计数 6001 不符"):
             provider.search("fixture", first, end, "incremental")
+
+    def test_rejects_same_count_split_missing_pmid_seen_on_parent_first_page(self):
+        first, second, end = (date(2025, 1, day) for day in (1, 2, 3))
+        provider = WindowProvider({first: 3000, second: 3001})
+        provider.pages[first, second, 0] = ["9001", *provider.ids[1:PAGE_SIZE]]
+        with self.assertRaisesRegex(IncompleteWindow, "子窗并集缺少父窗首屏中的 1 个编号"):
+            provider.search("fixture", first, end, "incremental")
+
+    def test_worker_rejects_nested_parent_first_page_anomalies_and_retries_overlap(self):
+        first, second, third, fourth, end = (date(2025, 1, day) for day in range(1, 6))
+        config = dict(DEMO, start=str(first), end=str(first))
+        self.store.save(config)
+        other = self.store.for_topic(2)
+        other.save(dict(config, name="Fixture B"))
+        for topic in (self.store, other):
+            topic.enqueue("backfill")
+            collect(topic, Provider(0), topic.claim())
+
+        provider = WindowProvider({first: 2, second: 1, third: 1, fourth: 1})
+        shared = provider.by_day[first][0]
+        provider.by_day[second].insert(0, shared)
+        run_id = self.store.enqueue("incremental", today=end)
+        worker = Worker(self.store, provider, 0, tracking_interval=0)
+        parent = (first, second, 0)
+        failures = (
+            ([shared, "9001"], "子窗并集缺少父窗首屏中的 1 个编号"),
+            ([shared, shared], "父窗首屏返回重复编号"),
+            ([shared], "父窗首屏返回 1 条，预期 2 条"),
+        )
+        with (patch("inbox.pubmed.LEAF_LIMIT", 2), patch("inbox.pubmed.PAGE_SIZE", 2),
+              patch.object(worker.wake, "wait", side_effect=lambda timeout: worker.stop.set()),
+              patch.object(provider, "summaries", wraps=provider.summaries) as summaries):
+            for page, message in failures:
+                with self.subTest(message=message):
+                    provider.pages[parent] = page
+                    worker.stop.clear()
+                    worker.run()
+                    with self.store.connection() as db:
+                        run = db.execute("SELECT * FROM run WHERE id=?", (run_id,)).fetchone()
+                        self.assertEqual(run["state"], "failed")
+                        self.assertEqual(run["error"], f"拆窗 {first} 至 {third}：{message}")
+                        self.assertEqual((run["pmids"], run["search_sha"], run["new_count"]), (None, None, None))
+                        for table in ("staging", "batch", "work", "identifier", "topic_work", "discovery"):
+                            self.assertEqual(db.execute(f"SELECT count(*) FROM {table}").fetchone()[0], 0)
+                    self.assertEqual([row["checkpoint"] for row in self.store.overview()[1]], [str(second)] * 2)
+                    summaries.assert_not_called()
+                    self.store.retry(run_id)
+
+            del provider.pages[parent]
+            worker.stop.clear()
+            worker.run()
+            summaries.assert_called_once_with(provider.ids)
+
+        run = self.store.view("all")[3][0]
+        self.assertEqual((run["id"], run["state"], run["new_count"]), (run_id, "complete", 5))
+        self.assertEqual(json.loads(run["pmids"]), provider.ids)
+        self.assertEqual([row["checkpoint"] for row in self.store.overview()[1]], [str(end), str(second)])
+        with self.store.connection() as db:
+            for table in ("work", "identifier", "topic_work", "discovery"):
+                self.assertEqual(db.execute(f"SELECT count(*) FROM {table}").fetchone()[0], 5)
+        self.assertEqual([paper["pmid"] for paper in self.store.view("all")[2]].count(shared), 1)
+        self.assertEqual(self.store.view("all")[1], {"pending": 5})
 
     def test_nested_incremental_split_rejects_gaps_and_replays_overlap_once(self):
         first, second, third, fourth, end = (date(2025, 1, day) for day in range(1, 6))
@@ -248,7 +314,7 @@ collect(store, Provider(BATCH_SIZE + 1), store.claim())
         shared = provider.by_day[first][0]
         provider.by_day[second].insert(0, shared)
         run_id = self.store.enqueue("incremental", today=end)
-        with patch("inbox.pubmed.LEAF_LIMIT", 2):
+        with patch("inbox.pubmed.LEAF_LIMIT", 2), patch("inbox.pubmed.PAGE_SIZE", 2):
             for (last, reported, found) in ((second, 4, 3), (fourth, 6, 5)):
                 with self.subTest(parent_end=last):
                     provider.reported[first, last, 0] = reported

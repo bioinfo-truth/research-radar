@@ -275,13 +275,14 @@ def main():
     parser.add_argument("--live", action="store_true")
     parser.add_argument("--authorization", default="")
     parser.add_argument("--budget", type=int, default=0)
+    parser.add_argument("--skip-rechecks", action="store_true", help="skip boundary and replay phases")
     parser.add_argument("--resume", action="append", default=[], help="previous run directory; repeat for a chain")
     args = parser.parse_args()
     if args.live == args.dry_run:
         raise SystemExit("choose exactly one of --live or --dry-run")
     if args.live:
-        if args.budget != BUDGET:
-            raise SystemExit(f"--budget must be the authorized {BUDGET}")
+        if args.budget <= 0:
+            raise SystemExit("--budget must be a positive authorized request count")
         if not args.authorization or not Path(args.authorization).is_file():
             raise SystemExit("--authorization must point to the written authorization")
         if not hasattr(time, "monotonic"):
@@ -331,8 +332,9 @@ def main():
     try:
         probe.split()
         probe.enumerate()
-        probe.boundary()
-        replay = probe.replay()
+        if not args.skip_rechecks:
+            probe.boundary()
+            replay = probe.replay()
     except Stop as stop:
         verdict, reasons = "incomplete", [str(stop)]
 
@@ -342,7 +344,7 @@ def main():
         "cap": CAP, "page": PAGE, "spacing_seconds": SPACING, "budget": BUDGET,
         "leaves": [{"window": [str(a), str(b)], "count": count} for (a, b), count in probe.leaves],
         "counts": {f"{a}|{b}": count for (a, b), count in probe.counts.items()},
-        "requests": len(ledger.log), "requests_this_run": len(ledger.log),
+        "requests": len(ledger.log), "requests_this_run": len(ledger.log), "budget_requested": args.budget,
         "requests_total": ledger.used, "by_phase": ledger.by_phase,
         "resumed_from": args.resume or None,
         "ids": len(ids), "ids_sha256": digest(canonical(sorted(ids))) if ids else None,

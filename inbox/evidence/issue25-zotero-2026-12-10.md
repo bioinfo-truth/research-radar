@@ -83,3 +83,23 @@ google-chrome --headless --no-first-run --no-default-browser-check \
 任务 worktree 的 `.rr-inbox/issue-25-rework/` 保留命令脚本、回归日志和收件箱/Chrome HTTP 记录。浏览器原始记录包括 `browser-first.log`（回环超时）、`browser-no-ip-exclusion.log`（解析失败复现）、`browser-click-first-retry.log`（点击无 PDF 请求）和 `browser-pass-1.log` 至 `browser-pass-3.log`。首次针对性测试修正了不合 Zotero 键格式的填充条目和指向旧测试 SQLite 的同步实例，原失败和复跑保存在 `zotero-first.log` 与 `zotero-second.log`。回归目录见 `regression.log` 首行，精确 v5 CLI 回执见 `v5.log`。
 
 正式库 65 篇中的样例未运行，待文库所有者授权的库类型、标识、样例或合规副本及书目和附件读取权限。真实 Zotero 隔离写入未运行，待专用文库及书目/文件写权限。实际免费获取未运行，待确认获准 DOI、免费获取授权和暂存目录。三项真实验收均未计入上述通过结果。
+
+## 正文判定复验返工
+
+2026-12-10 UTC，接续审查 `128d38d1-1355-4fc2-b65b-1a4b9f0be115`，基线为 `460077ff05abe5b9c8927faea79b6567d01562d3a51e1acbe4b4e4ec50318124`。环境为 Linux x86_64、Python 3.14.4、SQLite 3.46.1、Git 2.53.0、Poppler 26.01.0、Chrome 155.0.8059.84 和 Node.js 22.22.3。沿用合成 DOI、PMID 及 PDF，使用独立临时 SQLite、收件箱 HTTP、回环 Zotero 与免费获取替身。请求来源限于测试替身，附件来源使用合成的 `publisher.invalid`。
+
+| 场景 | 业务计数 | 实际结果 |
+| --- | --- | --- |
+| 导入 PDF 的正文题名与补充 URL 路径冲突 | `1/1/1/0 → 1/1/1/0` | `Full Text PDF` 加 `supplementary-material.pdf` 在首次同步待核。修正后复用原键并返回原字节。就绪后换为百分号编码的补充路径，点击旧链接返回 404 并进入待核。冲突期间替身只有元数据 GET，无文件读取、来源请求、外写或免费调用。普通 PDF 路径经百分号解码后可识别，查询及片段中的补充词不参与角色判定。再次修正并补同步，返回原 PDF。 |
+| 有效正文旁有回收站附件 | 活动件 `1/1`，回收站 `1/1 → 3/3 → 4/4` | 开始时一份活动正文与一份已回收正文共存。增加已回收的补充件和用途不明件，补同步仍打开原件。模拟人工把原活动正文移入回收站并放入另一份活动正文后，旧链接返回 404，补同步后打开新键的不同字节。收件箱全程只有 GET，未读取回收附件文件。书目始终 1，求助 0。 |
+| 仅有回收站附件 | 活动件 `0/0 → 1/1`，回收站始终 `2/1` | 旧链接返回 404，页面显示缺全文。普通补同步只有 GET，免费获取 0 次。显式请求免费获取后只创建一个新活动附件及一个文件，重复请求复用新键。原已回收正文和已回收的本功能空附件各保留原键及元数据，均无文件读取或上传。书目始终 1，求助 0。 |
+
+四项计数为书目、合计附件记录、已登记文件和替身收到的求助请求。活动件及回收站的两项计数分别为附件记录和已登记文件。各场景核对同一收录决定、一个决定事件、两条发现路径。回收站状态变化由合成数据模拟人工操作。
+
+- 把新增三个 `test_imported_url_role_conflict_blocks_sync_and_open_until_corrected`、`test_trash_does_not_block_live_pdf_but_stale_link_requires_sync` 和 `test_only_trashed_pdf_requires_explicit_acquisition_and_preserves_trash` 用例放入基线源码归档，以 `env -i PATH="$PATH" PYTHONDONTWRITEBYTECODE=1 python3 -m unittest -v` 指定三个用例运行。旧实现依次返回 `ready`、`review`、`review`，三个断言均失败。修复后这三个用例随 Zotero 专项通过。
+- 按上文固定归档及 `RR_TEST_ISSUE21_*` 变量运行 `python3 -m unittest discover -v`，87 项通过，无跳过。另运行 `python3 -m unittest -v inbox.test_zotero`（21 项）、`python3 -m unittest discover -s research/m0/collection -v`（9 项）、`python3 -m compileall -q inbox research/m0/collection research/m1/single-topic-pilot`，均通过。
+- 沿用上文 Chrome 参数，以 `env -i PATH="$PATH" PYTHONPATH="$PWD" PYTHONDONTWRITEBYTECODE=1 python3 .rr-inbox/issue-25-pdf-review/browser.py` 启动两组回环用例。DevTools 实际点击「打开 PDF」。有一条回收站记录时，普通导入正文返回 HTTP 200 和 `application/pdf`，PDF 阅读器显示合成正文。就绪后将同一附件更改为 URL 路径冲突，Chrome 点击旧链接收到 HTTP 404 和 `text/plain`，显示「全文当前不可用」，收件箱记录变为待核。两组各为 `1/2/2/0 → 1/2/2/0`，活动与回收记录均为 `1/1`，替身仅收到 GET。截图与上文已公开合成截图字节一致。
+
+原始失败、复跑与浏览器证据留在工作树的 `.rr-inbox/issue-25-pdf-review/`。基线失败见 `targeted-baseline.log`，最终回归见 `regression-final.log`，浏览器请求和私有截图见 `browser.log` 与 `chrome-pdf.png`。提交仅包含实现、回归用例与说明。
+
+真实 65 篇样例、真实 Zotero 隔离文库写入、实际免费获取均未运行。仍分别需要正式库的获准样例及书目与附件读取权、专用隔离文库及写入权、获准 DOI 与免费获取授权及暂存目录。

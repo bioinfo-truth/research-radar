@@ -123,13 +123,22 @@ def bibliographic_data(work, ids):
     return fields
 
 
+def attachment_url_path(data):
+    try:
+        return unquote(urlsplit(str(data.get("url") or "")).path)
+    except ValueError:
+        return ""
+
+
 def pdf_children(children, parent):
     return [item for item in children if item["data"].get("itemType") == "attachment"
             and item["data"].get("parentItem") == parent
+            and not item["data"].get("deleted")
             and item["data"].get("linkMode") != "linked_url"
             and (item["data"].get("contentType") == "application/pdf"
                  or any(str(item["data"].get(key, "")).lower().endswith(".pdf")
-                        for key in ("filename", "path", "url")))]
+                        for key in ("filename", "path"))
+                 or attachment_url_path(item["data"]).lower().endswith(".pdf"))]
 
 
 def pdf_role(child, parent):
@@ -141,8 +150,10 @@ def pdf_role(child, parent):
     title = label(data.get("title") or "")
     parent_title = label(parent["data"].get("title") or "")
     main = title in MAIN_TITLES or (title and title == parent_title)
+    source_path = attachment_url_path(data) if data.get("linkMode") == "imported_url" else ""
     supplement = any(SUPPLEMENT.search(label(value)) for value in
-                     (title, data.get("filename") or "", (data.get("path") or "").rsplit("/", 1)[-1]))
+                     (title, data.get("filename") or "", (data.get("path") or "").rsplit("/", 1)[-1],
+                      source_path))
     if supplement and not main:
         return "supplement"
     if main and not supplement:
@@ -398,14 +409,14 @@ class ZoteroSync:
                 raise IdentityReview("已有 PDF 的正文身份不明，请在 Zotero 核对附件后补同步。")
             owned = (data.get("linkMode") == "imported_file" and data.get("filename") == "fulltext.pdf"
                      and not data.get("md5") and any(tag.get("tag") == FREE_TAG for tag in data.get("tags", [])))
-            (pending if owned and not data.get("deleted") else main).append(child)
+            (pending if owned else main).append(child)
         if len(pending) > 1:
             raise IdentityReview("存在多条待恢复的 PDF 附件，需核对。")
         if len(main) > 1:
             raise IdentityReview("存在多个正文候选，请在 Zotero 核对附件后补同步。")
         if main:
             child = main[0]
-            body = self.api.read_pdf(child) if not child["data"].get("deleted") else None
+            body = self.api.read_pdf(child)
             return ("ready", child, body) if body else ("unreadable", None, None)
         if pending:
             child = pending[0]

@@ -27,7 +27,7 @@ from .store import Store
 from .test_citations import FakeCitations, record
 from .test_inbox import Provider
 from .worker import Worker, collect, collect_citations
-from .zotero import FreePDF, IdentityReview, ZoteroSync
+from .zotero import FREE_TAG, FreePDF, IdentityReview, ZoteroSync
 from .zotero_api import ZoteroAPI
 
 DOI = "10.5555/radar25"
@@ -112,6 +112,11 @@ class FixtureLibrary(ThreadingHTTPServer):
         attachments = sum(item["data"]["itemType"] == "attachment" for item in self.items.values())
         requests = sum("/request" in path for _, path in self.calls)
         return len(self.items) - attachments, attachments, len(self.files), requests
+
+    def attachment_counts(self, *, trashed):
+        keys = [key for key, item in self.items.items() if item["data"]["itemType"] == "attachment"
+                and bool(item["data"].get("deleted")) == trashed]
+        return len(keys), sum(key in self.files for key in keys)
 
 
 class ZoteroHandler(BaseHTTPRequestHandler):
@@ -405,6 +410,161 @@ class ZoteroTest(unittest.TestCase):
         self.assertEqual(self.free.fetches, [])
         self.assert_evidence((1, 2, 2, 0))
         self.assertTrue(all(method == "GET" for method, _ in self.library.calls))
+
+    def assert_fulltext_unavailable(self, url):
+        with self.assertRaises(HTTPError) as unavailable:
+            self.browser.open(url, timeout=3)
+        with unavailable.exception as response:
+            self.assertEqual(response.code, 404)
+            self.assertEqual(response.headers.get_content_type(), "text/plain")
+            self.assertIn("全文当前不可用", response.read().decode())
+
+    def test_imported_url_role_conflict_blocks_sync_and_open_until_corrected(self):
+        origin = "https://publisher.invalid/"
+        self.library.parent()
+        self.library.attachment(linkMode="imported_url", url=origin + "supplementary-material.pdf")
+        before = self.library.counts()
+        self.select()
+        server, base = self.app(self.sync)
+        fulltext = base + f"/fulltext/{self.work_id}"
+        file_request = ("GET", f"/{LIBRARY}/items/{ATTACHMENT}/file")
+        self.wait_state("review")
+        self.assertIn("正文身份不明", self.state()["detail"])
+        self.action(server, base, "/zotero-fetch")
+        self.wait_state("review")
+        self.assert_fulltext_unavailable(fulltext)
+        self.assertNotIn(file_request, self.library.calls)
+
+        def change_url(path):
+            self.library.install(ATTACHMENT, self.library.items[ATTACHMENT]["data"] | {
+                "url": origin + path, "filename": "", "contentType": "",
+            })
+
+        change_url("article%2Epdf?label=supplementary-material.pdf#appendix")
+        self.action(server, base, "/zotero-sync")
+        self.wait_state("ready")
+        self.assertEqual(self.state()["attachment_key"], ATTACHMENT)
+        with self.browser.open(fulltext, timeout=3) as response:
+            self.assertEqual(response.headers.get_content_type(), "application/pdf")
+            self.assertEqual(response.read(), PDF)
+
+        first_call = len(self.library.calls)
+        change_url("%73upplementary%2Dmaterial%2Epdf?file=article.pdf#full-text")
+        self.assert_fulltext_unavailable(fulltext)
+        self.wait_state("review")
+        self.assertIn("正文身份不明", self.state()["detail"])
+        self.assertIsNone(self.state()["attachment_key"])
+        self.action(server, base, "/zotero-fetch")
+        self.wait_state("review")
+        self.assertNotIn(file_request, self.library.calls[first_call:])
+        with self.browser.open(base + "/?filter=included", timeout=3) as response:
+            html = response.read().decode()
+            self.assertIn("待核", html)
+            self.assertNotIn("打开 PDF", html)
+            self.assertNotIn("免费获取全文", html)
+
+        change_url("article.pdf?download=1#page=1")
+        self.action(server, base, "/zotero-sync")
+        self.wait_state("ready")
+        self.assertEqual(self.state()["attachment_key"], ATTACHMENT)
+        with self.browser.open(fulltext, timeout=3) as response:
+            self.assertEqual(response.read(), PDF)
+        self.assertEqual(before, (1, 1, 1, 0))
+        self.assert_evidence(before)
+        self.assertEqual(self.free.fetches, [])
+        self.assertTrue(all(method == "GET" for method, _ in self.library.calls))
+
+    def test_trash_does_not_block_live_pdf_but_stale_link_requires_sync(self):
+        self.library.parent()
+        self.library.attachment(key="ATTACH23", deleted=1)
+        self.library.attachment()
+        self.select()
+        server, base = self.app(ZoteroSync(self.store, self.api))
+        fulltext = base + f"/fulltext/{self.work_id}"
+        self.wait_state("ready")
+        self.assertEqual(self.state()["attachment_key"], ATTACHMENT)
+        self.assertEqual(self.library.attachment_counts(trashed=False), (1, 1))
+        self.assertEqual(self.library.attachment_counts(trashed=True), (1, 1))
+        self.assert_evidence((1, 2, 2, 0))
+        with self.browser.open(fulltext, timeout=3) as response:
+            self.assertEqual(response.read(), PDF)
+
+        self.library.attachment(key="SUPPLE22", deleted=1, title="Supplementary Material")
+        self.library.attachment(key="ATTACH24", deleted=1, title="Data Package")
+        self.action(server, base, "/zotero-sync")
+        self.wait_state("ready")
+        self.assertEqual(self.state()["attachment_key"], ATTACHMENT)
+        self.assertEqual(self.library.attachment_counts(trashed=False), (1, 1))
+        self.assertEqual(self.library.attachment_counts(trashed=True), (3, 3))
+        self.assert_evidence((1, 4, 4, 0))
+        with self.browser.open(fulltext, timeout=3) as response:
+            self.assertEqual(response.read(), PDF)
+
+        first_call = len(self.library.calls)
+        self.library.install(ATTACHMENT, self.library.items[ATTACHMENT]["data"] | {"deleted": 1})
+        replacement = PDF + b"\n% different attachment"
+        self.library.attachment(replacement, key="ATTACH25")
+        self.assert_fulltext_unavailable(fulltext)
+        self.wait_state("review")
+        self.assertIn("正文附件已变化", self.state()["detail"])
+        self.assertIsNone(self.state()["attachment_key"])
+        self.action(server, base, "/zotero-sync")
+        self.wait_state("ready")
+        self.assertEqual(self.state()["attachment_key"], "ATTACH25")
+        with self.browser.open(fulltext, timeout=3) as response:
+            self.assertEqual(response.read(), replacement)
+        self.assertEqual(self.library.attachment_counts(trashed=False), (1, 1))
+        self.assertEqual(self.library.attachment_counts(trashed=True), (4, 4))
+        self.assert_evidence((1, 5, 5, 0))
+        self.assertNotIn(("GET", f"/{LIBRARY}/items/{ATTACHMENT}/file"), self.library.calls[first_call:])
+        self.assertTrue(all(method == "GET" for method, _ in self.library.calls))
+        for key in ("ATTACH23", "SUPPLE22", "ATTACH24"):
+            self.assertNotIn(("GET", f"/{LIBRARY}/items/{key}/file"), self.library.calls)
+
+    def test_only_trashed_pdf_requires_explicit_acquisition_and_preserves_trash(self):
+        self.library.parent()
+        self.library.attachment()
+        self.select()
+        server, base = self.app(self.sync)
+        fulltext = base + f"/fulltext/{self.work_id}"
+        self.wait_state("ready")
+        self.library.install(ATTACHMENT, self.library.items[ATTACHMENT]["data"] | {"deleted": 1})
+        self.library.attachment(body=None, key="ATTACH23", deleted=1, filename="fulltext.pdf",
+                                tags=[{"tag": FREE_TAG}])
+        trashed = {key: self.library.items[key] for key in (ATTACHMENT, "ATTACH23")}
+        first_call = len(self.library.calls)
+        self.assert_fulltext_unavailable(fulltext)
+        self.wait_state("missing")
+        self.assertIsNone(self.state()["attachment_key"])
+        self.action(server, base, "/zotero-sync")
+        self.wait_state("missing")
+        self.assertEqual(self.free.fetches, [])
+        self.assertTrue(all(method == "GET" for method, _ in self.library.calls[first_call:]))
+        self.assertEqual(self.library.attachment_counts(trashed=False), (0, 0))
+        self.assertEqual(self.library.attachment_counts(trashed=True), (2, 1))
+        self.assert_evidence((1, 2, 1, 0))
+        with self.browser.open(base + "/?filter=included", timeout=3) as response:
+            html = response.read().decode()
+            self.assertIn("免费获取全文", html)
+            self.assertNotIn("打开 PDF", html)
+
+        self.action(server, base, "/zotero-fetch")
+        self.wait_state("ready")
+        active = self.state()["attachment_key"]
+        self.assertNotIn(active, trashed)
+        self.action(server, base, "/zotero-fetch")
+        self.wait_state("ready")
+        self.assertEqual(self.state()["attachment_key"], active)
+        with self.browser.open(fulltext, timeout=3) as response:
+            self.assertEqual(response.read(), PDF)
+        self.assertEqual(self.free.fetches, [DOI])
+        self.assertEqual(self.library.attachment_counts(trashed=False), (1, 1))
+        self.assertEqual(self.library.attachment_counts(trashed=True), (2, 1))
+        self.assert_evidence((1, 3, 2, 0))
+        for key, item in trashed.items():
+            self.assertEqual(self.library.items[key], item)
+            self.assertFalse(any(path == f"/{LIBRARY}/items/{key}/file"
+                                 for _, path in self.library.calls[first_call:]))
 
     def test_external_pdf_url_allows_free_acquisition_without_following_url(self):
         self.library.parent()

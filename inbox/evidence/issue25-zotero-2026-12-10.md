@@ -41,3 +41,45 @@
 - Zotero 官方 Web API v3，文档版本固定于 `edde657b6595d477949599cf5cf743186a47629d`，于 2026-12-10 核对。核对分页及缓存版本、条件创建、读取附件及空文件条件上传。文档为 CC BY-SA 4.0。 [basics.md 第 303 行](https://github.com/zotero/zotero-docs/blob/edde657b6595d477949599cf5cf743186a47629d/content/dev/web_api/v3/basics.md#L303) · [write_requests.md 第 82 行](https://github.com/zotero/zotero-docs/blob/edde657b6595d477949599cf5cf743186a47629d/content/dev/web_api/v3/write_requests.md#L82) · [file_upload.md 第 85 行](https://github.com/zotero/zotero-docs/blob/edde657b6595d477949599cf5cf743186a47629d/content/dev/web_api/v3/file_upload.md#L85) · [许可](https://github.com/zotero/zotero-docs/blob/edde657b6595d477949599cf5cf743186a47629d/LICENSE-CONTENT)
 - `zotero-cli` 0.8.0，`zotero_cli/config.py:12–32` 和 `zotero_cli/client.py:40–87,113–136`，Apache-2.0（随安装包发布的许可证），2026-12-10 核对。CLI 检查标识和 PDF 附件元数据，attach 创建 `linked_file`。收件箱采用 Zotero Web API 的内容核验及版本条件。
 - `ablesci` 0.5.0，`ablesci/cli/acquisition.py:13–52`、`ablesci/_acquisition.py:70–87,97–169`、`ablesci/_literature.py:117–130`，MIT（安装包 METADATA），2026-12-10 核对。参考宿主的获准《全文工具.md》第 6–14 行，按免费获取语义调用已审查 CLI。代码、说明及回执使用本项目的实现、合成数据及转述。
+
+## 独立审查返工复验
+
+2026-12-10 UTC，Linux x86_64、Python 3.14.4、SQLite 3.46.1、Git 2.53.0、Poppler 26.01.0。接续开发提交 `08ee7d4875c10f74be620556c94f7915a302cec99ed786f6fb7b2fae9bcbd135` 和独立审查 `14c5d196-a2bc-485e-90c5-8f92d2467edc`。原试验和 Chrome 超时记录见上文。此次沿用临时 SQLite、收件箱 HTTP、回环 Zotero 与文件存储替身和合成 DOI/PMID。测试中的目录故障使用本地临时目录模拟 NAS。
+
+| 场景 | 业务计数或状态 | 实际结果 |
+| --- | --- | --- |
+| 暂存创建、权限检查及清理失败 | `2/1/1/0 → 2/1/1/0 → 2/2/2/0` | 模拟暂存根消失、权限检查抛出错误和清理调用抛出错误。第一篇各次进入可补同步的失败状态，错误提示省略路径。根目录消失时，第二篇在同一 worker 变为可打开。恢复后经 HTTP 补同步并重试，第一篇只新增一个附件。 |
+| 补充 PDF 排在正文前、用途不明或出现两份正文 | `1/2/2/0 → 1/2/2/0` | 打开唯一正文的原字节，跳过排在前面的补充材料。正文改为用途不明后，旧链接拒绝打开，补同步保持待核。两份正文也待核。两种测试均只有 GET。 |
+| 只有外部 PDF URL | `1/1/0/0 → 1/2/1/0` | 正文状态为缺失，页面免费获取后共保留一个外部 URL 记录及一个已登记文件。补同步复用文件，合成获取只调用一次。 |
+| 本地归并后的绑定冲突 | `2/1/1/0 → 2/1/1/0`（含回收站） | 两个有效条目、无有效条目、唯一条目缺本地标识，均待核。模拟在 Zotero 移除重复的有效绑定并补全保留条目的标识后，经 HTTP 补同步只读重绑并打开原文件，复跑同样通过。两条发现路径、两个收录事件和旧候选 ID 可查。 |
+| 跨页重复命中 | `101/1/1/0 → 101/1/1/0 → 100/1/1/0` | 查询偏移 0 和 100，两个 DOI/PMID 命中分居两页，连续补同步均待核。模拟人工移除第二页重复记录后，复用第一页书目和已有 PDF。收件箱全程只有 GET。 |
+| 文件存储收到上传、登记前退出 | `1/1/0/0 → 1/1/1/0` | 子进程退出 73，暂存在替身存储的文件可查，SQLite 意图保留为 queued。重开继续使用原附件键，存储收到同键的第二次上传，最终仅登记并读回一份。清空暂存和重复执行后业务计数不变。 |
+| 存储内容与条目 MD5 不一致 | `1/1/1/0 → 1/1/1/0` | 替身返回可解析的异字节 PDF 时，打开拒绝且标记无法核验，补同步未发起获取或外写。恢复原字节后补同步可打开原键。 |
+
+上述计数依次为替身书目、附件记录、已登记文件记录和替身收到的 `/request` 请求。已登记文件数与散列通过数各自核对。求助计数只覆盖 Zotero 协议替身收到的流量。免费 CLI 替身覆盖实参、环境隔离、清单、DOI 和散列核验。另以版本和源码复核已安装 `ablesci` 0.5.0 的 `oa_only=True`（`_acquisition.py:121–123,140–142`）及无 OA 时退出（`_literature.py:115–130`），MIT。未运行真实获取、求助或付费调用。
+
+### Chrome 回环验收
+
+Google Chrome 155.0.8059.84、Node.js 22.22.3，禁用代理和后台联网，使用独立临时 profile 及 XDG 目录。在回环 DevTools 选择收录页，定位「打开 PDF」，使用 `Input.dispatchMouseEvent` 点击。浏览器实际导航到 `/fulltext/1`，响应为 HTTP 200 和 `application/pdf`，浏览器的 PDF 阅读器加载，画面显示 `1 / 1` 及合成正文 `Radar synthetic PDF`。前后业务计数均为 `1/1/1/0`，替身只收到 GET。 [Chrome 合成全文截图](issue25-zotero-chrome-synthetic.png)
+
+本轮第一次运行在回环链接处超时。用带诊断的 DevTools 命令重跑时，仅保留 `EXCLUDE localhost` 可复现 `net::ERR_NAME_NOT_RESOLVED`。在地址列表中加 `EXCLUDE 127.0.0.1` 后通过。另有一次复跑过早取点击坐标，未观察到 PDF 请求。等待样式和字体加载完毕并确认鼠标命中链接后，三个独立 profile 连续通过，截图字节一致。前次历史 Chrome 超时的具体原因仍未经确认。浏览器使用下列参数，CDP 使用上表测试的合成附件。
+
+```bash
+env -i PATH="$PATH" PYTHONPATH="$PWD" PYTHONDONTWRITEBYTECODE=1 \
+  python3 .rr-inbox/issue-25-rework/browser.py
+google-chrome --headless --no-first-run --no-default-browser-check \
+  --disable-background-networking --disable-gpu --disable-sync --no-proxy-server \
+  '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1' \
+  --window-size=1100,900 --user-data-dir="$browser_profile" \
+  --remote-debugging-address=127.0.0.1 --remote-debugging-port=0 about:blank
+```
+
+### 完整回归及授权边界
+
+用上文固定的 `183bb285`、`aa1bbbad`、`0a822c5c` 归档及对应 `RR_TEST_ISSUE21_*` 环境运行 `python3 -m unittest discover -v`，收件箱 84 项通过，无跳过。另运行 `python3 -m unittest -v inbox.test_zotero`（18 项）、`python3 -m unittest discover -s research/m0/collection -v`（9 项），以及 `python3 -m compileall -q inbox research/m0/collection research/m1/single-topic-pilot`，全部通过。
+
+精确 v5 基线归档 `ddb92a8` 生成临时合成库，通过 `python3 -m inbox.maintenance` 依次执行 `backup`、`upgrade`、`reconcile --upgrade`、`restore` 和普通 `reconcile`。升级为 v6，恢复为 v5，两个对账均 `matches=true`，完整性为 `ok`，各有 1 篇收录、1 条决定事件、1 条 PubMed 路径、1 条引文路径。升级库初始 Zotero 同步记录数为 0。归档 v5 用恢复库再次渲染已收录候选及两条路径。
+
+任务 worktree 的 `.rr-inbox/issue-25-rework/` 保留命令脚本、回归日志和收件箱/Chrome HTTP 记录。浏览器原始记录包括 `browser-first.log`（回环超时）、`browser-no-ip-exclusion.log`（解析失败复现）、`browser-click-first-retry.log`（点击无 PDF 请求）和 `browser-pass-1.log` 至 `browser-pass-3.log`。首次针对性测试修正了不合 Zotero 键格式的填充条目和指向旧测试 SQLite 的同步实例，原失败和复跑保存在 `zotero-first.log` 与 `zotero-second.log`。回归目录见 `regression.log` 首行，精确 v5 CLI 回执见 `v5.log`。
+
+正式库 65 篇中的样例未运行，待文库所有者授权的库类型、标识、样例或合规副本及书目和附件读取权限。真实 Zotero 隔离写入未运行，待专用文库及书目/文件写权限。实际免费获取未运行，待确认获准 DOI、免费获取授权和暂存目录。三项真实验收均未计入上述通过结果。

@@ -323,7 +323,8 @@ def zotero_status(paper, token, view_fields, zotero):
         return '<p class="conflict">Zotero 待核：请先核对文献身份和阅读决定。</p>'
     sync = paper.get("zotero")
     state = sync["state"] if sync else "paused"
-    if sync and state not in ("queued", "paused") and any(sync[key] != paper[key] for key in ("pmid", "doi")):
+    if (sync and state not in ("queued", "paused") and not (sync["conflicting_key"] and state == "review")
+            and any(sync[key] != paper[key] for key in ("pmid", "doi"))):
         sync, state = None, "paused"
     actions = []
     detail = ""

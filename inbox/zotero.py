@@ -20,6 +20,9 @@ from .zotero_api import MAX_PDF, ZoteroAPI, ZoteroError, pdf_bytes, web_url
 FREE_TAG = "research-radar:free-fulltext"
 FREE_VERSION = "ablesci, version 0.5.0"
 PMID = re.compile(r"[0-9]{1,12}")
+MAIN_TITLES = {"full text", "full text pdf", "正文", "全文"}
+SUPPLEMENT = re.compile(r"\b(?:supplement\w*|supporting (?:information|material\w*)|"
+                        r"appendix\w*|appendices)\b|补充材料|补充资料|附录")
 
 
 class Superseded(Exception):
@@ -79,6 +82,9 @@ def match(items, expected, title, bound):
             exact.append((item, ids))
         elif normalized_title and " ".join(data.get("title", "").casefold().split()) == normalized_title:
             weak = True
+    # A verified binding remains usable after a researcher trashes a duplicate.
+    if any(item["key"] == bound and enabled_item(item) for item, _ in exact):
+        exact = [(item, ids) for item, ids in exact if enabled_item(item)]
     if len(exact) > 1:
         raise IdentityReview("多个 Zotero 条目命中标识，需核对。")
     if exact:
@@ -91,6 +97,16 @@ def match(items, expected, title, bound):
     if bound or weak:
         raise IdentityReview("原绑定未命中或存在同题名条目，需核对 DOI/PMID。")
     return None, {}
+
+
+def recover_binding(items, expected, title, previous_keys):
+    """Resolve merged bindings from an active, unambiguous library snapshot."""
+    active = [item for item in items if enabled_item(item)]
+    item, ids = match(active, expected, title, None)
+    if (item is None or any(ids[kind] != {value} for kind, value in expected.items())
+            or any(other["key"] in previous_keys and other["key"] != item["key"] for other in active)):
+        raise IdentityReview("原绑定冲突：请在 Zotero 核对原条目，保留唯一有效条目及全部 DOI/PMID 后补同步。")
+    return item
 
 
 def bibliographic_data(work, ids):
@@ -110,9 +126,28 @@ def bibliographic_data(work, ids):
 def pdf_children(children, parent):
     return [item for item in children if item["data"].get("itemType") == "attachment"
             and item["data"].get("parentItem") == parent
+            and item["data"].get("linkMode") != "linked_url"
             and (item["data"].get("contentType") == "application/pdf"
                  or any(str(item["data"].get(key, "")).lower().endswith(".pdf")
                         for key in ("filename", "path", "url")))]
+
+
+def pdf_role(child, parent):
+    data = child["data"]
+
+    def label(value):
+        return " ".join(re.sub(r"[-_]+", " ", value.casefold()).split())
+
+    title = label(data.get("title") or "")
+    parent_title = label(parent["data"].get("title") or "")
+    main = title in MAIN_TITLES or (title and title == parent_title)
+    supplement = any(SUPPLEMENT.search(label(value)) for value in
+                     (title, data.get("filename") or "", (data.get("path") or "").rsplit("/", 1)[-1]))
+    if supplement and not main:
+        return "supplement"
+    if main and not supplement:
+        return "main"
+    return "unknown"
 
 
 class FreePDF:
@@ -133,6 +168,12 @@ class FreePDF:
             raise ValueError("免费全文命令需要已核对的 ablesci 0.5.0。")
 
     def get(self, doi):
+        try:
+            return self._download(doi)
+        except OSError:
+            raise ZoteroError("全文暂存目录或文件不可用，可补同步。") from None
+
+    def _download(self, doi):
         with TemporaryDirectory(prefix="radar-pdf-", dir=self.directory) as name:
             directory = Path(name).resolve()
             if directory.stat().st_mode & 0o077:
@@ -163,7 +204,7 @@ class FreePDF:
                         or not pdf_bytes(body, self.pdfinfo)):
                     raise ZoteroError("免费全文文件校验失败，可补同步。")
                 return body
-            except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
+            except (ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
                 raise ZoteroError("免费全文获取或校验失败，可补同步。") from None
 
 
@@ -269,12 +310,20 @@ class ZoteroSync:
 
         item = None
         attachment = None
+        recovered = False
         detail = ""
         try:
-            if not ids or sync["conflicting_key"]:
-                raise IdentityReview("缺少可核对的 DOI/PMID，或原候选绑定到不同 Zotero 条目。")
+            if not ids:
+                raise IdentityReview("缺少可核对的 DOI/PMID。")
             version, items = self.api.top()
-            item, remote_ids = match(items, ids, work["title"], sync["item_key"])
+            if sync["conflicting_key"]:
+                item = recover_binding(
+                    items, ids, work["title"], {sync["item_key"], sync["conflicting_key"]},
+                )
+                recovered = True
+                state, attachment, _ = self._fulltext(item, version)
+            else:
+                item, remote_ids = match(items, ids, work["title"], sync["item_key"])
             if item is None and self.writable:
                 if not work["title"]:
                     raise IdentityReview("缺少题名，无法创建 Zotero 条目。")
@@ -284,12 +333,12 @@ class ZoteroSync:
                 item, remote_ids = match(items, ids, work["title"], created["key"])
             if item is None:
                 state = "not_found"
-            else:
+            elif not recovered:
                 with self.store.connection(write=True) as db:
                     self._current(db, sync, ids)
                     db.execute("UPDATE zotero_sync SET item_key=? WHERE work_id=? AND library=?",
                                (item["key"], work["id"], self.library))
-                state, attachment = self._fulltext(item, version)
+                state, attachment, _ = self._fulltext(item, version)
                 doi = ids.get("doi") or next(iter(remote_ids.get("doi", ())), None)
                 if state == "missing" and sync["fetch_pdf"] and self.writable and self.free_pdf:
                     if not doi:
@@ -302,7 +351,7 @@ class ZoteroSync:
                     item, refreshed_ids = match(items, upload_ids, work["title"], item["key"])
                     if "doi" not in ids and doi not in refreshed_ids["doi"]:
                         raise IdentityReview("下载期间 Zotero 条目的 DOI 已变化。")
-                    state, attachment = self._fulltext(item, version)
+                    state, attachment, _ = self._fulltext(item, version)
                     if state == "missing":
                         still_selected()
                         if attachment is None:
@@ -314,15 +363,19 @@ class ZoteroSync:
                         self.api.upload_pdf(attachment["key"], body, still_selected)
                         version, items = self.api.top()
                         item, _ = match(items, ids, work["title"], item["key"])
-                        state, attachment = self._fulltext(item, version)
+                        state, attachment, _ = self._fulltext(item, version)
                         if state != "ready":
                             raise ZoteroError("上传后未能读回 Zotero 全文，可补同步。")
         except IdentityReview as error:
             state, detail = "review", str(error)
         except ZoteroError as error:
             state, detail = "failed", str(error)
+            recovered = False
         with self.store.connection(write=True) as db:
             self._current(db, sync, ids)
+            if recovered:
+                db.execute("""UPDATE zotero_sync SET item_key=?, conflicting_key=NULL, fetch_pdf=0
+                              WHERE work_id=? AND library=?""", (item["key"], work["id"], self.library))
             db.execute("""UPDATE zotero_sync SET state=?, checked_at=CURRENT_TIMESTAMP, detail=?,
                               pmid=?, doi=?, item_url=?, attachment_key=?,
                               fetch_pdf=CASE WHEN ?='ready' THEN 0 ELSE fetch_pdf END
@@ -335,21 +388,30 @@ class ZoteroSync:
         current, children = self.api.children(item["key"])
         if current != version:
             raise ZoteroError("核对附件时 Zotero 文库已变化，可补同步。")
-        blockers = []
-        pending = []
+        main, pending = [], []
         for child in pdf_children(children, item["key"]):
             data = child["data"]
-            if not data.get("deleted") and self.api.read_pdf(child):
-                return "ready", child
-            owned = (not data.get("deleted") and data.get("linkMode") == "imported_file"
-                     and data.get("filename") == "fulltext.pdf" and not data.get("md5")
-                     and any(tag.get("tag") == FREE_TAG for tag in data.get("tags", [])))
-            (pending if owned else blockers).append(child)
+            role = pdf_role(child, item)
+            if role == "supplement":
+                continue
+            if role == "unknown":
+                raise IdentityReview("已有 PDF 的正文身份不明，请在 Zotero 核对附件后补同步。")
+            owned = (data.get("linkMode") == "imported_file" and data.get("filename") == "fulltext.pdf"
+                     and not data.get("md5") and any(tag.get("tag") == FREE_TAG for tag in data.get("tags", [])))
+            (pending if owned and not data.get("deleted") else main).append(child)
         if len(pending) > 1:
             raise IdentityReview("存在多条待恢复的 PDF 附件，需核对。")
-        if blockers:
-            return "unreadable", None
-        return "missing", pending[0] if pending else None
+        if len(main) > 1:
+            raise IdentityReview("存在多个正文候选，请在 Zotero 核对附件后补同步。")
+        if main:
+            child = main[0]
+            body = self.api.read_pdf(child) if not child["data"].get("deleted") else None
+            return ("ready", child, body) if body else ("unreadable", None, None)
+        if pending:
+            child = pending[0]
+            body = self.api.read_pdf(child)
+            return ("ready", child, body) if body else ("missing", child, None)
+        return "missing", None, None
 
     def open_pdf(self, work_id):
         with self.store.connection() as db:
@@ -365,18 +427,15 @@ class ZoteroSync:
                 return None
         detail = ""
         try:
-            current = self.api.item(sync["item_key"])
-            if not current:
-                raise IdentityReview("Zotero 原绑定已失效，请核对条目。")
-            match([current], ids, work["title"], sync["item_key"])
-            child = self.api.item(sync["attachment_key"])
-            if child and pdf_children([child], current["key"]) and not child["data"].get("deleted"):
-                body = self.api.read_pdf(child)
-                if body:
-                    with self.store.connection() as db:
-                        self._current(db, sync, ids, state="ready")
-                    return body
-            state = "unreadable"
+            version, items = self.api.top()
+            current, _ = match(items, ids, work["title"], sync["item_key"])
+            state, child, body = self._fulltext(current, version)
+            if state == "ready":
+                if child["key"] != sync["attachment_key"]:
+                    raise IdentityReview("正文附件已变化，请补同步后打开。")
+                with self.store.connection() as db:
+                    self._current(db, sync, ids, state="ready")
+                return body
         except Superseded:
             return None
         except IdentityReview as error:

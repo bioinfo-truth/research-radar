@@ -827,9 +827,13 @@ class Store:
             conflict = current["conflicting_key"] or row["conflicting_key"]
             if current["item_key"] and row["item_key"] and current["item_key"] != row["item_key"]:
                 conflict = conflict or row["item_key"]
-            db.execute("""UPDATE zotero_sync SET state='queued', revision=revision+1, item_key=?,
-                              conflicting_key=?, fetch_pdf=max(fetch_pdf,?) WHERE work_id=? AND library=?""",
-                       (binding, conflict, row["fetch_pdf"], target_id, row["library"]))
+            db.execute("""UPDATE zotero_sync SET state=?, revision=revision+1, item_key=?, conflicting_key=?,
+                              item_url=NULL, attachment_key=NULL, checked_at=NULL, detail=?, fetch_pdf=?
+                          WHERE work_id=? AND library=?""",
+                       ("review" if conflict else "queued", binding, conflict,
+                        "请在 Zotero 核对原条目，再补同步。" if conflict else "",
+                        0 if conflict else max(current["fetch_pdf"], row["fetch_pdf"]),
+                        target_id, row["library"]))
             db.execute("DELETE FROM zotero_sync WHERE work_id=? AND library=?", (other_id, row["library"]))
 
     @staticmethod

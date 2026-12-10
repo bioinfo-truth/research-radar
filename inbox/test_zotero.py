@@ -40,17 +40,21 @@ ATTACHMENT = "ATTACH22"
 
 def fixture_pdf():
     PDF = b"%PDF-1.4\n"
+    contents = b"BT /F1 12 Tf 20 110 Td (Radar synthetic PDF) Tj ET"
     objects = (b"<< /Type /Catalog /Pages 2 0 R >>",
                b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-               b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>")
+               b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200]"
+               b" /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+               b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+               f"<< /Length {len(contents)} >>\nstream\n".encode() + contents + b"\nendstream")
     offsets = []
     for index, obj in enumerate(objects, 1):
         offsets.append(len(PDF))
         PDF += f"{index} 0 obj\n".encode() + obj + b"\nendobj\n"
     xref = len(PDF)
-    PDF += b"xref\n0 4\n0000000000 65535 f \n"
+    PDF += b"xref\n0 6\n0000000000 65535 f \n"
     PDF += b"".join(f"{offset:010d} 00000 n \n".encode() for offset in offsets)
-    return PDF + f"trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
+    return PDF + f"trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
 
 
 PDF = fixture_pdf()
@@ -80,6 +84,7 @@ class FixtureLibrary(ThreadingHTTPServer):
         self.files = {}
         self.pending = {}
         self.calls = []
+        self.pages = []
         self.version = 0
         self.write_barrier = None
         self.denied = False
@@ -95,13 +100,13 @@ class FixtureLibrary(ThreadingHTTPServer):
         return self.install(key, {"itemType": "journalArticle", "title": "Synthetic article " + pmid,
                                   "DOI": doi or "", "extra": f"PMID: {pmid}" if pmid else ""})
 
-    def attachment(self, body=PDF, **fields):
+    def attachment(self, body=PDF, *, key=ATTACHMENT, **fields):
         data = {"itemType": "attachment", "parentItem": MAIN, "linkMode": "imported_file",
-                "filename": "original.pdf", "contentType": "application/pdf"}
+                "title": "Full Text PDF", "filename": "original.pdf", "contentType": "application/pdf"}
         if body is not None:
             data["md5"] = hashlib.md5(body, usedforsecurity=False).hexdigest()
-            self.files[ATTACHMENT] = body
-        return self.install(ATTACHMENT, data | fields)
+            self.files[key] = body
+        return self.install(key, data | fields)
 
     def counts(self):
         attachments = sum(item["data"]["itemType"] == "attachment" for item in self.items.values())
@@ -145,6 +150,7 @@ class ZoteroHandler(BaseHTTPRequestHandler):
             if key == "top" or parts[-1] == "children":
                 query = parse_qs(path.query)
                 assert query["includeTrashed"] == ["1"]
+                server.pages.append((key, int(query["start"][0])))
                 if self.headers.get("If-Modified-Since-Version") == str(server.version):
                     self.reply(304)
                     return
@@ -227,20 +233,24 @@ def run_server(server):
     return close
 
 
-def discovered(path, *, conflict=False):
+def cite(store, *records):
+    citations = FakeCitations()
+    citations.add("900000101", "europepmc", "forward", [{"total": len(records), "records": records}])
+    store.enqueue_citation()
+    collect_citations(store, citations, store.claim_citation())
+
+
+def discovered(path, *, conflict=False, separate=False):
     store = Store(path)
     store.save(DEMO)
     store.enqueue("backfill")
     collect(store, Provider(), store.claim())
     store.add_seed({"pmid": "900000101", "title": "Fixture seed", "reason": "Synthetic",
                     "direction": "Fixture"})
-    citations = FakeCitations()
-    records = [record("europepmc", "MED:fixture", pmid=PMID, doi=DOI)]
+    records = [record("europepmc", "MED:fixture", pmid=None if separate else PMID, doi=DOI)]
     if conflict:
         records.append(record("europepmc", "MED:conflicting", pmid=PMID, doi=OTHER_DOI))
-    citations.add("900000101", "europepmc", "forward", [{"total": len(records), "records": tuple(records)}])
-    store.enqueue_citation()
-    collect_citations(store, citations, store.claim_citation())
+    cite(store, *records)
     return store
 
 
@@ -267,9 +277,10 @@ class ZoteroTest(unittest.TestCase):
         self.store.queue_zotero(self.work_id, LIBRARY, fetch_pdf=fetch)
         self.sync.wake.set()
 
-    def state(self):
+    def state(self, work_id=None):
         with self.store.connection() as db:
-            return dict(db.execute("SELECT * FROM zotero_sync WHERE work_id=?", (self.work_id,)).fetchone())
+            return dict(db.execute("SELECT * FROM zotero_sync WHERE work_id=?",
+                                   (work_id or self.work_id,)).fetchone())
 
     def assert_evidence(self, counts, paths=2):
         self.assertEqual(self.library.counts(), counts)
@@ -296,11 +307,16 @@ class ZoteroTest(unittest.TestCase):
         self.addCleanup(stop)
         return server, f"http://127.0.0.1:{server.server_port}"
 
-    def wait_state(self, state):
+    def wait_state(self, state, work_id=None):
         deadline = monotonic() + 8
-        while monotonic() < deadline and self.state()["state"] != state:
+        while monotonic() < deadline and self.state(work_id)["state"] != state:
             sleep(0.015)
-        self.assertEqual(self.state()["state"], state)
+        self.assertEqual(self.state(work_id)["state"], state)
+
+    def action(self, server, base, endpoint, work_id=None):
+        body = urlencode({"csrf": server.token, "work": work_id or self.work_id}).encode()
+        with self.browser.open(Request(base + endpoint, data=body), timeout=3) as response:
+            self.assertEqual(response.status, 200)
 
     def test_http_two_paths_reuse_existing_pdf_under_read_only_mode(self):
         self.library.parent()
@@ -354,6 +370,168 @@ class ZoteroTest(unittest.TestCase):
         self.assert_evidence((1, 1, 1, 0))
         self.assertEqual(before, (1, 0, 0, 0))
 
+    def test_supplement_before_main_and_changed_attachment_role_on_open(self):
+        self.library.parent()
+        self.library.attachment(PDF + b"\n% supplement", key="SUPPLE22",
+                                title="Supplementary Material", filename="supplement.pdf")
+        self.library.attachment()
+        self.select()
+        self.retry(fetch=True)
+        self.sync.step()
+        self.assertEqual((self.state()["state"], self.state()["attachment_key"]), ("ready", ATTACHMENT))
+        self.assertEqual(self.sync.open_pdf(self.work_id), PDF)
+        self.assertNotIn(("GET", "/storage/read/SUPPLE22"), self.library.calls)
+
+        self.library.attachment(body=None, title="Data Package")
+        self.assertIsNone(self.sync.open_pdf(self.work_id))
+        self.assertEqual(self.state()["state"], "review")
+        self.retry(fetch=True)
+        self.sync.step()
+        self.assertEqual(self.state()["state"], "review")
+        self.assertEqual(self.free.fetches, [])
+        self.assert_evidence((1, 2, 2, 0))
+        self.assertTrue(all(method == "GET" for method, _ in self.library.calls))
+
+    def test_multiple_named_main_pdfs_stay_in_review(self):
+        self.library.parent()
+        self.library.attachment()
+        self.library.attachment(key="ATTACH23", title=self.library.items[MAIN]["data"]["title"])
+        self.select()
+        self.retry(fetch=True)
+        self.sync.step()
+        self.assertEqual(self.state()["state"], "review")
+        self.assertIn("多个正文候选", self.state()["detail"])
+        self.assertIsNone(self.sync.open_pdf(self.work_id))
+        self.assertEqual(self.free.fetches, [])
+        self.assert_evidence((1, 2, 2, 0))
+        self.assertTrue(all(method == "GET" for method, _ in self.library.calls))
+
+    def test_external_pdf_url_allows_free_acquisition_without_following_url(self):
+        self.library.parent()
+        self.library.attachment(body=None, linkMode="linked_url", title="Full Text PDF",
+                                filename="", contentType="", url="https://example.invalid/article.pdf")
+        self.select()
+        server, base = self.app(self.sync)
+        self.wait_state("missing")
+        self.assert_evidence((1, 1, 0, 0))
+        self.action(server, base, "/zotero-fetch")
+        self.wait_state("ready")
+        self.assertNotEqual(self.state()["attachment_key"], ATTACHMENT)
+        self.assertEqual(self.sync.open_pdf(self.work_id), PDF)
+        self.action(server, base, "/zotero-sync")
+        self.wait_state("ready")
+        self.assertEqual(self.free.fetches, [DOI])
+        self.assert_evidence((1, 2, 1, 0))
+        self.assertNotIn(("GET", f"/{LIBRARY}/items/{ATTACHMENT}/file"), self.library.calls)
+
+    def test_storage_hash_mismatch_blocks_open_and_reacquisition_until_repaired(self):
+        self.library.parent()
+        self.library.attachment()
+        self.select()
+        self.sync.step()
+        self.assertEqual(self.state()["state"], "ready")
+        self.library.files[ATTACHMENT] = PDF + b"\n% stale but parseable"
+        self.assertIsNone(self.sync.open_pdf(self.work_id))
+        self.assertEqual(self.state()["state"], "unreadable")
+        self.retry(fetch=True)
+        self.sync.step()
+        self.assertEqual(self.state()["state"], "unreadable")
+        self.assertEqual(self.free.fetches, [])
+        self.assert_evidence((1, 1, 1, 0))
+        self.library.files[ATTACHMENT] = PDF
+        self.retry()
+        self.sync.step()
+        self.assertEqual(self.state()["attachment_key"], ATTACHMENT)
+        self.assertEqual(self.sync.open_pdf(self.work_id), PDF)
+        self.assert_evidence((1, 1, 1, 0))
+        self.assertTrue(all(method == "GET" for method, _ in self.library.calls))
+
+    def test_duplicate_identifiers_across_two_pages_stay_in_review(self):
+        self.library.parent()
+        for index in range(99):
+            label = "".join("23456789"[(index >> shift) & 7] for shift in (6, 3, 0))
+            self.library.parent(key="FILLR" + label, doi=f"10.5555/other{index}", pmid="")
+        duplicate = "ARTICL23"
+        self.library.parent(key=duplicate, pmid="", doi=DOI)
+        self.library.attachment()
+        self.select()
+        self.retry(fetch=True)
+        self.sync.step()
+        self.assertEqual(self.state()["state"], "review")
+        self.assertEqual(self.library.pages, [("top", 0), ("top", 100)])
+        self.assert_evidence((101, 1, 1, 0))
+        self.retry()
+        self.sync.step()
+        self.assertEqual(self.state()["state"], "review")
+        self.assert_evidence((101, 1, 1, 0))
+        del self.library.items[duplicate]
+        self.library.version += 1
+        self.retry()
+        self.sync.step()
+        self.assertEqual(self.state()["state"], "ready")
+        self.assertEqual(self.sync.open_pdf(self.work_id), PDF)
+        self.assert_evidence((100, 1, 1, 0))
+        self.assertTrue(all(method == "GET" for method, _ in self.library.calls))
+        self.assertEqual(self.free.fetches, [])
+
+    def test_merged_local_bindings_recover_read_only_via_inbox_after_remote_review(self):
+        self.store = discovered(self.directory / "separate.sqlite3", separate=True)
+        self.work_id = self.store.work_id(PMID)
+        self.sync = ZoteroSync(self.store, self.api, writable=True, free_pdf=self.free)
+        with self.store.connection() as db:
+            separate_id = self.store._find_work(db, "doi", DOI)["id"]
+        other_key = "ARTICL23"
+        self.library.parent(doi="")
+        self.library.parent(key=other_key, pmid="")
+        self.library.attachment(parentItem=other_key)
+        self.select()
+        self.store.decide(separate_id, "included", zotero_library=LIBRARY)
+        self.sync.step()
+        self.sync.step()
+        self.assertEqual(self.state()["item_key"], MAIN)
+        self.assertEqual(self.state(separate_id)["item_key"], other_key)
+
+        cite(self.store, record("europepmc", "MED:fixture", pmid=PMID, doi=DOI))
+        self.assertEqual((self.state()["state"], self.state()["conflicting_key"]), ("review", other_key))
+        server, base = self.app(self.sync)
+        with self.browser.open(base) as response:
+            self.assertIn("请在 Zotero 核对原条目，再补同步", response.read().decode())
+        self.action(server, base, "/zotero-sync", separate_id)
+        self.wait_state("review")
+        self.assertEqual(self.state()["item_key"], MAIN)
+        self.assertIn("多个 Zotero 条目", self.state()["detail"])
+        self.assertEqual(self.library.counts(), (2, 1, 1, 0))
+
+        # These changes represent actions by a researcher directly in Zotero.
+        self.library.install(MAIN, self.library.items[MAIN]["data"] | {"deleted": 1})
+        partial = self.library.items[other_key]["data"]
+        self.library.install(other_key, partial | {"deleted": 1})
+        self.action(server, base, "/zotero-fetch")
+        self.wait_state("review")
+        self.assertIsNone(self.state()["item_url"])
+        self.assertEqual(self.state()["conflicting_key"], other_key)
+        self.library.install(other_key, partial)
+        self.action(server, base, "/zotero-sync")
+        self.wait_state("review")
+        self.assertIn("全部 DOI/PMID", self.state()["detail"])
+        self.library.parent(key=other_key)
+        self.action(server, base, "/zotero-sync")
+        self.wait_state("ready")
+        self.assertEqual((self.state()["item_key"], self.state()["conflicting_key"]), (other_key, None))
+        self.assertEqual(self.sync.open_pdf(separate_id), PDF)
+        self.action(server, base, "/zotero-sync")
+        self.wait_state("ready")
+        self.assertEqual(self.library.counts(), (2, 1, 1, 0))  # includes the trashed parent
+        self.assertTrue(all(method == "GET" for method, _ in self.library.calls))
+        self.assertEqual(self.free.fetches, [])
+        _, decisions, works, _, paths, _ = self.store.view("all", history=True)
+        self.assertEqual((decisions, len(works), len(paths[self.work_id])), ({"included": 1}, 1, 2))
+        with self.store.connection() as db:
+            events = db.execute("SELECT origin_id,decision FROM reading_event WHERE work_id=? ORDER BY origin_id",
+                                (self.work_id,))
+            self.assertEqual([tuple(event) for event in events],
+                             [(self.work_id, "included"), (separate_id, "included")])
+
     def test_conflicting_identifiers_and_unreadable_files_do_not_write(self):
         self.library.parent(doi=OTHER_DOI)
         before = self.library.counts()
@@ -406,6 +584,7 @@ stage = sys.argv[3]
 api = LoopbackAPI(sys.argv[2])
 create = api.create
 upload = api.upload_pdf
+request = api._request
 def write_item(data, version):
     if stage == 'before':
         os._exit(73)
@@ -417,14 +596,20 @@ def write_file(*args):
     upload(*args)
     if stage == 'file':
         os._exit(73)
+def interrupt_registration(url, **options):
+    if stage == 'staged_file' and options.get('data', b'').startswith(b'upload='):
+        os._exit(73)
+    return request(url, **options)
 api.create = write_item
 api.upload_pdf = write_file
+api._request = interrupt_registration
 ZoteroSync(Store(sys.argv[1]), api, writable=True, free_pdf=SyntheticFreePDF()).step()
 """
         states = [
             ("before", (0, 0, 0, 0)),
             ("journalArticle", (1, 0, 0, 0)),
             ("attachment", (1, 1, 0, 0)),
+            ("staged_file", (1, 1, 0, 0)),
             ("file", (1, 1, 1, 0)),
         ]
         for stage, counts in states:
@@ -435,6 +620,8 @@ ZoteroSync(Store(sys.argv[1]), api, writable=True, free_pdf=SyntheticFreePDF()).
                 self.assertEqual(self.state()["state"], "queued")
                 if stage == "journalArticle":
                     self.assertIsNone(self.state()["item_key"])
+                if stage == "staged_file":
+                    self.assertEqual(list(self.library.pending.values()), [PDF])
                 self.assert_evidence(counts)
         reopened = ZoteroSync(Store(self.path), self.api, writable=True, free_pdf=self.free)
         self.assertTrue(reopened.step())
@@ -444,6 +631,9 @@ ZoteroSync(Store(sys.argv[1]), api, writable=True, free_pdf=SyntheticFreePDF()).
         self.assert_evidence((1, 1, 1, 0))
         self.assertEqual(sum("/items" == path.removeprefix("/" + LIBRARY)
                              for method, path in self.library.calls if method == "POST"), 2)
+        self.assertEqual(self.library.pending, {})
+        self.assertEqual(sum(method == "POST" and path.startswith("/storage/upload/")
+                             for method, path in self.library.calls), 2)
 
     def test_two_independent_radar_instances_use_remote_version_to_prevent_duplicate_parent(self):
         other = discovered(self.directory / "other.sqlite3")
@@ -513,7 +703,7 @@ ZoteroSync(Store(sys.argv[1]), api, writable=True, free_pdf=SyntheticFreePDF()).
         self.assertTrue(ZoteroSync(self.store, LoopbackAPI(self.library.base)).step())
         self.assertEqual(self.state()["state"], "not_found")
 
-    def test_free_cli_adapter_requires_doi_evidence_and_does_not_inherit_zotero_key(self):
+    def free_cli(self):
         script = self.directory / "synthetic-ablesci"
         fixture = self.directory / "fixture.pdf"
         fixture.write_bytes(PDF)
@@ -537,6 +727,10 @@ pathlib.Path(args[args.index('--manifest') + 1]).write_text(json.dumps({{'papers
 }}]}}))
 """)
         script.chmod(0o700)
+        return script
+
+    def test_free_cli_adapter_requires_doi_evidence_and_does_not_inherit_zotero_key(self):
+        script = self.free_cli()
         with patch.dict(os.environ, {"ZOTERO_API_KEY": "synthetic-secret"}):
             acquisition = FreePDF(str(script), self.directory, self.api.pdfinfo)
             self.assertEqual(acquisition.get(DOI), PDF)
@@ -544,6 +738,68 @@ pathlib.Path(args[args.index('--manifest') + 1]).write_text(json.dumps({{'papers
         with self.assertRaises(IdentityReview):
             acquisition.get(DOI)
         self.assertEqual(list(self.directory.glob("radar-pdf-*")), [])
+
+    def test_scratch_failures_are_sanitized_and_leave_worker_available(self):
+        scratch = self.directory / "fixture-nas"
+        scratch.mkdir()
+        self.sync.free_pdf = FreePDF(str(self.free_cli()), scratch, self.api.pdfinfo)
+        self.library.parent()
+        other_key = "ARTICL23"
+        next_record = record("europepmc", "MED:next", pmid="900000001", doi=OTHER_DOI)
+        cite(self.store, next_record)
+        self.library.parent(key=other_key, pmid=next_record.pmid, doi=next_record.doi)
+        self.library.attachment(key="ATTACH23", parentItem=other_key)
+        next_work = self.store.work_id(next_record.pmid)
+        self.select()
+        self.retry(fetch=True)
+        self.store.decide(next_work, "included", zotero_library=LIBRARY)
+
+        detached = scratch.rename(self.directory / "detached")
+        server, base = self.app(self.sync)
+        self.wait_state("failed")
+        self.wait_state("ready", next_work)
+        with self.browser.open(base) as response:
+            page = response.read().decode()
+        self.assertIn("全文暂存目录或文件不可用，可补同步", page)
+        self.assertNotIn(str(scratch), page)
+        self.assertEqual(self.library.counts(), (2, 1, 1, 0))
+        detached.rename(scratch)
+
+        original_stat = Path.stat
+
+        def unavailable_stat(path, *args, **options):
+            if path.parent == scratch and path.name.startswith("radar-pdf-"):
+                raise PermissionError(str(scratch))
+            return original_stat(path, *args, **options)
+
+        with patch.object(Path, "stat", unavailable_stat):
+            self.action(server, base, "/zotero-sync")
+            self.wait_state("failed")
+        self.assertEqual(self.library.counts(), (2, 1, 1, 0))
+
+        original_cleanup = TemporaryDirectory.cleanup
+
+        def unavailable_cleanup(temporary):
+            original_cleanup(temporary)
+            if Path(temporary.name).parent == scratch:
+                raise OSError(str(scratch))
+
+        with patch.object(TemporaryDirectory, "cleanup", unavailable_cleanup):
+            self.action(server, base, "/zotero-sync")
+            self.wait_state("failed")
+        self.assertEqual(self.library.counts(), (2, 1, 1, 0))
+        self.assertNotIn(str(scratch), self.state()["detail"])
+        self.assertEqual(list(scratch.iterdir()), [])
+        self.assertTrue(all(method == "GET" for method, _ in self.library.calls))
+
+        self.action(server, base, "/zotero-sync")
+        self.wait_state("ready")
+        self.assertEqual(self.sync.open_pdf(self.work_id), PDF)
+        self.action(server, base, "/zotero-sync")
+        self.wait_state("ready")
+        self.assertEqual(self.library.counts(), (2, 2, 2, 0))
+        self.assertEqual(sum(method == "POST" and path == f"/{LIBRARY}/items"
+                             for method, path in self.library.calls), 1)
 
     def test_upgrade_and_restore_keep_source_facts_and_leave_zotero_opt_in(self):
         self.store.decide(self.work_id, "included")

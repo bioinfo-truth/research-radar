@@ -9,7 +9,7 @@ from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 
 from .pubmed import BATCH_SIZE, ONE_DAY
-from .triage import TIERS, VERSION, screen
+from .triage import TIERS, VERSION, rule_triage, screen, triage_payload
 from .triage_model import InvalidJudgment, ModelUnavailable
 
 FIELDS = ("name", "scope", "criteria", "query", "start", "end")
@@ -19,7 +19,9 @@ DIRECTIONS = ("backward", "forward")
 TASK_STATES = ("queued", "running", "complete", "empty", "incomplete", "truncated", "failed")
 FINISHED_TASKS = ("complete", "empty", "incomplete", "truncated")
 TRACKING_INTERVAL = 24 * 60 * 60
+SCHEMA_VERSION = 5
 DOI_PATTERN = re.compile(r"10\.\d{4,9}/\S+")
+TRIAGE_RECENCY = "r.created_at, r.rowid"
 
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS topic (
@@ -294,6 +296,14 @@ class Store:
         try:
             db.execute("PRAGMA journal_mode=WAL")
             db.execute("PRAGMA foreign_keys=ON")
+            self.migrate_schema(db)
+        finally:
+            db.close()
+
+    @classmethod
+    def migrate_schema(cls, db):
+        """Initialize or migrate an idle SQLite connection using sqlite3.Row."""
+        with db:
             db.execute("BEGIN IMMEDIATE")
             legacy = db.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='paper'").fetchone()
@@ -304,7 +314,7 @@ class Store:
             for statement in SCHEMA:
                 db.execute(statement)
             if legacy:
-                self._migrate_legacy(db)
+                cls._migrate_legacy(db)
             if "doi" not in {row["name"] for row in db.execute("PRAGMA table_info(staging)")}:
                 db.execute("ALTER TABLE staging ADD COLUMN doi TEXT")
             work_columns = {row["name"] for row in db.execute("PRAGMA table_info(work)")}
@@ -326,13 +336,7 @@ class Store:
                 for column, definition in columns.items():
                     if column not in existing:
                         db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
-            db.execute("PRAGMA user_version=5")
-            db.commit()
-        except Exception:
-            db.rollback()
-            raise
-        finally:
-            db.close()
+            db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
 
     @staticmethod
     def _migrate_legacy(db):
@@ -702,7 +706,8 @@ class Store:
         with self.connection(write=True) as db:
             job = db.execute("SELECT * FROM run WHERE id=?", (run_id,)).fetchone()
             pmids = json.loads(job["pmids"])
-            staged = db.execute("SELECT * FROM staging WHERE run_id=?", (run_id,)).fetchall()
+            # Resolving conflicting identifiers can depend on which PMID is published first.
+            staged = db.execute("SELECT * FROM staging WHERE run_id=? ORDER BY pmid", (run_id,)).fetchall()
             offsets = db.execute("SELECT offset FROM batch WHERE run_id=?", (run_id,)).fetchall()
             if (job["next_offset"] != len(pmids) or {s["pmid"] for s in staged} != set(pmids)
                     or {row["offset"] for row in offsets} != set(range(0, len(pmids), BATCH_SIZE))):
@@ -1093,13 +1098,12 @@ class Store:
 
     @staticmethod
     def _save_triage(db, work, version, engine, result, error=""):
-        tier, relevance, category, reason, basis = result
         db.execute(
             """INSERT OR IGNORE INTO triage_result
                (work_id,version,engine,title,identity,tier,relevance,category,reason,basis,error)
                VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
             (work["id"], version, engine, work["title"], work["identity"],
-             tier, relevance, category, reason, json.dumps(basis, ensure_ascii=False), error),
+             *triage_payload(result, error)),
         )
 
     def refresh_triage(self, *, history=False):
@@ -1115,12 +1119,7 @@ class Store:
             topic = self.topic(db)
             version = topic["version"]
             for work in self._screening_inputs(db, version, VERSION, history):
-                try:
-                    result = screen(topic, work["title"], work["identity"])
-                    error = ""
-                except (ValueError, TypeError, re.error):
-                    error = "题名规则处理失败，可单独重试初筛。"
-                    result = "review", "unknown", "unknown", error, {"source": "title"}
+                result, error = rule_triage(topic, work["title"], work["identity"])
                 self._save_triage(db, work, version, VERSION, result, error)
 
     def screen_one(self, model, *, version=None):
@@ -1174,10 +1173,10 @@ class Store:
         if version is None:
             return results
         for row in db.execute(
-            """SELECT r.* FROM triage_result r JOIN work w ON w.id=r.work_id
+            f"""SELECT r.* FROM triage_result r JOIN work w ON w.id=r.work_id
                WHERE r.version=? AND r.title=w.title AND r.identity=w.identity
                  AND (r.engine=? OR ? IS NULL OR r.engine=?)
-               ORDER BY r.engine=? DESC, r.created_at, r.rowid""",
+               ORDER BY r.engine=? DESC, {TRIAGE_RECENCY}""",
             (version, VERSION, model_version, model_version, VERSION),
         ):
             entry = results.setdefault(row["work_id"], {"revisions": []})

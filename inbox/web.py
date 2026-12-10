@@ -8,7 +8,7 @@ from urllib.parse import quote, urlencode, urlsplit
 
 from .pubmed import ONE_DAY
 from .store import TRACKING_INTERVAL
-from .triage import CATEGORIES, RELEVANCE, TIERS
+from .triage import CATEGORIES, RELEVANCE, TIERS, VERSION
 
 LABELS = {"pending": "待筛", "included": "收录", "skipped": "略过"}
 FILTERS = {"all": "全部", **TIERS, **LABELS}
@@ -351,8 +351,6 @@ def article(paper, paths, token, view_fields, version):
     badges = []
     if paper["bucket"]:
         badges.append(f'<span class="badge {paper["bucket"]}">{BUCKETS[paper["bucket"]]}</span>')
-    elif paths:
-        badges.append('<span class="badge">PubMed 回溯</span>')
     sources = sorted({SOURCES[row["source"]] for row in paths if row["kind"] == "citation"})
     for source in sources:
         badges.append(f'<span class="badge source">{escape(source)}</span>')
@@ -383,7 +381,7 @@ def article(paper, paths, token, view_fields, version):
           <p class="badges">{"".join(badges)}</p>
           {conflict}
           {recommendation(paper, token, view_fields, version)}
-          <p class="path">{trail[0] if trail else "来源路径未记录"}</p>
+          <p class="path">{trail[0] if trail else "发现路径待核（所选范围无记录）"}</p>
           {other}
         </div>
         <div class="triage">
@@ -492,9 +490,10 @@ def page(store, selected, csrf, message="", error=False, interval=0, *, history=
         demo = f'<form action="/demo" method="post">{token}<button class="quiet">载入公开示例</button></form>'
     screening = ""
     if topic:
-        status = "已配置本机模型，处理中的条目先显示离线题名规则，可刷新查看进度。"
+        rule = f"离线题名规则（{VERSION}）"
+        status = f"已配置本机模型，处理中的条目先显示{rule}，可刷新查看进度。"
         if not model_version:
-            status = "当前未配置本机模型。页面标明已保存的模型判断或离线题名规则。"
+            status = f"当前未配置本机模型。使用{rule}或已保存的模型判断，每篇标明实际依据。"
         if offline:
             status += " 离线试用已暂停网络采集。"
         retry = ""

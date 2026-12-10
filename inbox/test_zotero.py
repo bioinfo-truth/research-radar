@@ -419,6 +419,124 @@ class ZoteroTest(unittest.TestCase):
             self.assertEqual(response.headers.get_content_type(), "text/plain")
             self.assertIn("全文当前不可用", response.read().decode())
 
+    def test_imported_download_reuses_original_without_pdf_location_metadata(self):
+        self.library.parent()
+        self.library.attachment(linkMode="imported_url", filename="", contentType="",
+                                url="https://publisher.invalid/download?file=article.pdf")
+        before = self.library.counts()
+        self.select()
+        server, base = self.app(self.sync)
+        fulltext = base + f"/fulltext/{self.work_id}"
+        self.wait_state("ready")
+
+        for url, mime in (("download?file=article.pdf", ""), ("delivery", None),
+                          ("export/123", "application/octet-stream")):
+            with self.subTest(url=url):
+                data = self.library.items[ATTACHMENT]["data"].copy()
+                data.pop("filename", None)
+                data.pop("contentType", None)
+                if mime is not None:
+                    data["contentType"] = mime
+                self.library.install(ATTACHMENT, data | {"url": "https://publisher.invalid/" + url})
+                first_call = len(self.library.calls)
+                self.action(server, base, "/zotero-fetch")
+                self.wait_state("ready")
+                self.assertEqual(self.state()["attachment_key"], ATTACHMENT)
+                with self.browser.open(fulltext, timeout=3) as response:
+                    self.assertEqual(response.status, 200)
+                    self.assertEqual(response.headers.get_content_type(), "application/pdf")
+                    self.assertEqual(response.read(), PDF)
+                self.assertEqual(self.library.calls[first_call:].count(
+                    ("GET", f"/{LIBRARY}/items/{ATTACHMENT}/file")), 2)
+                self.assert_evidence(before)
+
+        self.assertEqual(before, (1, 1, 1, 0))
+        self.assertEqual(self.free.fetches, [])
+        self.assertTrue(all(method == "GET" for method, _ in self.library.calls))
+
+    def test_imported_supplement_download_blocks_sync_and_stale_open(self):
+        self.library.parent()
+        conflict = "https://publisher.invalid/supplementary/download?file=article.pdf"
+        self.library.attachment(linkMode="imported_url", filename="", contentType="", url=conflict)
+        before = self.library.counts()
+        self.select()
+        server, base = self.app(self.sync)
+        fulltext = base + f"/fulltext/{self.work_id}"
+        file_request = ("GET", f"/{LIBRARY}/items/{ATTACHMENT}/file")
+        self.wait_state("review")
+        self.action(server, base, "/zotero-fetch")
+        self.wait_state("review")
+        self.assertIn("正文身份不明", self.state()["detail"])
+        self.assert_fulltext_unavailable(fulltext)
+        self.assertNotIn(file_request, self.library.calls)
+
+        data = self.library.items[ATTACHMENT]["data"]
+        self.library.install(ATTACHMENT, data | {"url": "https://publisher.invalid/download?file=article.pdf"})
+        self.action(server, base, "/zotero-sync")
+        self.wait_state("ready")
+        self.assertEqual(self.state()["attachment_key"], ATTACHMENT)
+        first_call = len(self.library.calls)
+        self.library.install(ATTACHMENT, data)
+        self.assert_fulltext_unavailable(fulltext)
+        self.wait_state("review")
+        self.assertIsNone(self.state()["attachment_key"])
+        self.assertIn("正文身份不明", self.state()["detail"])
+        self.assertNotIn(file_request, self.library.calls[first_call:])
+        self.assertEqual(before, (1, 1, 1, 0))
+        self.assert_evidence(before)
+        self.assertEqual(self.free.fetches, [])
+        self.assertTrue(all(method == "GET" for method, _ in self.library.calls))
+
+    def test_ambiguous_import_blocks_pending_pdf_recovery_until_identified(self):
+        self.library.parent()
+        self.library.attachment(b"<html>Synthetic snapshot</html>", key="SNAPSH22", linkMode="imported_url",
+                                filename="snapshot.html", contentType="", title="Snapshot")
+        self.library.attachment(b"Synthetic CSV", key="DATAPK22", linkMode="imported_url",
+                                filename="", contentType="text/csv", title="Full Text PDF")
+        self.library.attachment(body=None, key="PENDIN22", filename="fulltext.pdf", tags=[{"tag": FREE_TAG}])
+        self.library.attachment(b"%PDF-invalid", linkMode="imported_url", filename="", contentType="",
+                                url="https://publisher.invalid/delivery")
+        before = self.library.counts()
+        self.select()
+        server, base = self.app(self.sync)
+        fulltext = base + f"/fulltext/{self.work_id}"
+        original = ("GET", f"/{LIBRARY}/items/{ATTACHMENT}/file")
+        self.wait_state("unreadable")
+        self.action(server, base, "/zotero-fetch")
+        self.wait_state("unreadable")
+        self.assert_fulltext_unavailable(fulltext)
+        self.assertEqual(self.library.calls.count(original), 2)
+        self.assert_evidence(before)
+
+        first_call = len(self.library.calls)
+        data = self.library.items[ATTACHMENT]["data"]
+        self.library.install(ATTACHMENT, data | {"title": "Untitled attachment"})
+        self.action(server, base, "/zotero-fetch")
+        self.wait_state("review")
+        self.assertNotIn(original, self.library.calls[first_call:])
+        self.assert_evidence(before)
+        self.assertEqual(self.free.fetches, [])
+        self.assertTrue(all(method == "GET" for method, _ in self.library.calls))
+
+        self.library.install(ATTACHMENT, data | {"title": "Supplementary material"})
+        self.action(server, base, "/zotero-fetch")
+        self.wait_state("ready")
+        self.action(server, base, "/zotero-fetch")
+        self.wait_state("ready")
+        self.assertEqual(self.state()["attachment_key"], "PENDIN22")
+        with self.browser.open(fulltext, timeout=3) as response:
+            self.assertEqual(response.read(), PDF)
+        self.assertEqual(self.free.fetches, [DOI])
+        self.assertEqual(before, (1, 4, 3, 0))
+        self.assert_evidence((1, 4, 4, 0))
+        self.assertEqual([(method, path) for method, path in self.library.calls if method != "GET"], [
+            ("POST", f"/{LIBRARY}/items/PENDIN22/file"), ("POST", "/storage/upload/PENDIN22"),
+            ("POST", f"/{LIBRARY}/items/PENDIN22/file"),
+        ])
+        for key in ("SNAPSH22", "DATAPK22"):
+            self.assertNotIn(("GET", f"/{LIBRARY}/items/{key}/file"), self.library.calls)
+        self.assertNotIn(original, self.library.calls[first_call:])
+
     def test_imported_url_role_conflict_blocks_sync_and_open_until_corrected(self):
         origin = "https://publisher.invalid/"
         self.library.parent()

@@ -103,3 +103,24 @@ google-chrome --headless --no-first-run --no-default-browser-check \
 原始失败、复跑与浏览器证据留在工作树的 `.rr-inbox/issue-25-pdf-review/`。基线失败见 `targeted-baseline.log`，最终回归见 `regression-final.log`，浏览器请求和私有截图见 `browser.log` 与 `chrome-pdf.png`。提交仅包含实现、回归用例与说明。
 
 真实 65 篇样例、真实 Zotero 隔离文库写入、实际免费获取均未运行。仍分别需要正式库的获准样例及书目与附件读取权、专用隔离文库及写入权、获准 DOI 与免费获取授权及暂存目录。
+
+## 无 PDF 后缀的导入地址返工复验
+
+2026-12-10 UTC，接续返工 `b898f3a1-4e6d-4d25-b4dc-3af798b72270` 和独立复验 `e1fbd9a7-6e07-4633-bf27-e3385b1f3b9f`。基线为 `eef4fedb3500cd7d0148955a082e2240cd4b36a627b6c20ac2626aa160667695`。使用 Linux x86_64、Python 3.14.4、SQLite 3.46.1、Git 2.53.0、Poppler 26.01.0、Chrome 155.0.8059.84 和 Node.js 22.22.3。环境为临时 SQLite、收件箱 HTTP、回环 Zotero API 与 Storage、合成免费获取和 `publisher.invalid` 元数据。沿用合成 DOI `10.5555/radar25`、PMID `900000000` 及一页 PDF。
+
+| 场景 | 业务计数 | 实测结果 |
+| --- | --- | --- |
+| `download?file=article.pdf`、无查询参数的 `delivery` 及通用 MIME 的 `export/123` | `1/1/1/0 → 1/1/1/0` | 原 `ATTACH22` 在首次同步、显式获取请求及打开时复用。每组重试同步和打开各向 Zotero 发起一次原键的文件 GET。HTTP 200 返回原 PDF 字节，免费获取 0 次。 |
+| `supplementary/download?file=article.pdf` 与 `Full Text PDF` 冲突 | `1/1/1/0 → 1/1/1/0` | 首次同步及显式获取均待核。修正来源路径后补同步恢复原键，恢复冲突后旧链接 HTTP 404 并重新待核。冲突阶段只有 Zotero 元数据 GET，未读取文件。 |
+| 有可能是正文的导入附件、空的 Radar 恢复记录及非 PDF 同时存在 | `1/4/3/0 → 1/4/3/0 → 1/4/4/0` | 明确正文题名但文件不可读时标为无法核验，题名不明时待核。两阶段只有 GET，免费获取 0 次。模拟在 Zotero 明确标明补充件后，显式获取只调用一次，上传到原待恢复键 `PENDIN22`。重试复用同键，无创建请求。明确 HTML 快照和 CSV 全程无文件读取。 |
+
+计数依次为替身书目、附件记录、已登记文件和 `/request` 求助请求。三组测试均核对收录决定、一个决定事件及两条发现路径。前两组只有 GET，未访问来源 URL、调用免费获取或创建附件。链接文件、外部链接、回收站、散列不一致及并发重试由全套既有用例覆盖。
+
+- 用 `git archive HEAD inbox` 和 `git archive HEAD research/m0/collection` 导出上述基线，把本轮 `inbox/test_zotero.py` 放入归档。以 `env -i PATH="$PATH" PYTHONDONTWRITEBYTECODE=1 python3 -m unittest -v` 指定 `inbox.test_zotero.ZoteroTest` 下的三个新增用例 `test_imported_download_reuses_original_without_pdf_location_metadata`、`test_imported_supplement_download_blocks_sync_and_stale_open` 和 `test_ambiguous_import_blocks_pending_pdf_recovery_until_identified`。首次只导出 `inbox` 缺少 `research` 依赖，导入失败。补齐后旧版三项都因返回 `missing` 而失败，修复后 3/3 通过。
+- 在基线归档内以 `env -i PATH="$PATH" PYTHONPATH="$PWD" PYTHONDONTWRITEBYTECODE=1 python3 ../baseline-effects.py` 对照真实收件箱入口。旧版普通下载地址在显式获取后从 `1/1/1/0` 增至 `1/2/2/0`，免费调用一次并绑定新键 `RRITEM24`。原就绪链接换成补充下载路径后，旧版 GET 返回 404 并将状态改为缺全文。
+- 执行 `bash .rr-inbox/issue-25-url-review/regression.sh`，按上文固定提交归档，设置 `RR_TEST_ISSUE21_*` 后运行 `python3 -m unittest discover -v`，90 项通过，无跳过。`python3 -m unittest -v inbox.test_zotero` 24 项、`python3 -m unittest discover -s research/m0/collection -v` 9 项均通过。`python3 -m compileall -q inbox research/m0/collection research/m1/single-topic-pilot` 和差异检查通过。
+- 沿用上文 Chrome 参数，执行 `env -i PATH="$PATH" PYTHONPATH="$PWD" PYTHONDONTWRITEBYTECODE=1 python3 .rr-inbox/issue-25-url-review/browser.py`。两次均由 DevTools 点击收录页「打开 PDF」。普通下载地址返回 HTTP 200 和 `application/pdf`，内置阅读器加载。将同一附件改为冲突路径后点击旧链接，返回 HTTP 404 和 `text/plain`，显示「全文当前不可用」并进入待核。两组均为 `1/2/2/0 → 1/2/2/0`，活动件及回收件均各 `1/1`，Zotero 仅收到 GET，免费调用 0 次。新截图与上文公开的合成截图字节一致。
+
+原始命令、版本、失败和复跑记录留在 `.rr-inbox/issue-25-url-review/`，见 `targeted-baseline-missing-research.log`、`targeted-baseline.log`、`baseline-effects.log`、`targeted-fixed.log`、`regression.log`、`browser.log` 和 `versions.log`。本轮无新增公开附件。
+
+真实 65 篇样例、真实 Zotero 隔离写入和实际免费获取均未运行。正式库样例待文库所有者提供获准样例、文库标识及书目与附件读取权限。真实隔离写入待专用文库与写权限。实际免费获取待获准 DOI、获取授权及暂存目录。上述合成结果不计入真实验收。

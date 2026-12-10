@@ -130,19 +130,27 @@ def attachment_url_path(data):
         return ""
 
 
-def pdf_children(children, parent):
-    return [item for item in children if item["data"].get("itemType") == "attachment"
-            and item["data"].get("parentItem") == parent
-            and not item["data"].get("deleted")
-            and item["data"].get("linkMode") != "linked_url"
-            and (item["data"].get("contentType") == "application/pdf"
-                 or any(str(item["data"].get(key, "")).lower().endswith(".pdf")
-                        for key in ("filename", "path"))
-                 or attachment_url_path(item["data"]).lower().endswith(".pdf"))]
-
-
 def pdf_role(child, parent):
+    """Classify active file attachments before verifying the selected PDF's bytes."""
     data = child["data"]
+    mode = data.get("linkMode")
+    if (data.get("itemType") != "attachment" or data.get("parentItem") != parent["key"]
+            or data.get("deleted") or mode not in ("imported_url", "imported_file", "linked_file")):
+        return None
+
+    filename = data.get("filename") or ""
+    path = (data.get("path") or "").rsplit("/", 1)[-1]
+    names = (filename.lower(), path.lower())
+    mime = (data.get("contentType") or "").partition(";")[0].strip().lower()
+    marked_pdf = mime in ("application/pdf", "application/x-pdf") or any(name.endswith(".pdf") for name in names)
+    if not marked_pdf:
+        if mime not in ("", "application/octet-stream", "binary/octet-stream"):
+            return None
+        if any(name.endswith((".html", ".htm", ".xhtml")) for name in names):
+            return None
+    # An import URL can be an opaque download endpoint. Its path can describe the role,
+    # while the stored file determines whether an identified main attachment is a readable PDF.
+    source_path = attachment_url_path(data) if mode == "imported_url" else ""
 
     def label(value):
         return " ".join(re.sub(r"[-_]+", " ", value.casefold()).split())
@@ -150,10 +158,7 @@ def pdf_role(child, parent):
     title = label(data.get("title") or "")
     parent_title = label(parent["data"].get("title") or "")
     main = title in MAIN_TITLES or (title and title == parent_title)
-    source_path = attachment_url_path(data) if data.get("linkMode") == "imported_url" else ""
-    supplement = any(SUPPLEMENT.search(label(value)) for value in
-                     (title, data.get("filename") or "", (data.get("path") or "").rsplit("/", 1)[-1],
-                      source_path))
+    supplement = any(SUPPLEMENT.search(label(value)) for value in (title, filename, path, source_path))
     if supplement and not main:
         return "supplement"
     if main and not supplement:
@@ -400,13 +405,13 @@ class ZoteroSync:
         if current != version:
             raise ZoteroError("核对附件时 Zotero 文库已变化，可补同步。")
         main, pending = [], []
-        for child in pdf_children(children, item["key"]):
-            data = child["data"]
+        for child in children:
             role = pdf_role(child, item)
-            if role == "supplement":
+            if role in (None, "supplement"):
                 continue
             if role == "unknown":
-                raise IdentityReview("已有 PDF 的正文身份不明，请在 Zotero 核对附件后补同步。")
+                raise IdentityReview("已有附件的正文身份不明，请在 Zotero 核对附件后补同步。")
+            data = child["data"]
             owned = (data.get("linkMode") == "imported_file" and data.get("filename") == "fulltext.pdf"
                      and not data.get("md5") and any(tag.get("tag") == FREE_TAG for tag in data.get("tags", [])))
             (pending if owned else main).append(child)

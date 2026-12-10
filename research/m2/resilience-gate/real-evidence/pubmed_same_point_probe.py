@@ -30,7 +30,7 @@ BUDGET = 64
 MAX_SECONDS = 900
 ENDPOINT = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi"
 ONE_DAY = timedelta(days=1)
-PHASE_CAPS = {"count": 12, "enum": 24, "boundary": 12, "replay": 10, "retry": 6}
+PHASE_CAPS = {"count": 12, "enum": 32, "boundary": 12, "replay": 4, "retry": 4}
 EMPTY_WINDOW = {"outputmessages": ["No items found."]}
 
 
@@ -223,8 +223,6 @@ class Probe:
                     raise Stop("truncated_page", f"{window} offset {offset}")
                 if len(set(ids)) != len(ids) or tried & set(ids):
                     raise Stop("duplicate_within_leaf", f"{window} offset {offset}")
-                if self.collected & set(ids):
-                    raise Stop("duplicate_across_leaves", f"{window} offset {offset}")
                 tried |= set(ids)
                 self.collected |= set(ids)
                 self.pages[(window, offset)] = sha
@@ -232,6 +230,9 @@ class Probe:
             if len(tried) != count:
                 raise Stop("leaf_incomplete", f"{window} {len(tried)} != {count}")
             self.unions[window] = digest(canonical(sorted(tried)))
+        expected = sum(count for _, count in self.leaves)
+        if len(self.collected) != expected:
+            raise Stop("union_size_mismatch", f"{len(self.collected)} != {expected}")
         return self.collected
 
     def boundary(self):
@@ -274,7 +275,7 @@ def main():
     parser.add_argument("--live", action="store_true")
     parser.add_argument("--authorization", default="")
     parser.add_argument("--budget", type=int, default=0)
-    parser.add_argument("--resume", default="", help="previous run directory with summary.json")
+    parser.add_argument("--resume", action="append", default=[], help="previous run directory; repeat for a chain")
     args = parser.parse_args()
     if args.live == args.dry_run:
         raise SystemExit("choose exactly one of --live or --dry-run")
@@ -288,27 +289,40 @@ def main():
 
     prior = {}
     if args.resume:
-        previous = json.loads((Path(args.resume) / "summary.json").read_text())
-        if previous["query"] != QUERY or previous["parent"] != [str(START), str(END)]:
-            raise SystemExit("resume run has different query or parent window")
-        seconds = (datetime.fromisoformat(previous["finished_utc"].replace("Z", "+00:00"))
-                   - datetime.fromisoformat(previous["started_utc"].replace("Z", "+00:00"))).total_seconds()
-        prior = {"used": previous["requests"], "by_phase": previous["by_phase"], "seconds": seconds}
+        used, by_phase, first_start, last_end = 0, {}, None, None
+        for directory in args.resume:
+            previous = json.loads((Path(directory) / "summary.json").read_text())
+            if previous["query"] != QUERY or previous["parent"] != [str(START), str(END)]:
+                raise SystemExit(f"resume run {directory} has a different query or parent window")
+            if first_start is None or previous["started_utc"] < first_start:
+                first_start = previous["started_utc"]
+            if last_end is None or previous["finished_utc"] > last_end:
+                last_end = previous["finished_utc"]
+            for line in (Path(directory) / "requests.jsonl").read_text().splitlines():
+                row = json.loads(line)
+                used += 1
+                by_phase[row["phase"]] = by_phase.get(row["phase"], 0) + 1
+        seconds = (datetime.fromisoformat(last_end.replace("Z", "+00:00"))
+                   - datetime.fromisoformat(first_start.replace("Z", "+00:00"))).total_seconds()
+        prior = {"used": used, "by_phase": by_phase, "seconds": seconds}
     ledger = Ledger(prior)
     transport = SyntheticTransport() if args.dry_run else LiveTransport()
     probe = Probe(transport, ledger)
     if args.resume:
-        probe.counts = {tuple(date.fromisoformat(part) for part in key.split("|")): value
-                        for key, value in previous["counts"].items()}
-        for line in (Path(args.resume) / "requests.jsonl").read_text().splitlines():
-            row = json.loads(line)
-            if row.get("phase") != "enum" or row.get("error"):
-                continue
-            window = tuple(date.fromisoformat(part) for part in row["window"])
-            probe.pages[(window, row["retstart"])] = row["sha256"]
-            probe.edges[(window, row["retstart"])] = (row["first"], row["last"])
-        prior_ids = (Path(args.resume) / "pmids.txt").read_text().split()
-        probe.collected = set(prior_ids)
+        for directory in args.resume:
+            run = Path(directory)
+            previous = json.loads((run / "summary.json").read_text())
+            probe.counts.update({tuple(date.fromisoformat(part) for part in key.split("|")): value
+                                 for key, value in previous["counts"].items()})
+            for line in (run / "requests.jsonl").read_text().splitlines():
+                row = json.loads(line)
+                if row.get("phase") != "enum" or row.get("error"):
+                    continue
+                window = tuple(date.fromisoformat(part) for part in row["window"])
+                probe.pages[(window, row["retstart"])] = row["sha256"]
+                probe.edges[(window, row["retstart"])] = (row["first"], row["last"])
+            if (run / "pmids.txt").is_file():
+                probe.collected |= set((run / "pmids.txt").read_text().split())
         for window, count in probe.counts.items():
             offsets = [offset for offset in range(0, count, PAGE) if (window, offset) in probe.pages]
             if count and len(offsets) == (count + PAGE - 1) // PAGE:

@@ -7,8 +7,9 @@ import sqlite3
 import subprocess
 import sys
 import unittest
-from contextlib import closing
+from contextlib import closing, redirect_stdout
 from datetime import UTC, datetime
+from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
@@ -24,7 +25,7 @@ from .demo import DEMO
 from .store import SCHEMA, Store, TRACKING_INTERVAL
 from .test_citations import LEGACY, FakeCitations, record
 from .test_inbox import Provider
-from .trial import ARCHIVE, ISSUE, TRIAL_SEEDS, load, track_once
+from .trial import ARCHIVE, ISSUE, TRIAL_SEEDS, load, main as trial_main, track_once
 from .triage_trial import import_search, snapshot_digest
 from .web import effective_tier, page
 from .worker import Worker, collect, collect_citations
@@ -668,6 +669,72 @@ collect_citations(store, paged_client(), store.claim_citation())
         self.assertEqual([seed["pmid"] for seed in result["run"]["seeds"]], [SEED])
         self.assertIsNone(self.store.claim_citation())
         RECEIPTS["resume_frozen_round_from_trial_entry"] = {"failed": failed, "resumed": result}
+
+    def test_trial_cli_only_processes_a_while_b_citation_and_pubmed_are_queued(self):
+        seed = {"pmid": SEED, "title": "Fixture A", "direction": "Synthetic", "reason": "Fixture selection",
+                "tracking": 1, "tracking_reason": "Fixture tracking"}
+        for mode in ("--collect", "--track-once"):
+            for scheduled in (False, True):
+                with self.subTest(mode=mode, b_scheduled=scheduled):
+                    db_path = self.path.with_name(f"{mode}-{scheduled}.sqlite3")
+                    a = Store(db_path)
+                    b = a.for_topic(2)
+                    version_b = b.save(dict(DEMO, name="Fixture B"))
+                    b.add_seed(dict(seed, pmid=SECOND, title="Fixture B"))
+                    b.schedule_tracking(2, now=self.tick)
+                    if scheduled:
+                        b.schedule_tracking(2, now=self.tick + 2)
+                    else:
+                        b.enqueue_citation()
+                    b.enqueue("backfill")
+                    collect(b, Provider(), b.claim(topic_id=2))
+                    b.enqueue("backfill")
+
+                    # Exercise migration with an existing B job under the old singleton index.
+                    with a.connection(write=True) as db:
+                        db.execute("DROP INDEX one_active_citation_run")
+                        db.execute("""CREATE UNIQUE INDEX one_active_citation_run ON citation_run ((1))
+                                      WHERE state IN ('queued','running')""")
+                        db.execute("PRAGMA user_version=7")
+                    with patch("inbox.trial.TRIAL_SEEDS", (seed,)):
+                        a = Store(db_path)
+                        version_a, _ = load(a)
+
+                    if mode == "--track-once":
+                        a.schedule_tracking(2, now=self.tick)
+                    elif not scheduled:
+                        a.enqueue_citation()  # Resume A while an older B round is queued.
+
+                    b_citations = b.citation_runs()
+                    b_pubmed = b.view("all")[3]
+                    with a.connection() as db:
+                        b_schedule = db.execute("SELECT * FROM citation_schedule WHERE id=2").fetchone()
+                    self.assertEqual(b_citations[0]["version"], version_b)
+                    self.assertEqual((b_citations[0]["state"], b_pubmed[0]["state"]), ("queued", "queued"))
+
+                    client = FakeCitations()
+                    client.add(SEED, "europepmc", "forward", [{"total": 0, "records": ()}])
+                    output = StringIO()
+                    with (patch.object(sys, "argv", ["inbox.trial", "--db", str(db_path), mode]),
+                          patch("inbox.trial.TRIAL_SEEDS", (seed,)),
+                          patch("inbox.trial.CitationClient", return_value=client),
+                          patch("inbox.worker.CitationClient", return_value=client), redirect_stdout(output)):
+                        trial_main()
+                    raw = output.getvalue()
+                    receipt = json.loads(raw[raw.index("{"):])
+                    if mode == "--track-once":
+                        self.assertEqual(receipt["baseline"],
+                                         {"topic_candidates": 0, "citation_candidates": 0, "unique_works": 0})
+                        receipt = receipt["run"]
+                    self.assertEqual((receipt["state"], receipt["version"]), ("complete", version_a))
+                    self.assertEqual(bool(receipt["scheduled_at"]), mode == "--track-once")
+                    self.assertEqual(a.citation_runs()[0]["id"], receipt["id"])
+                    self.assertEqual({call[1] for call in client.calls}, {SEED})
+                    self.assertEqual(b.citation_runs(), b_citations)
+                    self.assertEqual(b.view("all")[3], b_pubmed)
+                    with a.connection() as db:
+                        self.assertEqual(db.execute("SELECT * FROM citation_schedule WHERE id=2").fetchone(),
+                                         b_schedule)
 
     def test_public_trial_load_and_http_tracking_controls_in_offline_mode(self):
         trial = Store(self.path.with_name("trial.sqlite3"))

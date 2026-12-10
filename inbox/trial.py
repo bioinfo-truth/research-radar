@@ -94,13 +94,12 @@ def load(store):
 def collect(store):
     """Run one explicit all-direction round (or resume it) and return its receipt."""
     with store.connection() as db:
-        if db.execute("""SELECT 1 FROM citation_run WHERE scheduled_at IS NOT NULL
-                         AND state IN ('queued','running')""").fetchone():
+        if store._active_citation_run(db, scheduled=True):
             raise ValueError("已有定期引文任务，请先用 --track-once 继续。")
-    run = store.claim_citation()
+    run = store.claim_citation(topic_id=store.topic_id)
     if run is None:
         store.enqueue_citation()
-        run = store.claim_citation()
+        run = store.claim_citation(topic_id=store.topic_id)
     collect_citations(store, CitationClient(), run)
     return store.citation_runs(run_id=run["id"])[0]
 
@@ -108,22 +107,20 @@ def collect(store):
 def track_once(store, interval):
     """Wait for the inbox worker's timer in an isolated database, then report one round."""
     with store.connection() as db:
-        if db.execute("""SELECT 1 FROM run WHERE state IN ('queued','running')
-                         UNION ALL SELECT 1 FROM citation_run WHERE scheduled_at IS NULL
-                         AND state IN ('queued','running')""").fetchone():
+        if store._active_run(db) or store._active_citation_run(db, scheduled=False):
             raise ValueError("请先完成试用库中已有的手动采集。")
         topic = store.topic(db)
-        pending = db.execute(
-            "SELECT 1 FROM citation_run WHERE scheduled_at IS NOT NULL AND state IN ('queued','running')"
-        ).fetchone()
+        pending = store._active_citation_run(db, scheduled=True)
         if not pending and (not topic or not db.execute(
             "SELECT 1 FROM seed WHERE version=? AND tracking=1", (topic["version"],)
         ).fetchone()):
             raise ValueError("请先标记至少一篇试用种子。")
         baseline = dict(zip(("topic_candidates", "citation_candidates", "unique_works"), db.execute(
-            """SELECT (SELECT count(DISTINCT work_id) FROM discovery),
-                      (SELECT count(DISTINCT work_id) FROM citation_path),
-                      (SELECT count(*) FROM work)"""
+            """SELECT (SELECT count(DISTINCT work_id) FROM discovery JOIN run ON run.id=discovery.run_id
+                       JOIN topic USING(version) WHERE topic_id=:topic),
+                      (SELECT count(DISTINCT work_id) FROM citation_path JOIN citation_run ON citation_run.id=run_id
+                       JOIN topic USING(version) WHERE topic_id=:topic),
+                      (SELECT count(*) FROM topic_work WHERE topic_id=:topic)""", {"topic": store.topic_id},
         ).fetchone()))
     started = datetime.now(UTC).isoformat()
     worker = Worker(store, None, 0, tracking_interval=interval)

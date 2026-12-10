@@ -129,8 +129,10 @@ class Worker:
 
     def run(self, *, tracking_once=False):
         next_tick = time.monotonic() + self.interval
-        next_tracking = dict.fromkeys(TOPIC_IDS, 0)
-        topics = [self.store.for_topic(topic_id) for topic_id in TOPIC_IDS]
+        scope = self.store.topic_id if tracking_once else None
+        topic_ids = (scope,) if tracking_once else TOPIC_IDS
+        next_tracking = dict.fromkeys(topic_ids, 0)
+        topics = [self.store.for_topic(topic_id) for topic_id in topic_ids]
         prefer_citation = False
         while not self.stop.is_set():
             self.wake.clear()
@@ -143,10 +145,10 @@ class Worker:
                     for topic in topics:
                         topic.enqueue("incremental")
                     next_tick = time.monotonic() + self.interval
-                citation = self.store.claim_citation() if not self.offline and prefer_citation else None
-                job = self.store.claim() if not self.offline and not citation else None
+                citation = self.store.claim_citation(topic_id=scope) if not self.offline and prefer_citation else None
+                job = self.store.claim(topic_id=scope) if not self.offline and not citation else None
                 if not self.offline and not prefer_citation and not job:
-                    citation = self.store.claim_citation()
+                    citation = self.store.claim_citation(topic_id=scope)
             except sqlite3.OperationalError as error:
                 if not _readonly(error):
                     raise

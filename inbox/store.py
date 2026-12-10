@@ -20,7 +20,7 @@ DIRECTIONS = ("backward", "forward")
 TASK_STATES = ("queued", "running", "complete", "empty", "incomplete", "truncated", "failed")
 FINISHED_TASKS = ("complete", "empty", "incomplete", "truncated")
 TRACKING_INTERVAL = 24 * 60 * 60
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 TOPIC_IDS = (1, 2)
 DOI_PATTERN = re.compile(r"10\.\d{4,9}/\S+")
 TRIAGE_RECENCY = "r.created_at, r.rowid"
@@ -131,7 +131,7 @@ SCHEMA = (
         conflict_count INTEGER,
         error TEXT
     )""",
-    """CREATE UNIQUE INDEX IF NOT EXISTS one_active_citation_run ON citation_run ((1))
+    """CREATE UNIQUE INDEX IF NOT EXISTS one_active_citation_run ON citation_run (version)
         WHERE state IN ('queued', 'running')""",
     """CREATE TABLE IF NOT EXISTS citation_schedule (
         id INTEGER PRIMARY KEY CHECK (id IN (1, 2)),
@@ -391,6 +391,9 @@ class Store:
                 if db.execute("""SELECT 1 FROM sqlite_master WHERE type='table'
                                  AND name='citation_schedule'""").fetchone():
                     db.execute("ALTER TABLE citation_schedule RENAME TO citation_schedule_legacy")
+            if version < 8:
+                # Admission still checks every revision of the selected topic.
+                db.execute("DROP INDEX IF EXISTS one_active_citation_run")
             for statement in SCHEMA:
                 db.execute(statement)
             if legacy:
@@ -622,11 +625,12 @@ class Store:
             ).rowcount:
                 raise ValueError("找不到可继续的采集任务。")
 
-    def claim(self):
+    def claim(self, *, topic_id=None):
         with self.connection(write=True) as db:
             row = db.execute(
                 """SELECT run.*, topic.query, topic.topic_id FROM run JOIN topic USING(version)
-                   WHERE state IN ('queued','running') ORDER BY state='running' DESC,id LIMIT 1""",
+                   WHERE state IN ('queued','running') AND (? IS NULL OR topic_id=?)
+                   ORDER BY state='running' DESC,id LIMIT 1""", (topic_id, topic_id),
             ).fetchone()
             if row:
                 db.execute("UPDATE run SET state='running' WHERE id=?", (row["id"],))
@@ -1022,6 +1026,13 @@ class Store:
                     (work["id"], int(work_id), version, tier, reason),
                 )
 
+    def _active_citation_run(self, db, *, scheduled=None):
+        return db.execute(
+            """SELECT 1 FROM citation_run JOIN topic USING(version)
+               WHERE topic_id=? AND state IN ('queued','running')
+               AND (? IS NULL OR (scheduled_at IS NOT NULL)=?)""", (self.topic_id, scheduled, scheduled),
+        ).fetchone()
+
     def enqueue_citation(self, *, expected_version=None):
         with self.connection(write=True) as db:
             topic = self.topic(db)
@@ -1029,9 +1040,7 @@ class Store:
                 raise ValueError("主题配置已更新，请重新打开后开始采集。")
             if not topic:
                 raise ValueError("请先保存主题。")
-            if self._active_run(db) or db.execute(
-                "SELECT 1 FROM citation_run WHERE state IN ('queued','running')"
-            ).fetchone():
+            if self._active_run(db) or self._active_citation_run(db):
                 raise ValueError("已有采集任务正在运行。")
             seeds = db.execute("SELECT * FROM seed WHERE version=? ORDER BY id", (topic["version"],)).fetchall()
             if not seeds:
@@ -1075,9 +1084,7 @@ class Store:
                 )
                 return deadline
             deadline = schedule["next_due"]
-            if tick < deadline or db.execute(
-                "SELECT 1 FROM citation_run WHERE state IN ('queued','running')"
-            ).fetchone():
+            if tick < deadline or self._active_citation_run(db):
                 return deadline
             seeds = db.execute(
                 "SELECT * FROM seed WHERE version=? AND tracking=1 ORDER BY id", (topic["version"],),
@@ -1090,11 +1097,13 @@ class Store:
                        (interval, deadline, self.topic_id))
             return deadline
 
-    def claim_citation(self):
+    def claim_citation(self, *, topic_id=None):
         with self.connection(write=True) as db:
             row = db.execute(
                 """SELECT citation_run.*,topic.topic_id FROM citation_run JOIN topic USING(version)
-                   WHERE state IN ('queued','running') ORDER BY id LIMIT 1""").fetchone()
+                   WHERE state IN ('queued','running') AND (? IS NULL OR topic_id=?)
+                   ORDER BY state='running' DESC,id LIMIT 1""", (topic_id, topic_id),
+            ).fetchone()
             if row:
                 db.execute(
                     """UPDATE citation_run SET state='running',
@@ -1263,7 +1272,7 @@ class Store:
 
     def retry_citation(self, run_id):
         with self.connection(write=True) as db:
-            if db.execute("SELECT 1 FROM citation_run WHERE state IN ('queued','running')").fetchone():
+            if self._active_citation_run(db):
                 raise ValueError("已有采集任务正在运行。")
             if not db.execute(
                 """UPDATE citation_run SET state='queued', error=NULL, finished_at=NULL

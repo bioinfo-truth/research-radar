@@ -11,7 +11,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, build_opener
 
 from research.m0.collection.verify import (
-    IncompleteWindow, NoRedirects, check, digest, parse_page, retry_after, validate_page,
+    IncompleteWindow, NoRedirects, check, digest, parse_page, retry_after,
 )
 
 BASE = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/"
@@ -81,8 +81,6 @@ class PubMed:
         than silently truncated.
         """
         trace = []
-        pmids = []
-        counts = {"total": 0}
 
         def request(first, last, offset):
             dates = f"{first}:{last - ONE_DAY}".replace("-", "/")
@@ -111,10 +109,14 @@ class PubMed:
             if count > LEAF_LIMIT:
                 check((last - first) > ONE_DAY, f"{first} 单日命中 {count} 篇，无法再拆窗")
                 middle = first + timedelta(days=(last - first).days // 2)
-                scan(first, middle)
-                scan(middle, last)
-                return
-            seen = set()
+                found = scan(first, middle)
+                # A PMID may match crdt in one child and mdat in another.
+                found.update(scan(middle, last))
+                check(len(found) == count,
+                      f"拆窗 {first} 至 {last} 的唯一编号数 {len(found)} 与报告计数 {count} 不符")
+                return found
+            found = {}
+            check(count != 0 or not page, "返回条数与报告计数不符")
             for offset in range(0, count, PAGE_SIZE):
                 if offset:
                     observed, page, sha = request(first, last, offset)
@@ -123,16 +125,13 @@ class PubMed:
                     check(observed == count, "分页期间报告计数发生变化")
                 expected = min(PAGE_SIZE, count - offset)
                 check(len(page) == expected, "返回条数与报告计数不符")
-                check(len(set(page)) == len(page) and not (seen & set(page)), "分页返回重复编号")
-                seen.update(page)
-                pmids.extend(page)
-            check(len(seen) == count, "窗口内编号数与报告计数不符")
-            counts["total"] += count
+                page_ids = dict.fromkeys(page)
+                check(len(page_ids) == len(page) and found.keys().isdisjoint(page_ids), "分页返回重复编号")
+                found.update(page_ids)
+            check(len(found) == count, "窗口内编号数与报告计数不符")
+            return found
 
-        scan(start, end)
-        check(len(set(pmids)) == len(pmids) and len(pmids) == counts["total"],
-              "跨窗出现重复或缺失编号")
-        return pmids, trace
+        return list(scan(start, end)), trace
 
     def summaries(self, pmids):
         payload, sha = self.request("esummary.fcgi", {"id": ",".join(pmids), "version": "2.0"})

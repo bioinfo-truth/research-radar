@@ -42,7 +42,7 @@ python3 research/m2/resilience-gate/real-evidence/pubmed_probe.py /tmp/rr-m2-pub
 ## 仍待验收
 
 - 已补齐专用环境真实墙钟的调度进程停启证据。生产恢复时限及相关外部依赖联合故障仍未验。
-- 已补齐真实 PubMed 宽窗及窄窗样本。真实饱和窗的完整枚举仍需可信快照或可独立对账的获准数据。
+- 已补齐真实 PubMed 宽窗及窄窗样本。真实饱和窗的完整枚举仍需可信快照或可独立对账的获准数据。常驻实现对三条完整性主张只能证明「截断不发布」一项，差异与缺口见[常驻实现核对](PUBMED-IMPLEMENTATION-CHECK.md)。
 - 提供方确认语义和以后可执行的最小沙盒条件见[通知文档核查](NOTIFICATION.md)。真实通知及提供方沙盒仍未执行。
 
 完整 M2 门禁仍开放，M3 保持待启动。
@@ -78,3 +78,7 @@ python3 research/m2/resilience-gate/real-evidence/pubmed_probe.py /tmp/rr-m2-pub
 ## Linux x86-64 原生隔离复测
 
 采用只含回环接口的独立 Linux 网络命名空间，以原生进程运行 PostgreSQL、Temporal 和调度器。两窗和七窗各两轮的正确性、耗时与清理全部通过，首派发观测上界最大 1.031 秒，两窗清空最大 3.037 秒，七窗清空最大 8.808 秒。结果限定于原生隔离环境、正常停启与合成工作量。PubMed 和 Resend 仍缺正式证据。 [原生冻结协议](retest/NATIVE-PROTOCOL.md) · [逐轮原始证据和判定](evidence/retest-native/README.md)
+
+## 常驻实现与 M2 原型的 PubMed 能力核对
+
+对常驻交付 `8f78cd2` 与 M2 原型逐项复核。结论：只有「截断时不发布且不推进水位」在两个实现上都有证据；「分页漂移」只有原型能证明，常驻实现没有 ESearch 分页；「最小窗饱和」两边都不能证明，常驻没有日期拆窗。常驻离线测试 99 项、3 项跳过、0 失败；原型 7 个案例按 `identity_origin` 离线复算 62 项全过，两份历史回执逐字节相同。独立冻结参考集仍缺，最小决策二选一（年度基线导出或同点探针批次），并需先确定正式对账是否覆盖 `[mdat]` 增量窗。 [核对与判定](PUBMED-IMPLEMENTATION-CHECK.md) · [常驻探针回执](evidence/resident-pubmed-probe.json) · [原型真值复算](evidence/pubmed-oracle-check.json)

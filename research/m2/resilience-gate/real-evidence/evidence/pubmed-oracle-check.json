@@ -1,0 +1,354 @@
+{
+ "cases": {
+  "first": {
+   "drift": [
+    {
+     "check": "failure reason",
+     "observed": "incomplete/count_drift",
+     "passed": true
+    },
+    {
+     "check": "no publish, no watermark move",
+     "observed": "{\"count\": 0, \"covered_until\": \"2025-04-01\", \"generation\": 0, \"ids_sha256\": \"4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945\"}",
+     "passed": true
+    },
+    {
+     "check": "reported count changed between pages",
+     "observed": "[5, 6]",
+     "passed": true
+    },
+    {
+     "check": "audit records the closed outcome",
+     "observed": "[('incomplete', 'count_drift')]",
+     "passed": true
+    }
+   ],
+   "exact_cap": [
+    {
+     "check": "failure reason",
+     "observed": "incomplete/saturated_day",
+     "passed": true
+    },
+    {
+     "check": "no publish, no watermark move",
+     "observed": "{\"count\": 0, \"covered_until\": \"2025-03-09\", \"generation\": 0, \"ids_sha256\": \"4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945\"}",
+     "passed": true
+    },
+    {
+     "check": "split reached a one-day window",
+     "observed": "[['2025-03-09', '2025-03-10']]",
+     "passed": true
+    },
+    {
+     "check": "audit records the closed outcome",
+     "observed": "[('incomplete', 'saturated_day')]",
+     "passed": true
+    }
+   ],
+   "overlap": [
+    {
+     "check": "failure reason",
+     "observed": "incomplete/duplicate_across_windows",
+     "passed": true
+    },
+    {
+     "check": "no publish, no watermark move",
+     "observed": "{\"count\": 0, \"covered_until\": \"2025-05-01\", \"generation\": 0, \"ids_sha256\": \"4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945\"}",
+     "passed": true
+    },
+    {
+     "check": "window was split before the duplicate was seen",
+     "observed": "[['2025-05-01', '2025-05-03']]",
+     "passed": true
+    },
+    {
+     "check": "audit records the closed outcome",
+     "observed": "[('incomplete', 'duplicate_across_windows')]",
+     "passed": true
+    }
+   ],
+   "split": [
+    {
+     "check": "published set matches the identifier oracle",
+     "observed": "{\"count\": 10001, \"covered_until\": \"2025-02-05\", \"generation\": 1, \"ids_sha256\": \"51c6607a64efb288764e6da7fabf36959bff0fa578dd58e8f1b5593cdaae65a6\"}",
+     "passed": true
+    },
+    {
+     "check": "trial completed",
+     "observed": "complete",
+     "passed": true
+    },
+    {
+     "check": "date partition matches the oracle",
+     "observed": "[['2025-02-01', '2025-02-03'], ['2025-02-03', '2025-02-05']]",
+     "passed": true
+    },
+    {
+     "check": "replay re-read the same parent window",
+     "observed": "complete, 2 leaves",
+     "passed": true
+    },
+    {
+     "check": "audit records one completion",
+     "observed": "[('complete', None), ('replay', None)]",
+     "passed": true
+    }
+   ],
+   "transaction": [
+    {
+     "check": "failure reason",
+     "observed": "incomplete/before_commit",
+     "passed": true
+    },
+    {
+     "check": "no publish, no watermark move",
+     "observed": "{\"count\": 0, \"covered_until\": \"2025-06-01\", \"generation\": 0, \"ids_sha256\": \"4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945\"}",
+     "passed": true
+    },
+    {
+     "check": "rollback kept the parent uncovered",
+     "observed": "unchanged",
+     "passed": true
+    },
+    {
+     "check": "resume completed after rollback",
+     "observed": "complete",
+     "passed": true
+    },
+    {
+     "check": "resumed state matches the identifier oracle",
+     "observed": "{\"count\": 3, \"covered_until\": \"2025-06-02\", \"generation\": 1, \"ids_sha256\": \"bc41a54c3ca27636658f00f88d83f5a828773ac7a080d079297f83c81db9f187\"}",
+     "passed": true
+    },
+    {
+     "check": "audit records the closed outcome",
+     "observed": "[('incomplete', 'before_commit'), ('complete', None), ('replay', None)]",
+     "passed": true
+    }
+   ],
+   "truncated": [
+    {
+     "check": "failure reason",
+     "observed": "incomplete/truncated_page",
+     "passed": true
+    },
+    {
+     "check": "no publish, no watermark move",
+     "observed": "{\"count\": 0, \"covered_until\": \"2025-04-04\", \"generation\": 0, \"ids_sha256\": \"4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945\"}",
+     "passed": true
+    },
+    {
+     "check": "short page after a full first page",
+     "observed": "2 pages, returns [2, 1]",
+     "passed": true
+    },
+    {
+     "check": "audit records the closed outcome",
+     "observed": "[('incomplete', 'truncated_page')]",
+     "passed": true
+    }
+   ],
+   "unsplittable": [
+    {
+     "check": "failure reason",
+     "observed": "incomplete/saturated_day",
+     "passed": true
+    },
+    {
+     "check": "no publish, no watermark move",
+     "observed": "{\"count\": 0, \"covered_until\": \"2025-03-01\", \"generation\": 0, \"ids_sha256\": \"4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945\"}",
+     "passed": true
+    },
+    {
+     "check": "split reached a one-day window",
+     "observed": "[['2025-03-01', '2025-03-03'], ['2025-03-02', '2025-03-03']]",
+     "passed": true
+    },
+    {
+     "check": "audit records the closed outcome",
+     "observed": "[('incomplete', 'saturated_day')]",
+     "passed": true
+    }
+   ]
+  },
+  "second": {
+   "drift": [
+    {
+     "check": "failure reason",
+     "observed": "incomplete/count_drift",
+     "passed": true
+    },
+    {
+     "check": "no publish, no watermark move",
+     "observed": "{\"count\": 0, \"covered_until\": \"2025-04-01\", \"generation\": 0, \"ids_sha256\": \"4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945\"}",
+     "passed": true
+    },
+    {
+     "check": "reported count changed between pages",
+     "observed": "[5, 6]",
+     "passed": true
+    },
+    {
+     "check": "audit records the closed outcome",
+     "observed": "[('incomplete', 'count_drift')]",
+     "passed": true
+    }
+   ],
+   "exact_cap": [
+    {
+     "check": "failure reason",
+     "observed": "incomplete/saturated_day",
+     "passed": true
+    },
+    {
+     "check": "no publish, no watermark move",
+     "observed": "{\"count\": 0, \"covered_until\": \"2025-03-09\", \"generation\": 0, \"ids_sha256\": \"4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945\"}",
+     "passed": true
+    },
+    {
+     "check": "split reached a one-day window",
+     "observed": "[['2025-03-09', '2025-03-10']]",
+     "passed": true
+    },
+    {
+     "check": "audit records the closed outcome",
+     "observed": "[('incomplete', 'saturated_day')]",
+     "passed": true
+    }
+   ],
+   "overlap": [
+    {
+     "check": "failure reason",
+     "observed": "incomplete/duplicate_across_windows",
+     "passed": true
+    },
+    {
+     "check": "no publish, no watermark move",
+     "observed": "{\"count\": 0, \"covered_until\": \"2025-05-01\", \"generation\": 0, \"ids_sha256\": \"4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945\"}",
+     "passed": true
+    },
+    {
+     "check": "window was split before the duplicate was seen",
+     "observed": "[['2025-05-01', '2025-05-03']]",
+     "passed": true
+    },
+    {
+     "check": "audit records the closed outcome",
+     "observed": "[('incomplete', 'duplicate_across_windows')]",
+     "passed": true
+    }
+   ],
+   "split": [
+    {
+     "check": "published set matches the identifier oracle",
+     "observed": "{\"count\": 10001, \"covered_until\": \"2025-02-05\", \"generation\": 1, \"ids_sha256\": \"51c6607a64efb288764e6da7fabf36959bff0fa578dd58e8f1b5593cdaae65a6\"}",
+     "passed": true
+    },
+    {
+     "check": "trial completed",
+     "observed": "complete",
+     "passed": true
+    },
+    {
+     "check": "date partition matches the oracle",
+     "observed": "[['2025-02-01', '2025-02-03'], ['2025-02-03', '2025-02-05']]",
+     "passed": true
+    },
+    {
+     "check": "replay re-read the same parent window",
+     "observed": "complete, 2 leaves",
+     "passed": true
+    },
+    {
+     "check": "audit records one completion",
+     "observed": "[('complete', None), ('replay', None)]",
+     "passed": true
+    }
+   ],
+   "transaction": [
+    {
+     "check": "failure reason",
+     "observed": "incomplete/before_commit",
+     "passed": true
+    },
+    {
+     "check": "no publish, no watermark move",
+     "observed": "{\"count\": 0, \"covered_until\": \"2025-06-01\", \"generation\": 0, \"ids_sha256\": \"4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945\"}",
+     "passed": true
+    },
+    {
+     "check": "rollback kept the parent uncovered",
+     "observed": "unchanged",
+     "passed": true
+    },
+    {
+     "check": "resume completed after rollback",
+     "observed": "complete",
+     "passed": true
+    },
+    {
+     "check": "resumed state matches the identifier oracle",
+     "observed": "{\"count\": 3, \"covered_until\": \"2025-06-02\", \"generation\": 1, \"ids_sha256\": \"bc41a54c3ca27636658f00f88d83f5a828773ac7a080d079297f83c81db9f187\"}",
+     "passed": true
+    },
+    {
+     "check": "audit records the closed outcome",
+     "observed": "[('incomplete', 'before_commit'), ('complete', None), ('replay', None)]",
+     "passed": true
+    }
+   ],
+   "truncated": [
+    {
+     "check": "failure reason",
+     "observed": "incomplete/truncated_page",
+     "passed": true
+    },
+    {
+     "check": "no publish, no watermark move",
+     "observed": "{\"count\": 0, \"covered_until\": \"2025-04-04\", \"generation\": 0, \"ids_sha256\": \"4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945\"}",
+     "passed": true
+    },
+    {
+     "check": "short page after a full first page",
+     "observed": "2 pages, returns [2, 1]",
+     "passed": true
+    },
+    {
+     "check": "audit records the closed outcome",
+     "observed": "[('incomplete', 'truncated_page')]",
+     "passed": true
+    }
+   ],
+   "unsplittable": [
+    {
+     "check": "failure reason",
+     "observed": "incomplete/saturated_day",
+     "passed": true
+    },
+    {
+     "check": "no publish, no watermark move",
+     "observed": "{\"count\": 0, \"covered_until\": \"2025-03-01\", \"generation\": 0, \"ids_sha256\": \"4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945\"}",
+     "passed": true
+    },
+    {
+     "check": "split reached a one-day window",
+     "observed": "[['2025-03-01', '2025-03-03'], ['2025-03-02', '2025-03-03']]",
+     "passed": true
+    },
+    {
+     "check": "audit records the closed outcome",
+     "observed": "[('incomplete', 'saturated_day')]",
+     "passed": true
+    }
+   ]
+  }
+ },
+ "checks": 62,
+ "failed": [],
+ "receipts_byte_identical": true,
+ "runs": [
+  "first",
+  "second"
+ ],
+ "verdict": "passed"
+}

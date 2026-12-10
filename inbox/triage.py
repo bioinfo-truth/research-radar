@@ -1,5 +1,6 @@
 """Explainable title-based screening for the inbox's saved PubMed concepts."""
 
+import json
 import re
 import unicodedata
 
@@ -143,3 +144,18 @@ def screen(topic, title, identity):
     else:
         tier, reason = "review", f"{context}，需查摘要确认研究类型和纳排条件。"
     return tier, relevance, category, reason, basis
+
+
+def rule_triage(topic, title, identity):
+    """Return the deterministic backfill result and its persisted error, if any."""
+    try:
+        return screen(topic, title, identity), ""
+    except (ValueError, TypeError, re.error):
+        error = "题名规则处理失败，可单独重试初筛。"
+        return ("review", "unknown", "unknown", error, {"source": "title"}), error
+
+
+def triage_payload(result, error):
+    """Return the persisted business fields of a recommendation."""
+    tier, relevance, category, reason, basis = result
+    return tier, relevance, category, reason, json.dumps(basis, ensure_ascii=False), error

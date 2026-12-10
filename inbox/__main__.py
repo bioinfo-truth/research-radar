@@ -197,7 +197,8 @@ def main():
                 initial = not store.topic(db)
             if initial:
                 store.save(DEMO, expected_version=0)
-        worker = Worker(store, PubMed(), options.interval_seconds, model=model, offline=options.offline,
+        client = None if options.offline else PubMed()
+        worker = Worker(store, client, options.interval_seconds, model=model, offline=options.offline,
                         tracking_interval=options.tracking_interval_seconds)
         with InboxServer(options.port, store, worker) as server:
             thread = Thread(target=worker.run, daemon=True, name="inbox-worker")

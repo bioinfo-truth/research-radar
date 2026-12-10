@@ -119,7 +119,7 @@ class Worker:
                  tracking_interval=TRACKING_INTERVAL):
         self.store = store
         self.client = client
-        self.citations = citations or CitationClient()
+        self.citations = citations if offline else (citations or CitationClient())
         self.interval = interval
         self.tracking_interval = 0 if offline else tracking_interval
         self.model = model

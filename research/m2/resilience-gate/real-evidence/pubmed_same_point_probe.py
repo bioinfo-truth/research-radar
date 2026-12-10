@@ -21,7 +21,7 @@ from pathlib import Path
 
 QUERY = '(bibliometric*[Title/Abstract] OR "citation analysis"[Title/Abstract])'
 START, END = date(1990, 1, 1), date(2026, 1, 1)
-CAP = 10_000
+CAP = 6_000
 PAGE = 1_000
 SPACING = 1.25
 TIMEOUT = 12
@@ -30,7 +30,7 @@ BUDGET = 64
 MAX_SECONDS = 900
 ENDPOINT = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi"
 ONE_DAY = timedelta(days=1)
-PHASE_CAPS = {"count": 9, "enum": 24, "boundary": 12, "replay": 10, "retry": 9}
+PHASE_CAPS = {"count": 12, "enum": 24, "boundary": 12, "replay": 10, "retry": 6}
 EMPTY_WINDOW = {"outputmessages": ["No items found."]}
 
 
@@ -129,6 +129,7 @@ class Probe:
         self.unions = {}
         self.leaves = []
         self.collected = set()
+        self.completed = set()
 
     def call(self, phase, window, retstart=0, retmax=PAGE):
         attempt = 0
@@ -180,12 +181,12 @@ class Probe:
                 raise Stop("provider_warning", json.dumps(warnings, ensure_ascii=True))
             if status != 200:
                 raise Stop("http_status", str(status))
-            return count, ids
+            return count, ids, row["sha256"]
 
     def count(self, window):
         if window in self.counts:
             return self.counts[window]
-        count, _ = self.call("count", window, 0, 1)
+        count, _, _ = self.call("count", window, 0, 1)
         self.counts[window] = count
         return count
 
@@ -211,9 +212,11 @@ class Probe:
 
     def enumerate(self):
         for window, count in self.leaves:
+            if window in self.completed:
+                continue
             tried = set()
             for offset in range(0, count, PAGE):
-                observed, ids = self.call("enum", window, offset, PAGE)
+                observed, ids, sha = self.call("enum", window, offset, PAGE)
                 if observed != count:
                     raise Stop("count_drift", f"{window} {count} -> {observed}")
                 if len(ids) != min(PAGE, count - offset) or not ids:
@@ -224,7 +227,7 @@ class Probe:
                     raise Stop("duplicate_across_leaves", f"{window} offset {offset}")
                 tried |= set(ids)
                 self.collected |= set(ids)
-                self.pages[(window, offset)] = digest(canonical(ids))
+                self.pages[(window, offset)] = sha
                 self.edges[(window, offset)] = (ids[0], ids[-1])
             if len(tried) != count:
                 raise Stop("leaf_incomplete", f"{window} {len(tried)} != {count}")
@@ -238,13 +241,13 @@ class Probe:
                     continue
                 if self.ledger.by_phase.get("boundary", 0) >= PHASE_CAPS["boundary"]:
                     return
-                _, ids = self.call("boundary", window, offset, PAGE)
-                if digest(canonical(ids)) != self.pages[(window, offset)]:
+                _, ids, sha = self.call("boundary", window, offset, PAGE)
+                if sha != self.pages[(window, offset)]:
                     raise Stop("page_changed_on_reread", f"{window} offset {offset}")
         for window, count in self.leaves:
             if count <= PAGE or self.ledger.by_phase.get("boundary", 0) >= PHASE_CAPS["boundary"]:
                 continue
-            _, ids = self.call("boundary", window, PAGE - 1, 2)
+            _, ids, _ = self.call("boundary", window, PAGE - 1, 2)
             expected = [self.edges[(window, 0)][1], self.edges[(window, PAGE)][0]]
             if ids != expected:
                 raise Stop("cross_page_offset_mismatch", f"{window} {ids} != {expected}")
@@ -255,8 +258,8 @@ class Probe:
         for offset in range(0, count, PAGE):
             if self.ledger.by_phase.get("replay", 0) >= PHASE_CAPS["replay"]:
                 break
-            _, ids = self.call("replay", window, offset, PAGE)
-            if digest(canonical(ids)) != self.pages.get((window, offset)):
+            _, ids, sha = self.call("replay", window, offset, PAGE)
+            if sha != self.pages.get((window, offset)):
                 raise Stop("replay_mismatch", f"{window} offset {offset}")
             done += 1
         return {"window": [str(window[0]), str(window[1])],
@@ -297,6 +300,19 @@ def main():
     if args.resume:
         probe.counts = {tuple(date.fromisoformat(part) for part in key.split("|")): value
                         for key, value in previous["counts"].items()}
+        for line in (Path(args.resume) / "requests.jsonl").read_text().splitlines():
+            row = json.loads(line)
+            if row.get("phase") != "enum" or row.get("error"):
+                continue
+            window = tuple(date.fromisoformat(part) for part in row["window"])
+            probe.pages[(window, row["retstart"])] = row["sha256"]
+            probe.edges[(window, row["retstart"])] = (row["first"], row["last"])
+        prior_ids = (Path(args.resume) / "pmids.txt").read_text().split()
+        probe.collected = set(prior_ids)
+        for window, count in probe.counts.items():
+            offsets = [offset for offset in range(0, count, PAGE) if (window, offset) in probe.pages]
+            if count and len(offsets) == (count + PAGE - 1) // PAGE:
+                probe.completed.add(window)
     verdict, reasons, replay = "self-consistent", [], {}
     try:
         probe.split()

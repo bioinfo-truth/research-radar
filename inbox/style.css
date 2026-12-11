@@ -148,3 +148,11 @@ button.compact { padding: 3px 7px; }
 .overview a[aria-current="true"] { color: var(--ink); font-weight: 700; }
 
 .overview-links { display: flex; flex-wrap: wrap; gap: .25rem 1rem; }
+
+.standard-filter, .standard-related { margin: 16px 0 0; max-width: 48rem; }
+.standard-filter nav { margin: 8px 0; }
+.standard-filter a[aria-current] { font-weight: 700; }
+.standards-list li + li, .standard-related-list li + li { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 12px; }
+.standards-list p, .standard-related-list p { margin-top: 5px; overflow-wrap: anywhere; }
+.standard-related-list { list-style: none; margin: 10px 0 0; padding: 0; }
+.standard-related h2 + p { margin-top: 8px; }

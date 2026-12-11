@@ -9,6 +9,7 @@ SOURCE_KIND = {"journal": "期刊", "wechat": "公众号"}
 RUN_STATE = {"running": "待完成，可重试", "failed": "失败", "superseded": "已失效", "succeeded": "成功"}
 REC_STATE = {"pending": "待复核", "retained": "已保留", "removed": "已移出"}
 EVENT = {"retain": "保留", "remove": "移出", "restore": "恢复", "select": "选入"}
+RULE_GROUPS = (("core", "核心兴趣"), ("exploratory", "探索兴趣"), ("exclusions", "排除规则"))
 
 
 def _page(title, body, message, error):
@@ -36,6 +37,8 @@ def _sources(sources, kind):
             counts = "—"
             if run["checked"] is not None:
                 counts = f'{run["checked"]}／{run["matched"]}／{run["reviewed"]}／{run["retained"]}'
+                if run["excluded"]:
+                    counts += f' · 排除 {run["excluded"]}'
             rows.append(f'<li>#{run["id"]} [{run["start"]}, {run["end"]}) UTC · v{run["profile_version"]}'
                         f' · {outcome}{detail} · {counts}</li>')
         history = (f'<details open><summary>检查回执（检查／命中／人工复核／保留）</summary><ul>'
@@ -45,6 +48,24 @@ def _sources(sources, kind):
         entries.append(f'<li><h3>{escape(source["name"])}</h3>'
                        f'<p>{escape(source["locator"])}{enabled} · 水位 {boundary}</p>{history}</li>')
     return f'<ul>{"".join(entries)}</ul>' if entries else '<p>暂无登记来源。</p>'
+
+
+def _profile_rules(profile):
+    groups = []
+    for key, label in RULE_GROUPS:
+        rules = (profile["exclusions"] if key == "exclusions" else
+                 [rule for rule in profile["rules"] if rule.get("category", "core") == key])
+        rows = "".join(f'<li>{escape(rule["reason"])} · {escape(" + ".join(rule["all"]))}</li>' for rule in rules)
+        groups.append(f'<h3>{label}</h3><ul>{rows}</ul>' if rows else f'<p>{label} · 无</p>')
+    return "".join(groups)
+
+
+def _assessment_reason(item):
+    reason = item["reason"]
+    exclusion = item["exclusion_reason"]
+    if exclusion:
+        return f'已排除 · {exclusion}' + (f' · 同时命中 {reason}' if reason else "")
+    return f'命中 · {reason}' if reason else '未命中'
 
 
 def _recommendation(rec, topics, csrf):
@@ -89,8 +110,10 @@ def _recommendation(rec, topics, csrf):
                           f'<button class="quiet compact">选入 {escape(topic)}</button></form>')
             topic_rows.append(f'<li>{escape(topic)}{status}{select}</li>')
     identity = '<p class="conflict">书目标识待核。</p>' if rec["work_identity"] == "review" else ""
-    reasons = "".join(
-        f'<li>{escape(item["name"])} · {escape(item["reason"] or "当前画像未命中")}</li>' for item in rec["items"])
+    reasons = "".join(f'<li>{escape(item["name"])} · {escape(_assessment_reason(item))}</li>' for item in rec["items"])
+    history_rows = "".join(f'<li>v{item["profile_version"]} · {escape(item["name"])} · '
+                           f'{escape(_assessment_reason(item))}</li>' for item in rec["history"])
+    history = f'<details><summary>历版画像依据</summary><ul>{history_rows}</ul></details>' if history_rows else ""
     audit = "".join(f'<li>{event["created_at"]} UTC · {EVENT[event["action"]]}'
                     f' {escape(topics.get(event["topic_id"], ""))}</li>' for event in rec["events"])
     audit = f'<details><summary>操作历史</summary><ul>{audit}</ul></details>' if audit else ""
@@ -102,6 +125,7 @@ def _recommendation(rec, topics, csrf):
 <p>首次订阅发现 {rec['first_found_at']} UTC · {escape(first['name'])} · 画像 v{rec['first_profile']}</p>
 <p>{escape(rec['first_reason'])}</p>{identity}
 <details><summary>当前画像 v{rec['profile_version']} · 来源和依据</summary><ul>{reasons}</ul></details>
+{history}
 <form action="/recommendation-action" method="post">{fields}{actions}</form>
 {f'<ul>{"".join(topic_rows)}</ul>' if topic_rows else ''}{audit}</div></li>"""
 
@@ -111,20 +135,30 @@ def recommendations_page(store, csrf, message="", error=False):
     status = monitor.status()
     profile = status["profile"]
     if profile:
-        rules = "".join(f'<li>{escape(rule["reason"])} · {escape(" + ".join(rule["all"]))}</li>'
-                        for rule in profile["rules"])
-        info = f'<p>{escape(profile["name"])} · v{profile["version"]}</p><ul>{rules}</ul>'
+        info = f'<p>{escape(profile["name"])} · v{profile["version"]}</p>{_profile_rules(profile)}'
     else:
         info = '<p>尚未登记画像。</p>'
+    versions = "".join(f'<details><summary>v{old["version"]} · {escape(old["name"])}</summary>'
+                       f'{_profile_rules(old)}</details>' for old in status["profile_history"])
+    if versions:
+        info += f'<details><summary>画像历史</summary>{versions}</details>'
+    exclusions = monitor.assessments(version=profile["version"], excluded_only=True)["items"][:20] if profile else []
+    excluded_rows = "".join(f'<li>{escape(item["title"] or "（来源未提供题名）")} · {escape(item["name"])}'
+                            f' · {escape(_assessment_reason(item))}</li>' for item in exclusions)
+    excluded = (f'<details><summary>当前画像排除记录（最多 20 条）</summary><ul>{excluded_rows}</ul></details>'
+                if excluded_rows else "")
     recs, topics = monitor.recommendations()
-    visible = "".join(_recommendation(rec, topics, csrf) for rec in recs if rec["state"] != "removed")
+    visible = "".join(_recommendation(rec, topics, csrf) for rec in recs if rec["state"] != "removed" and rec["matched"])
+    reviewed = "".join(_recommendation(rec, topics, csrf) for rec in recs if rec["state"] != "removed" and not rec["matched"])
     hidden_recs = "".join(_recommendation(rec, topics, csrf) for rec in recs if rec["state"] == "removed")
     rows = f'<ul class="paper-list">{visible}</ul>' if visible else '<p>暂无推荐。</p>'
+    previous = (f'<details><summary>当前未推荐的人工记录</summary><ul class="paper-list">{reviewed}</ul></details>'
+                if reviewed else "")
     removed = (f'<details><summary>已移出推荐</summary><ul class="paper-list">{hidden_recs}</ul></details>'
                if hidden_recs else "")
-    body = f"""<section class="panel"><h2>研究画像</h2>{info}</section>
+    body = f"""<section class="panel"><h2>研究画像</h2>{info}{excluded}</section>
 <section class="panel"><h2>公众号来源</h2>{_sources(status['sources'], 'wechat')}</section>
-<section aria-label="推荐内容">{rows}{removed}</section>"""
+<section aria-label="推荐内容">{rows}{previous}{removed}</section>"""
     return _page("相关推荐", body, message, error)
 
 

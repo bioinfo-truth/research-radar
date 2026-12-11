@@ -56,6 +56,7 @@ SCHEMA = (
         reason TEXT NOT NULL,
         PRIMARY KEY(item_id,profile_version)
     )""",
+    """CREATE INDEX IF NOT EXISTS monitor_assessment_version ON monitor_assessment(profile_version,item_id)""",
     """CREATE TABLE IF NOT EXISTS monitor_run_item (
         run_id INTEGER NOT NULL REFERENCES monitor_run,
         item_id INTEGER NOT NULL REFERENCES monitor_item,
@@ -78,6 +79,12 @@ SCHEMA = (
         PRIMARY KEY(topic_id,work_id)
     )""",
 )
+
+ADDITIONS = {
+    "research_profile": {"exclusions": "TEXT NOT NULL DEFAULT '[]'"},
+    "monitor_assessment": {"exclusion_reason": "TEXT NOT NULL DEFAULT ''"},
+    "monitor_run_item": {"exclusion_reason": "TEXT NOT NULL DEFAULT ''"},
+}
 
 
 def merge_work_recommendations(db, target_id, other_id):

@@ -22,11 +22,16 @@ python3 -m inbox --db "$RR_MONITOR_DB" --offline --tracking-interval-seconds 0 -
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"local-test","version":"1"}}}
 {"jsonrpc":"2.0","method":"notifications/initialized"}
 {"jsonrpc":"2.0","id":2,"method":"tools/list"}
-{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"monitor_save_profile","arguments":{"name":"示例画像","expected_version":0,"rules":[{"all":["microbiota","donor"],"reason":"供者相关证据"},{"all":["orbital","webinar"],"reason":"示例活动"}]}}}
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"monitor_save_profile","arguments":{"name":"示例画像","expected_version":0,"rules":[{"all":["microbiota","donor"],"reason":"供者相关证据","category":"core"},{"all":["orbital","webinar"],"reason":"示例活动","category":"exploratory"}],"exclusions":[{"all":["cardiovascular imaging"],"reason":"心血管影像"}]}}}
 {"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"monitor_save_source","arguments":{"id":"microbiome","kind":"journal","name":"Microbiome","locator":"2049-2618","start":"2026-12-09","expected_revision":0}}}
 {"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"monitor_save_source","arguments":{"id":"wechat-example","kind":"wechat","name":"合成公众号","locator":"demo-publisher","start":"2026-12-09","expected_revision":0}}}
 {"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"monitor_status"}}
+{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"monitor_assessments","arguments":{"version":1,"excluded_only":true}}}
 ```
+
+正向规则可标为 `core` 或 `exploratory`，既有未标组的规则继续作为核心兴趣运行。规则逐来源记录评估。标题与摘要的合并文本满足排除词组时，该记录计入排除并退出推荐命中计数，仍保存同时触发的正向依据。期刊书目继续以已解析的书目标识归并。更新时省略 `exclusions` 会沿用上一版，显式传 `[]` 可清除。`monitor_status` 返回当前画像、历史画像及运行回执。`monitor_assessments` 返回指定画像版本的正向与排除依据，默认当前版本，每页最多 100 条，使用结果的 `next_before_id` 作为下页的 `before_id`。
+
+网页「相关推荐」显示画像规则、版本历史和当前最多 20 条排除记录。当前画像不再推荐、但已有人工操作的条目，可在当前未推荐的人工记录或已移出推荐中查阅。推荐保留和移出状态、历版依据、课题纳排与 Zotero 绑定由各自的既有记录保留。首次推荐时间取 Radar 写入推荐的 UTC 时间。运行回执的命中、排除及来源快照保留当轮的判断。
 
 订阅身份由固定类型与定位符定义。期刊用 ISSN，公众号用获准导出目录内的稳定账号别名。可用最新 `expected_revision` 修改名称和暂停状态。更换来源应登记新来源，以便分别保存水位和发现来源。暂停后续启会从原水位继续。画像和来源修改采用版本检查，过期修改会被拒绝。
 

@@ -248,6 +248,88 @@ Monitor(Store(sys.argv[1])).run_source("journal", today=date(2026,5,5), fetch=la
         self.assertEqual(self.monitor.status()["sources"][0]["runs"][0]["matched"], 0)
         self.assertEqual(len(self.store.catalog()), 1)
 
+    def test_exclusion_priority_through_mcp_and_recommendations_page(self):
+        core = [{"all": [term], "reason": term, "category": "core"}
+                for term in ("肠道微生态", "菌群移植", "免疫", "代谢")]
+        exploratory = [{"all": [term], "reason": term, "category": "exploratory"}
+                       for term in ("空间组学", "类器官")]
+        profile = dict(name="隔离画像", rules=core + exploratory,
+                       exclusions=[{"all": ["心血管影像"], "reason": "排除心血管影像"}], expected_version=0)
+        # A separate inbox verifies that the first version can declare all three groups.
+        self.store = Store(self.root / "demo-profile.sqlite3")
+        self.monitor = Monitor(self.store)
+        result = self.mcp(("tools/call", {"name": "monitor_save_profile", "arguments": profile}))[1]
+        self.assertFalse(result["isError"])
+        self.register("account", "wechat", "synthetic-account")
+        account = self.root / "synthetic-account"
+        account.mkdir()
+        (account / f"{START}_{NEXT}.json").write_text(json.dumps(dict(
+            account="synthetic-account", start=START, end=NEXT, complete=True, items=[
+                dict(id="match", date=START, title="代谢专题"),
+                dict(id="exclude", date=START, title="心血管影像中的代谢指标"),
+            ])))
+        run = self.monitor.run_source("account", today=TODAY, wechat_root=self.root)
+        self.assertEqual((run["checked"], run["matched"], run["excluded"], run["reviewed"], run["retained"]), (2, 1, 1, 0, 0))
+        self.assertEqual(len(self.monitor.recommendations()[0]), 1)
+        self.assertEqual(self.store.catalog(), [])
+        history = self.mcp(("tools/call", {"name": "monitor_status"}), ("tools/call", {
+            "name": "monitor_assessments", "arguments": {"version": 1, "excluded_only": True}}))
+        status, assessments = (json.loads(history[index]["content"][0]["text"]) for index in (1, 2))
+        self.assertEqual(status["profile"]["rules"], core + exploratory)
+        self.assertEqual(status["profile"]["exclusions"], profile["exclusions"])
+        excluded, = assessments["items"]
+        self.assertEqual((excluded["title"], excluded["reason"], excluded["exclusion_reason"],
+                          excluded["recommendation_id"]),
+                         ("心血管影像中的代谢指标", "代谢（代谢）", "排除心血管影像（心血管影像）", None))
+        with offline_inbox(self.store.path) as base:
+            related = urlopen(base + "/recommendations").read().decode()
+            self.assertIn('>代谢专题</h3>', related)
+            self.assertNotIn('>心血管影像中的代谢指标</h3>', related)
+            self.assertIn('心血管影像中的代谢指标 · account · 已排除', related)
+            self.assertIn('排除规则', related)
+
+    def test_exclusion_revision_keeps_manual_history_and_old_receipts(self):
+        names = "Cardiac imaging with microbiota donor outcomes", "Cardiac imaging of microbiota donors"
+        blocked = [{"all": ["cardiac imaging"], "reason": "Outside the research scope"}]
+        paper = record(title=names[0])
+        other_doi = "10.5555/radar32-other"
+        other = record(external_id=other_doi, doi=other_doi, title=names[1] + " with donor data")
+        self.run_journal(paper)
+        self.action("retain")
+        first, = self.monitor.recommendations()[0]
+        self.run_journal(other)
+        base_args = dict(name="Cross topic", rules=RULES)
+        self.monitor.save_profile(**base_args, exclusions=blocked, expected_version=1)
+        self.assertEqual(self.monitor.save_profile(**base_args, expected_version=2), {"version": 2, "reevaluated": 0})
+        current, = self.monitor.recommendations()[0]
+        self.assertEqual(current["id"], first["id"])
+        self.assertFalse(current["matched"])
+        self.assertEqual(current["state"], "retained")
+        self.assertEqual(current["history"][0]["reason"], first["first_reason"])
+        self.assertEqual(self.monitor.status()["profile_history"][0]["exclusions"], [])
+        self.action("remove")
+        rerun = self.run_journal(paper, other)
+        self.assertEqual((rerun["matched"], rerun["excluded"], rerun["reviewed"]), (0, 2, 0))
+        self.assertEqual([row["matched"] for row in self.monitor.status()["sources"][0]["runs"]], [0, 1, 1])
+        with offline_inbox(self.store.path) as base:
+            page = urlopen(base + "/recommendations").read().decode()
+            self.assertIn("画像历史", page)
+            self.assertIn("历版画像依据", page)
+            self.assertIn("已移出推荐", page)
+            self.assertIn("操作历史", page)
+            self.assertIn("已排除 · Outside the research scope", page)
+        self.monitor.save_profile(**base_args, exclusions=[], expected_version=2)
+        self.assertEqual({item["state"] for item in self.monitor.recommendations()[0]}, {"pending", "removed"})
+        self.assertEqual(len(self.monitor.assessments(version=2, excluded_only=True)["items"]), 2)
+
+    def mcp(self, *calls):
+        frames = [("initialize", {"protocolVersion": "2025-11-25"}), *calls]
+        request = "\n".join(json.dumps(dict(jsonrpc="2.0", method=method, params=params, id=index))
+                            for index, (method, params) in enumerate(frames))
+        run = subprocess.run([sys.executable, "-m", "inbox.monitor_cli", "--db", str(self.store.path), "mcp"],
+                             input=request, text=True, capture_output=True, check=True)
+        return {row["id"]: row["result"] for row in map(json.loads, run.stdout.splitlines())}
+
     def test_mcp_stdio_and_revisions(self):
         calls = [("initialize", {"protocolVersion": "2025-11-25"}),
                  ("notifications/initialized", {}), ("tools/list", {}),
@@ -269,7 +351,8 @@ Monitor(Store(sys.argv[1])).run_source("journal", today=date(2026,5,5), fetch=la
         outputs = {row["id"]: row["result"] for row in map(json.loads, run.stdout.splitlines())}
         self.assertEqual(outputs[0]["protocolVersion"], "2025-11-25")
         self.assertNotIn(1, outputs)
-        self.assertEqual(len(outputs[2]["tools"]), 3)
+        self.assertEqual({tool["name"] for tool in outputs[2]["tools"]},
+                         {"monitor_status", "monitor_save_source", "monitor_save_profile", "monitor_assessments"})
         self.assertFalse(outputs[3]["isError"])
         self.assertTrue(outputs[4]["isError"])
         status = json.loads(outputs[5]["content"][0]["text"])

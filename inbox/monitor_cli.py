@@ -6,7 +6,7 @@ import sqlite3
 import sys
 from pathlib import Path
 
-from .monitor import KINDS, Monitor
+from .monitor import INTERESTS, KINDS, Monitor
 from .store import Store
 
 PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
@@ -18,11 +18,13 @@ def object_schema(properties, required):
     return {"type": "object", "properties": properties, "required": required, "additionalProperties": False}
 
 
+RULE_FIELDS = {"all": {"type": "array", "items": STRING}, "reason": STRING}
 PROFILE_SCHEMA = object_schema({
     "name": STRING, "expected_version": INTEGER,
-    "rules": {"type": "array", "items": object_schema({
-        "all": {"type": "array", "items": STRING}, "reason": STRING,
-    }, ["all", "reason"])},
+    "rules": {"type": "array", "items": object_schema(
+        dict(RULE_FIELDS, category={"enum": list(INTERESTS)}), list(RULE_FIELDS))},
+    "exclusions": {"type": "array", "items": object_schema(RULE_FIELDS, list(RULE_FIELDS)),
+                   "description": "Matching exclusions take precedence. Omit to preserve them or pass [] to clear."},
 }, ["name", "rules", "expected_version"])
 SOURCE_SCHEMA = object_schema({
     "id": STRING, "kind": {"enum": list(KINDS)}, "name": STRING, "locator": STRING,
@@ -30,13 +32,18 @@ SOURCE_SCHEMA = object_schema({
     "expected_revision": INTEGER,
 }, ["id", "kind", "name", "locator", "start", "expected_revision"])
 TOOLS = [
-    {"name": "monitor_status", "description": "Read profile, registered sources, and recent run receipts.",
+    {"name": "monitor_status", "description": "Read current and historical profiles, sources, and recent receipts.",
      "inputSchema": object_schema({}, [])},
     {"name": "monitor_save_profile", "description": "Save a profile revision and reevaluate observed content.",
      "inputSchema": PROFILE_SCHEMA},
     {"name": "monitor_save_source", "description":
      "Register or update a journal ISSN or authorized WeChat export subscription. Use revision 0 for a new source.",
      "inputSchema": SOURCE_SCHEMA},
+    {"name": "monitor_assessments", "description":
+     "Read observed content with matching and exclusion reasons for a profile version. Page with next_before_id.",
+     "inputSchema": object_schema({"version": {"type": "integer", "minimum": 1},
+                                   "before_id": {"type": "integer", "minimum": 1},
+                                   "excluded_only": {"type": "boolean"}}, [])},
 ]
 
 
@@ -50,7 +57,7 @@ def _rpc_error(request_id, code, message):
 
 def serve_mcp(monitor, reader=sys.stdin, writer=sys.stdout):
     handlers = {"monitor_status": monitor.status, "monitor_save_profile": monitor.save_profile,
-                "monitor_save_source": monitor.save_source}
+                "monitor_save_source": monitor.save_source, "monitor_assessments": monitor.assessments}
     negotiated = False
     for line in reader:
         try:

@@ -13,6 +13,8 @@ from .store import TOPIC_IDS, normalize_doi
 KINDS = ("journal", "wechat")
 DAY = timedelta(days=1)
 REVIEW_ACTIONS = ("retain", "remove", "restore")
+INTERESTS = ("core", "exploratory")
+ASSESSMENT_PAGE_SIZE = 100
 
 
 def _profile(db):
@@ -23,12 +25,39 @@ def _encoded(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True)
 
 
+def _profile_view(row):
+    return dict(row, rules=json.loads(row["rules"]), exclusions=json.loads(row["exclusions"]))
+
+
+def _rules(rules, *, positive):
+    minimum = 1 if positive else 0
+    if not isinstance(rules, list) or not minimum <= len(rules) <= 40:
+        raise ValueError("Supply 1–40 interest rules or 0–40 exclusion rules.")
+    required = {"all", "reason"}
+    allowed = required | {"category"} if positive else required
+    cleaned = []
+    for rule in rules:
+        if not isinstance(rule, dict) or not required <= rule.keys() <= allowed:
+            raise ValueError("Each rule requires terms and a reason. Interest rules can include a category.")
+        if not isinstance(rule["all"], list) or not 1 <= len(rule["all"]) <= 12:
+            raise ValueError("Supply 1–12 terms per rule.")
+        terms = [" ".join(text_field(term, required=True, limit=160).casefold().split())
+                 for term in rule["all"]]
+        entry = {"all": list(dict.fromkeys(terms)),
+                 "reason": text_field(rule["reason"], required=True, limit=400)}
+        if "category" in rule:
+            if rule["category"] not in INTERESTS:
+                raise ValueError("Interest category must be core or exploratory.")
+            entry["category"] = rule["category"]
+        cleaned.append(entry)
+    return cleaned
+
+
 def _revision(row, field):
     return row[field] if row is not None else 0
 
 
-def _reason(record, rules):
-    sample = " ".join(f"{record['title']} {record['summary']}".casefold().split())
+def _reason(sample, rules):
     reasons = []
     for rule in rules:
         if all(re.search(
@@ -105,41 +134,37 @@ class Monitor:
                               VALUES (?,?,?,?,?,1,?)""", (id, kind, name, locator, enabled, start))
             return dict(db.execute("SELECT * FROM monitor_source WHERE id=?", (id,)).fetchone())
 
-    def save_profile(self, *, name, rules, expected_version):
+    def save_profile(self, *, name, rules, expected_version, exclusions=None):
         name = text_field(name, required=True, limit=200)
-        if not isinstance(rules, list) or not 1 <= len(rules) <= 40:
-            raise ValueError("Supply 1–40 profile rules.")
-        cleaned = []
-        for rule in rules:
-            if not isinstance(rule, dict) or set(rule) != {"all", "reason"}:
-                raise ValueError("Each rule requires terms and a reason.")
-            if not isinstance(rule["all"], list) or not 1 <= len(rule["all"]) <= 12:
-                raise ValueError("Supply 1–12 terms per rule.")
-            terms = [" ".join(text_field(term, required=True, limit=160).casefold().split())
-                     for term in rule["all"]]
-            cleaned.append({"all": list(dict.fromkeys(terms)),
-                            "reason": text_field(rule["reason"], required=True, limit=400)})
-        encoded = _encoded(cleaned)
+        cleaned = _rules(rules, positive=True)
+        encoded_rules = _encoded(cleaned)
+        encoded_exclusions = _encoded(_rules(exclusions, positive=False)) if exclusions is not None else None
         with self.store.connection(write=True) as db:
             old = _profile(db)
             if type(expected_version) is not int or expected_version != _revision(old, "version"):
                 raise ValueError("Profile changed. Read the current version before saving.")
-            if old and (name, encoded) == (old["name"], old["rules"]):
+            if encoded_exclusions is None:
+                encoded_exclusions = old["exclusions"] if old else "[]"
+            if old and (name, encoded_rules, encoded_exclusions) == (old["name"], old["rules"], old["exclusions"]):
                 return {"version": old["version"], "reevaluated": 0}
-            version = db.execute("INSERT INTO research_profile(name,rules) VALUES (?,?)", (name, encoded)).lastrowid
+            version = db.execute("INSERT INTO research_profile(name,rules,exclusions) VALUES (?,?,?)",
+                                 (name, encoded_rules, encoded_exclusions)).lastrowid
+            blocked = json.loads(encoded_exclusions)
             items = db.execute("SELECT id,source_id,payload FROM monitor_item ORDER BY id").fetchall()
             for item in items:
-                self._assess(db, item["id"], item["source_id"], json.loads(item["payload"]), version, cleaned)
+                self._assess(db, item["id"], item["source_id"], json.loads(item["payload"]), version, cleaned, blocked)
             return {"version": version, "reevaluated": len(items)}
 
-    def _assess(self, db, item_id, source_id, record, version, rules):
-        reason = _reason(record, rules)
-        db.execute("""INSERT INTO monitor_assessment VALUES (?,?,?)
-                      ON CONFLICT(item_id,profile_version) DO UPDATE SET reason=excluded.reason""",
-                   (item_id, version, reason))
+    def _assess(self, db, item_id, source_id, record, version, rules, exclusions):
+        sample = " ".join(f"{record['title']} {record['summary']}".casefold().split())
+        reason, exclusion = _reason(sample, rules), _reason(sample, exclusions)
+        matched = bool(reason and not exclusion)
+        db.execute("""INSERT INTO monitor_assessment(item_id,profile_version,reason,exclusion_reason) VALUES (?,?,?,?)
+                      ON CONFLICT(item_id,profile_version) DO UPDATE SET reason=excluded.reason,
+                      exclusion_reason=excluded.exclusion_reason""", (item_id, version, reason, exclusion))
         rec = db.execute("SELECT recommendation_id FROM monitor_item WHERE id=?", (item_id,)).fetchone()[0]
         work_id = None
-        if record["kind"] == "paper" and (reason or rec is not None):
+        if record["kind"] == "paper" and (matched or rec is not None):
             work_id = self._resolve_paper(db, source_id, record)
             # Resolving new aliases may already have folded the recommendation.
             rec = db.execute("SELECT recommendation_id FROM monitor_item WHERE id=?", (item_id,)).fetchone()[0]
@@ -148,12 +173,12 @@ class Monitor:
                                     (work_id,)).fetchone()
                 if shared:
                     rec = shared["id"]
-        if reason and rec is None and (record["kind"] == "post" or work_id is not None):
+        if matched and rec is None and (record["kind"] == "post" or work_id is not None):
             rec = db.execute("""INSERT INTO discovery_recommendation(work_id,first_item_id,first_profile,first_reason)
                                 VALUES (?,?,?,?)""", (work_id, item_id, version, reason)).lastrowid
         if rec is not None:
             db.execute("UPDATE monitor_item SET recommendation_id=? WHERE id=?", (rec, item_id))
-        return reason
+        return reason, exclusion
 
     def _resolve_paper(self, db, source_id, record):
         doi = normalize_doi(record.get("doi", ""))
@@ -224,13 +249,14 @@ class Monitor:
             if not advanced.rowcount:
                 self._finish(db, run_id, "superseded", error="Source, watermark or profile changed during the check.")
                 return
-            rules = json.loads(profile["rules"])
+            rules, exclusions = json.loads(profile["rules"]), json.loads(profile["exclusions"])
             matched = 0
             for record in records:
                 item_id, payload = _save_item(db, source["id"], record)
-                reason = self._assess(db, item_id, source["id"], payload, profile["version"], rules)
-                db.execute("INSERT INTO monitor_run_item VALUES (?,?,?,?)", (run_id, item_id, reason, _encoded(record)))
-                matched += bool(reason)
+                reason, exclusion = self._assess(db, item_id, source["id"], payload, profile["version"], rules, exclusions)
+                db.execute("""INSERT INTO monitor_run_item(run_id,item_id,reason,payload,exclusion_reason)
+                              VALUES (?,?,?,?,?)""", (run_id, item_id, reason, _encoded(record), exclusion))
+                matched += bool(reason and not exclusion)
             self._finish(db, run_id, "succeeded", checked=len(records), matched=matched)
             db.execute("""UPDATE monitor_run SET state='superseded',finished_at=CURRENT_TIMESTAMP,
                           error='Another run committed this window.'
@@ -247,10 +273,13 @@ class Monitor:
         events = {}
         for event in db.execute("""SELECT discovery_action.* FROM discovery_action WHERE recommendation_id IN (
                                       SELECT i.recommendation_id FROM monitor_run_item r
-                                      JOIN monitor_item i ON i.id=r.item_id WHERE r.run_id=? AND r.reason!='')
+                                      JOIN monitor_item i ON i.id=r.item_id
+                                      WHERE r.run_id=? AND r.reason!='' AND r.exclusion_reason='')
                                    ORDER BY id""", (row["id"],)):
             events.setdefault(event["recommendation_id"], []).append(event)
-        return dict(row, reviewed=sum(any(event["action"] in REVIEW_ACTIONS for event in item_events)
+        excluded = db.execute("SELECT count(*) FROM monitor_run_item WHERE run_id=? AND exclusion_reason!=''",
+                              (row["id"],)).fetchone()[0] if row["checked"] is not None else None
+        return dict(row, excluded=excluded, reviewed=sum(any(event["action"] in REVIEW_ACTIONS for event in item_events)
                                       for item_events in events.values()),
                     retained=sum(_review_state(item_events) == "retained" for item_events in events.values()))
 
@@ -268,14 +297,38 @@ class Monitor:
 
     def status(self):
         with self.store.connection() as db:
-            profile = _profile(db)
+            profiles = [_profile_view(row) for row in db.execute("SELECT * FROM research_profile ORDER BY version DESC")]
             sources = []
             for source in db.execute("SELECT * FROM monitor_source ORDER BY kind,name,id"):
                 runs = [self._receipt(db, row) for row in db.execute(
                     "SELECT * FROM monitor_run WHERE source_id=? ORDER BY id DESC LIMIT 12", (source["id"],))]
                 sources.append(dict(source, runs=runs))
-            return {"profile": dict(profile, rules=json.loads(profile["rules"])) if profile else None,
-                    "sources": sources}
+            return {"profile": profiles[0] if profiles else None, "profile_history": profiles[1:], "sources": sources}
+
+    def assessments(self, *, version=None, before_id=None, excluded_only=False):
+        for value in (version, before_id):
+            if value is not None and (type(value) is not int or not 0 < value < 2**63):
+                raise ValueError("Use a positive profile version or item ID.")
+        if type(excluded_only) is not bool:
+            raise ValueError("excluded_only must be a boolean.")
+        with self.store.connection() as db:
+            profile = _profile(db) if version is None else db.execute(
+                "SELECT * FROM research_profile WHERE version=?", (version,)).fetchone()
+            if profile is None:
+                if version is not None:
+                    raise ValueError("Profile version does not exist.")
+                return {"version": None, "items": [], "next_before_id": None}
+            rows = db.execute("""SELECT a.item_id,i.external_id,i.recommendation_id,i.source_id,s.name,
+                                        json_extract(i.payload,'$.title') AS title,a.reason,a.exclusion_reason
+                                 FROM monitor_assessment a
+                                 JOIN monitor_item i ON i.id=a.item_id JOIN monitor_source s ON s.id=i.source_id
+                                 WHERE a.profile_version=? AND (? IS NULL OR a.item_id<?)
+                                   AND (NOT ? OR a.exclusion_reason!='')
+                                 ORDER BY a.item_id DESC LIMIT ?""",
+                              (profile["version"], before_id, before_id, excluded_only, ASSESSMENT_PAGE_SIZE + 1)).fetchall()
+            items = [dict(row) for row in rows[:ASSESSMENT_PAGE_SIZE]]
+            return {"version": profile["version"], "items": items,
+                    "next_before_id": items[-1]["item_id"] if len(rows) > ASSESSMENT_PAGE_SIZE else None}
 
     def act(self, rec_id, action, *, expected_event, expected_profile, topic_id=None):
         if not 0 < rec_id < 2**63 or action not in (*REVIEW_ACTIONS, "select"):
@@ -289,7 +342,7 @@ class Monitor:
                 raise ValueError("推荐已更新，请刷新后再操作。")
             if not events and not db.execute(
                     """SELECT 1 FROM monitor_item i JOIN monitor_assessment a ON a.item_id=i.id
-                       WHERE i.recommendation_id=? AND a.profile_version=? AND a.reason!=''""",
+                       WHERE i.recommendation_id=? AND a.profile_version=? AND a.reason!='' AND a.exclusion_reason=''""",
                     (rec_id, expected_profile)).fetchone():
                 raise ValueError("推荐依据已更新，请刷新后再操作。")
             state = _review_state(events)
@@ -332,17 +385,24 @@ class Monitor:
             for rec in db.execute("SELECT * FROM discovery_recommendation ORDER BY id DESC"):
                 events = self._events(db, rec["id"])
                 items = [dict(row, payload=json.loads(row["payload"])) for row in db.execute(
-                    """SELECT i.*,s.name,s.kind,a.reason FROM monitor_item i JOIN monitor_source s ON s.id=i.source_id
+                    """SELECT i.*,s.name,s.kind,a.reason,a.exclusion_reason
+                       FROM monitor_item i JOIN monitor_source s ON s.id=i.source_id
                        LEFT JOIN monitor_assessment a ON a.item_id=i.id AND a.profile_version=?
                        WHERE i.recommendation_id=? ORDER BY i.id""", (profile["version"], rec["id"]))]
-                if not any(item["reason"] for item in items) and not events:
+                matched = any(item["reason"] and not item["exclusion_reason"] for item in items)
+                if not matched and not events:
                     continue
+                history = [dict(row) for row in db.execute("""SELECT a.profile_version,s.name,a.reason,a.exclusion_reason
+                    FROM monitor_assessment a JOIN monitor_item i ON i.id=a.item_id JOIN monitor_source s ON s.id=i.source_id
+                    WHERE i.recommendation_id=? AND a.profile_version<? ORDER BY a.profile_version DESC,a.item_id""",
+                                                          (rec["id"], profile["version"]))]
                 first = next(item for item in items if item["id"] == rec["first_item_id"])
                 work_id = rec["work_id"]
                 memberships = {row["topic_id"]: dict(row) for row in db.execute(
                     """SELECT tw.*, s.selected_at FROM topic_work tw LEFT JOIN topic_selection s USING(topic_id,work_id)
                        WHERE tw.work_id=?""", (work_id,))}
-                results.append(dict(rec, first=first, items=items, events=events, state=_review_state(events),
+                results.append(dict(rec, first=first, items=items, history=history, matched=matched,
+                                    events=events, state=_review_state(events),
                                     profile_version=profile["version"], memberships=memberships,
                                     work_identity=self.store._work(db, work_id)["identity"] if work_id else None,
                                     topic_discovered=bool(db.execute("""SELECT 1 FROM discovery WHERE work_id=?

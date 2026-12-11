@@ -2,7 +2,9 @@
 
 import re
 import unicodedata
+from dataclasses import dataclass
 from html import escape
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 STANDARDS_PATH = "/standards"
 DIRECTION_PATH = f"{STANDARDS_PATH}/fecal-transplant"
@@ -21,7 +23,7 @@ PUBLISHED_AND_EFFECTIVE = "2022-10-12"
 CHECKED = "2026-12-11"
 OFFICIAL = "https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=FE0C66561094B162C613B00CC233FB94"
 PLAN = "20213264-T-469"
-PLAN_SOURCE = "https://std.samr.gov.cn/gb/search/gbDetailed?mode=plan&amp;id=YQeTonu%2FIAA%3D"
+PLAN_SOURCE = "https://std.samr.gov.cn/gb/search/gbDetailed?mode=plan&id=YQeTonu%2FIAA%3D"
 
 STANDARD_DIRECTIONS = (
     (DIRECTION_PATH, DIRECTION),
@@ -30,73 +32,193 @@ STANDARD_DIRECTIONS = (
 )
 
 
-def direction_links():
-    return "".join(f'<li><a href="{path}">{label}</a></li>' for path, label in STANDARD_DIRECTIONS)
+PUBLICATION_STATES = {
+    "published": "已发布",
+    "consultation": "征求意见",
+    "unknown": "未知",
+}
+FILTER_STATES = ("all", "published", "consultation")
 
 
-def bsi_pages(path, detail_path, direction, number, name, category, published, scope, status, official,
-              adoption=None):
-    adoption_field = f"<dt>等同采用</dt><dd>{adoption}</dd>" if adoption else ""
-    return {
-        path: (direction, f'<a href="{STANDARDS_PATH}">标准</a>', f"""
-          <ul class="panel standards-list">
-            <li><a href="{detail_path}">{number} {name}</a> · {status}</li>
-          </ul>
-        """),
-        detail_path: (name, f'<a href="{STANDARDS_PATH}">标准</a><a href="{path}">{direction}</a>', f"""
-          <dl class="panel standard-fields">
-            <dt>文件编号</dt><dd>{number}</dd>
-            <dt>文件类别</dt><dd>{category}</dd>
-            <dt>标准状态</dt><dd>{status}</dd>
-            <dt>发布单位</dt><dd>英国标准协会（BSI）</dd>
-            <dt>发布日期</dt><dd><time datetime="{published}">{published}</time></dd>
-            {adoption_field}
-            <dt>适用范围</dt><dd>{scope}</dd>
-            <dt>核对日期</dt><dd><time datetime="{CHECKED}">{CHECKED}</time></dd>
-            <dt>正式版依据</dt><dd><a href="{official}">BSI 官方目录 · {number}</a></dd>
-          </dl>
-        """),
-    }
+@dataclass(frozen=True)
+class StandardRecord:
+    path: str
+    direction: str
+    number: str
+    name: str
+    publication: str
+    publisher: str
+    published: str
+    official: str
+    official_label: str
+    effectiveness: str = "未知"
+    category: str = "未知"
+    scope: str = "未知"
+    effective_date: str = ""
+    adoption: str = ""
+    plan: str = ""
+    plan_source: str = ""
+    docket: str = ""
+    publication_note: str = ""
+    effectiveness_source: str = ""
 
 
-STANDARDS_PAGES = {
-    STANDARDS_PATH: ("标准", "", f"""
-      <ul class="panel standards-list">{direction_links()}</ul>
-    """),
-    DIRECTION_PATH: (DIRECTION, f'<a href="{STANDARDS_PATH}">标准</a>', f"""
-      <ul class="panel standards-list">
-        <li><a href="{DETAIL_PATH}">{NUMBER} {NAME}</a> · {STATUS}</li>
-      </ul>
-    """),
-    DETAIL_PATH: (NAME, f'<a href="{STANDARDS_PATH}">标准</a><a href="{DIRECTION_PATH}">{DIRECTION}</a>', f"""
-      <dl class="panel standard-fields">
-        <dt>标准编号</dt><dd>{NUMBER}</dd>
-        <dt>标准状态</dt><dd>{STATUS}（中国国家标准 {NUMBER}）</dd>
-        <dt>发布单位</dt><dd>{PUBLISHERS}</dd>
-        <dt>发布日期</dt><dd><time datetime="{PUBLISHED_AND_EFFECTIVE}">{PUBLISHED_AND_EFFECTIVE}</time></dd>
-        <dt>实施日期</dt><dd><time datetime="{PUBLISHED_AND_EFFECTIVE}">{PUBLISHED_AND_EFFECTIVE}</time></dd>
-        <dt>适用范围</dt><dd>洗涤粪菌的质量控制及粪菌样本分级（按官方登记题名概述）。</dd>
-        <dt>核对日期</dt><dd><time datetime="{CHECKED}">{CHECKED}</time></dd>
-        <dt>正式版依据</dt><dd><a href="{OFFICIAL}">全国标准信息公共服务平台 · {NUMBER}</a></dd>
-        <dt>关联计划</dt><dd><a href="{PLAN_SOURCE}">{PLAN}（已发布为 {NUMBER}）</a></dd>
-      </dl>
-    """),
-    **bsi_pages(
-        PROBIOTICS_PATH, PROBIOTICS_DETAIL_PATH, "益生菌相关",
-        "BS ISO 19344:2015", "乳及乳制品中的乳酸菌流式计数", "标准", "2015-12-31",
-        "乳及乳制品中的发酵剂、益生菌和发酵产品，采用流式细胞术定量乳酸菌；非所有菌群样品的通用计数依据。",
-        "现行（Current，指英国版 BS ISO 19344:2015）",
+@dataclass(frozen=True)
+class VersionRelation:
+    """A publisher-attested relation, not an inferred title/date match."""
+
+    proposal: str
+    final: str
+    citation: str
+    source: str
+    revision_scope: str
+
+
+@dataclass(frozen=True)
+class StandardsCatalog:
+    records: tuple[StandardRecord, ...]
+    relations: tuple[VersionRelation, ...] = ()
+
+    def __post_init__(self):
+        records = {record.path: record for record in self.records}
+        if len(records) != len(self.records):
+            raise ValueError("重复的标准详情地址")
+        for record in self.records:
+            if (record.direction not in dict(STANDARD_DIRECTIONS)
+                    or not record.path.startswith(record.direction + "/")
+                    or record.publication not in PUBLICATION_STATES):
+                raise ValueError("无效的标准记录")
+        pairs = set()
+        for relation in self.relations:
+            proposal, final = records.get(relation.proposal), records.get(relation.final)
+            pair = (relation.proposal, relation.final)
+            if (not proposal or not final or proposal.direction != final.direction
+                    or proposal.publication != "consultation" or final.publication != "published"
+                    or not all((relation.citation, relation.source, relation.revision_scope))
+                    or pair in pairs):
+                raise ValueError("关联版本须有明确记录及发布方依据")
+            pairs.add(pair)
+
+    @property
+    def paths(self):
+        return frozenset((STANDARDS_PATH, *(path for path, _ in STANDARD_DIRECTIONS),
+                          *(record.path for record in self.records)))
+
+
+DEFAULT_CATALOG = StandardsCatalog((
+    StandardRecord(
+        DETAIL_PATH, DIRECTION_PATH, NUMBER, NAME, "published", PUBLISHERS,
+        PUBLISHED_AND_EFFECTIVE, OFFICIAL, f"全国标准信息公共服务平台 · {NUMBER}",
+        effectiveness=f"{STATUS}（中国国家标准 {NUMBER}）", category="推荐性国家标准",
+        scope="洗涤粪菌的质量控制及粪菌样本分级（按官方登记题名概述）。",
+        effective_date=PUBLISHED_AND_EFFECTIVE,
+        plan=f"{PLAN}（已发布为 {NUMBER}）", plan_source=PLAN_SOURCE,
+    ),
+    StandardRecord(
+        PROBIOTICS_DETAIL_PATH, PROBIOTICS_PATH, "BS ISO 19344:2015",
+        "乳及乳制品中的乳酸菌流式计数", "published", "英国标准协会（BSI）", "2015-12-31",
         "https://knowledge.bsigroup.com/products/milk-and-milk-products-starter-cultures-probiotics-and-fermented-products-quantification-of-lactic-acid-bacteria-by-flow-cytometry",
+        "BSI 官方目录 · BS ISO 19344:2015",
+        effectiveness="现行（Current，指英国版 BS ISO 19344:2015）", category="标准",
+        scope="乳及乳制品中的发酵剂、益生菌和发酵产品，采用流式细胞术定量乳酸菌；非所有菌群样品的通用计数依据。",
         adoption="ISO 19344:2015（未独立核对国际版状态）",
     ),
-    **bsi_pages(
-        GUT_TESTING_PATH, GUT_TESTING_DETAIL_PATH, "肠菌检测",
-        "PD CEN/TS 17626:2021", "人体样本微生物组 DNA 检测前质量控制", "技术规范", "2021-05-31",
-        "含人体粪便在内的样本用于微生物组 DNA 检测前的质量控制；不涉及测序结果分析、临床解释或诊断阈值。",
-        "现行（Current，指 BSI 目录中的 PD CEN/TS 17626:2021）",
+    StandardRecord(
+        GUT_TESTING_DETAIL_PATH, GUT_TESTING_PATH, "PD CEN/TS 17626:2021",
+        "人体样本微生物组 DNA 检测前质量控制", "published", "英国标准协会（BSI）", "2021-05-31",
         "https://knowledge.bsigroup.com/products/molecular-in-vitro-diagnostic-examinations-specifications-for-pre-examination-processes-for-human-specimen-isolated-microbiome-dna",
+        "BSI 官方目录 · PD CEN/TS 17626:2021",
+        effectiveness="现行（Current，指 BSI 目录中的 PD CEN/TS 17626:2021）", category="技术规范",
+        scope="含人体粪便在内的样本用于微生物组 DNA 检测前的质量控制；不涉及测序结果分析、临床解释或诊断阈值。",
     ),
-}
+))
+# Existing public-route contract; fixture records never enter this set.
+STANDARDS_PAGES = DEFAULT_CATALOG.paths
+
+
+def direction_links(link=lambda path: path):
+    return "".join(f'<li><a href="{link(path)}">{label}</a></li>' for path, label in STANDARD_DIRECTIONS)
+
+
+def directory_url(path, status="all", return_url=None):
+    # Only the authorized, server-generated inbox URL is passed in here.
+    params = parse_qsl(urlsplit(return_url).query) if return_url else []
+    # inbox_url omits topic=1 in canonical inbox links. Keep it explicit
+    # on standards routes so subsequent navigation retains the context.
+    if return_url and not any(key == "topic" for key, _ in params):
+        params.append(("topic", "1"))
+    if status != "all":
+        params.append(("status", status))
+    return escape(path + ("?" + urlencode(params) if params else ""))
+
+
+def standard_fields(record):
+    def field(label, value):
+        return f"<dt>{label}</dt><dd>{escape(value or '未知')}</dd>"
+
+    def date_field(label, value):
+        return f'<dt>{label}</dt><dd><time datetime="{escape(value)}">{escape(value)}</time></dd>'
+
+    def source_field(label, url, title):
+        return f'<dt>{label}</dt><dd><a href="{escape(url)}">{escape(title)}</a></dd>'
+
+    return '<dl class="panel standard-fields">' + "".join((
+        field("文件编号", record.number),
+        field("发布状态", PUBLICATION_STATES[record.publication]),
+        field("文件类别", record.category),
+        field("现行效力", record.effectiveness),
+        source_field("效力补充依据", record.effectiveness_source, "发布方后续说明")
+        if record.effectiveness_source else "",
+        field("发布单位", record.publisher),
+        date_field("发布日期", record.published) if record.published else field("发布日期", "未知"),
+        date_field("实施日期", record.effective_date) if record.effective_date else "",
+        field("案号", record.docket) if record.docket else "",
+        field("发布说明", record.publication_note) if record.publication_note else "",
+        field("等同采用", record.adoption) if record.adoption else "",
+        field("适用范围", record.scope),
+        date_field("核对日期", CHECKED),
+        source_field("正式版依据" if record.publication == "published" else "文件依据",
+                     record.official, record.official_label),
+        source_field("关联计划（非草案）", record.plan_source, record.plan) if record.plan else "",
+    )) + "</dl>"
+
+
+def related_versions(catalog, record, link):
+    records = {item.path: item for item in catalog.records}
+    items = []
+    for relation in catalog.relations:
+        if record.path == relation.proposal:
+            label, other = "关联正式版", records[relation.final]
+        elif record.path == relation.final:
+            label, other = "关联提案", records[relation.proposal]
+        else:
+            continue
+        items.append(f"""<li><a href="{link(other.path)}">{label} · {escape(other.number)} {escape(other.name)}</a>
+          <p>发布方关联依据：<a href="{escape(relation.source)}">{escape(relation.citation)}</a></p>
+          <p>修订范围：{escape(relation.revision_scope)}</p></li>""")
+    content = ('<ul class="standard-related-list">' + "".join(items) + "</ul>" if items
+               else '<p class="muted">暂无有发布方依据的关联版本。</p>')
+    return f'<section class="panel standard-related"><h2>关联版本</h2>{content}</section>'
+
+
+def direction_page(path, catalog, status, return_url):
+    choices = []
+    for value in FILTER_STATES:
+        label = "全部" if value == "all" else PUBLICATION_STATES[value]
+        current = ' aria-current="true"' if value == status else ""
+        choices.append(f'<a href="{directory_url(path, value, return_url)}"{current}>{label}</a>')
+    records = [record for record in catalog.records if record.direction == path
+               and (status == "all" or record.publication == status)]
+    entries = "".join(f"""<li><a href="{directory_url(record.path, status, return_url)}">{escape(record.number)} {escape(record.name)}</a>
+      <p>发布状态：{PUBLICATION_STATES[record.publication]} · 现行效力：{escape(record.effectiveness or "未知")}</p>
+      <p>文件类别：{escape(record.category or "未知")}</p><p>适用范围：{escape(record.scope or "未知")}</p></li>""" for record in records)
+    results = f'<ul class="panel standards-list">{entries}</ul>' if entries else '<p class="panel empty">没有符合当前发布状态的文件。</p>'
+    clear = directory_url(path, "all", return_url)
+    return f"""<section class="panel standard-filter">
+      <h2>发布状态筛选</h2>
+      <nav aria-label="发布状态筛选">{"".join(choices)}<a href="{clear}">清除筛选</a></nav>
+      <p class="muted">共 {len(records)} 项；发布状态不等同于现行效力。征求意见包括历史提案，不表示仍开放征求意见。</p>
+    </section>{results}"""
 
 
 def matches_version(paper):
@@ -119,16 +241,31 @@ def matches_version(paper):
     ))
 
 
-def standards_page(path, *, return_url=None):
-    title, parents, body = STANDARDS_PAGES[path]
+def standards_page(path, *, catalog=DEFAULT_CATALOG, status="all", return_url=None):
+    def link(target):
+        return directory_url(target, status, return_url)
+
+    directions = dict(STANDARD_DIRECTIONS)
+    if path == STANDARDS_PATH:
+        title, parents = "标准", ""
+        body = f'<ul class="panel standards-list">{direction_links(link)}</ul>'
+    elif path in directions:
+        title, parents = directions[path], f'<a href="{link(STANDARDS_PATH)}">标准</a>'
+        body = direction_page(path, catalog, status, return_url)
+    else:
+        record = next(record for record in catalog.records if record.path == path)
+        title = record.name
+        parents = (f'<a href="{link(STANDARDS_PATH)}">标准</a>'
+                   f'<a href="{link(record.direction)}">{directions[record.direction]}</a>')
+        body = standard_fields(record) + related_versions(catalog, record, link)
     back = (f'<a href="{escape(return_url)}">返回原课题</a>' if return_url
             else '<a href="/">返回收件箱</a>')
     return f"""<!doctype html>
 <html lang="zh-Hans"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Research Radar · {title}</title><link rel="stylesheet" href="/style.css"></head>
+<title>Research Radar · {escape(title)}</title><link rel="stylesheet" href="/style.css"></head>
 <body><main class="shell">
   <nav class="scope-nav" aria-label="标准导航">{back}{parents}</nav>
-  <h1>{title}</h1>
+  <h1>{escape(title)}</h1>
   {body}
 </main></body></html>"""

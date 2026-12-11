@@ -18,7 +18,7 @@ from .demo import DEMO
 from .monitor import Monitor
 from .monitor_web import monitoring_page, recommendations_page, zotero_page
 from .pubmed import PubMed
-from .standards_web import DETAIL_PATH, STANDARDS_PAGES, standards_page
+from .standards_web import DEFAULT_CATALOG, FILTER_STATES, standards_page
 from .store import CitationRunUnavailable, Store, TRACKING_INTERVAL
 from .triage_model import LocalModel
 from .web import ARRIVALS, FILTERS, catalog, catalog_url, inbox_url, page
@@ -27,7 +27,7 @@ from .zotero import FulltextUnavailable, IdentityReview, ZoteroSync, configure a
 from .zotero_api import ZoteroError, ZoteroRetryableError
 
 CSS = Path(__file__).with_name("style.css").read_bytes()
-READER_PAGES = frozenset(("/", "/catalog", "/analysis", "/style.css", *STANDARDS_PAGES))
+READER_PAGES = frozenset(("/", "/catalog", "/analysis", "/style.css"))
 RESOURCE_PATH = re.compile(r"/(zotero-item|fulltext)/([1-9][0-9]{0,18})")
 MESSAGES = {"saved": "主题已保存。", "queued": "回溯已排队，请刷新采集记录查看结果。",
             "incremental-queued": "增量检查已排队，请刷新采集记录查看结果。",
@@ -54,7 +54,8 @@ def classification_filters(values):
 
 
 class InboxServer(ThreadingHTTPServer):
-    def __init__(self, port, store, worker, *, zotero=None, read_only_topic=None):
+    def __init__(self, port, store, worker, *, zotero=None, read_only_topic=None,
+                 standards_catalog=DEFAULT_CATALOG):
         scoped = read_only_topic is not None
         if store.read_only != scoped or (scoped and (
                 read_only_topic not in store.topic_ids() or worker is not None
@@ -66,6 +67,7 @@ class InboxServer(ThreadingHTTPServer):
         self.worker = worker
         self.zotero = zotero
         self.read_only_topic = read_only_topic
+        self.standards_catalog = standards_catalog
         self.token = secrets.token_urlsafe(32) if read_only_topic is None else None
 
 
@@ -154,9 +156,12 @@ class Handler(BaseHTTPRequestHandler):
         scope = self.server.read_only_topic
         params = parse_qs(url.query, keep_blank_values=scope is not None)
         resource = RESOURCE_PATH.fullmatch(url.path)
+        standard_route = url.path in self.server.standards_catalog.paths
+        if standard_route:
+            params = parse_qs(url.query, keep_blank_values=True)
         topic_values = {str(i): i for i in ((scope,) if scope is not None else self.server.store.topic_ids())}
         if scope is not None and (
-                (url.path not in READER_PAGES and not resource)
+                (url.path not in READER_PAGES and not standard_route and not resource)
                 or params.get("topic", [str(scope)]) != [str(scope)]):
             self.unavailable()
             return
@@ -184,9 +189,13 @@ class Handler(BaseHTTPRequestHandler):
             zotero = self.server.zotero
             body = zotero_page(self.server.store, zotero.library if zotero else None)
             self.send_content(body.encode(), "text/html; charset=utf-8")
-        elif url.path in STANDARDS_PAGES:
+        elif standard_route:
+            status = params.get("status", ["all"])
+            if len(status) != 1 or status[0] not in FILTER_STATES:
+                self.send_error(400)
+                return
             return_url = None
-            if url.path == DETAIL_PATH and "topic" in params:
+            if "topic" in params:
                 topics = params["topic"]
                 if len(topics) != 1 or topics[0] not in topic_values:
                     self.unavailable()
@@ -201,7 +210,8 @@ class Handler(BaseHTTPRequestHandler):
                                        history=params.get("scope") == ["history"],
                                        arrival=arrival_filter(params.get("arrival", ["all"])[0]),
                                        **classification)
-            self.send_content(standards_page(url.path, return_url=return_url).encode(),
+            self.send_content(standards_page(url.path, catalog=self.server.standards_catalog,
+                                             status=status[0], return_url=return_url).encode(),
                               "text/html; charset=utf-8")
         elif url.path in ("/", "/catalog"):
             try:

@@ -32,6 +32,8 @@
 
 常驻收件箱随后在原端口上线 [#26 合并版本](https://github.com/bioinfo-truth/research-radar/commit/8f78cd279ffbd6cabf738e2ebe9c299866838858cec178d8ce67201c8bb10dc8)，启用 Zotero 只读匹配。打开原入口的「收录」，点击该篇溃疡性结肠炎论文的「打开 PDF」即可阅读。在常驻入口实点返回 HTTP 200，正文 10 页，文件散列与 Zotero 验收记录一致。上线保留 65 篇文献、人工决定和原有采集设置。[样例论文](https://pubmed.ncbi.nlm.nih.gov/43034047/)
 
+Zotero 全文重试修复已随 [#47](https://github.com/bioinfo-truth/research-radar/pull/47) 上线。两个课题从原入口打开的 PDF 分别为 10 页和 15 页，均与原件哈希一致。12 月 9 日窗口保留优先 2 篇、普通 2 篇、移出 10 篇，课题关联与停服备份一致。限流、服务暂不可用及恢复后的重试在同版隔离环境验证。[正式验收记录](https://github.com/bioinfo-truth/research-radar/issues/46#issuecomment-7614574966)
+
 ## 下一阶段：统一文献入口与多主题工作台
 
 以下为原型已确认的产品设计，按真实课题分步开发和验收。研究者从总览进入课题新增或相关推荐，查看入选依据，按需人工纠偏，再从 Zotero 打开全文。

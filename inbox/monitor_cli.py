@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 from .monitor import INTERESTS, KINDS, Monitor
-from .store import Store
+from .store import FIELDS, Store
 
 PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 STRING = {"type": "string"}
@@ -31,7 +31,17 @@ SOURCE_SCHEMA = object_schema({
     "start": {"type": "string", "format": "date"}, "enabled": {"type": "boolean"},
     "expected_revision": INTEGER,
 }, ["id", "kind", "name", "locator", "start", "expected_revision"])
+TOPIC_FIELDS = {field: STRING for field in FIELDS}
+TOPIC_ID = {"type": "integer", "minimum": 1}
 TOOLS = [
+    {"name": "topic_register", "description":
+     "Owner only: register a topic with a stable request key; retry the same key and configuration safely.",
+     "inputSchema": object_schema(dict(TOPIC_FIELDS, request_key=STRING), ["request_key", *FIELDS])},
+    {"name": "topic_read", "description": "Owner only: read topic configurations and revision history.",
+     "inputSchema": object_schema({"topic_id": TOPIC_ID}, [])},
+    {"name": "topic_revise", "description": "Owner only: replace configuration using the current revision.",
+     "inputSchema": object_schema(dict(TOPIC_FIELDS, topic_id=TOPIC_ID, expected_version=TOPIC_ID),
+                                  ["topic_id", "expected_version", *FIELDS])},
     {"name": "monitor_status", "description": "Read current and historical profiles, sources, and recent receipts.",
      "inputSchema": object_schema({}, [])},
     {"name": "monitor_save_profile", "description": "Save a profile revision and reevaluate observed content.",
@@ -56,7 +66,20 @@ def _rpc_error(request_id, code, message):
 
 
 def serve_mcp(monitor, reader=sys.stdin, writer=sys.stdout):
-    handlers = {"monitor_status": monitor.status, "monitor_save_profile": monitor.save_profile,
+    if monitor.store.read_only:
+        raise ValueError("MCP requires the locally authorized owner database.")
+
+    def register(request_key, name, scope, criteria, query, start, end):
+        return monitor.store.register_topic(request_key, locals())
+
+    def revise(topic_id, expected_version, name, scope, criteria, query, start, end):
+        if type(expected_version) is not int or expected_version < 1:
+            raise ValueError("请提供当前配置版本。")
+        scoped = monitor.store.for_topic(topic_id)
+        return {"topic_id": topic_id, "version": scoped.save(locals(), expected_version=expected_version)}
+
+    handlers = {"topic_register": register, "topic_read": monitor.store.topic_configurations,
+                "topic_revise": revise,"monitor_status": monitor.status, "monitor_save_profile": monitor.save_profile,
                 "monitor_save_source": monitor.save_source, "monitor_assessments": monitor.assessments}
     negotiated = False
     for line in reader:

@@ -28,8 +28,8 @@ PUBMED_URL = "https://pubmed.ncbi.nlm.nih.gov/{}/"
 TASK_STATES = ("queued", "running", "complete", "empty", "incomplete", "truncated", "failed")
 TRACKING_INTERVAL = 24 * 60 * 60
 CLASSIFICATION_RULE_SCHEMA = 17
-SCHEMA_VERSION = 29
-TOPIC_IDS = (1, 2)
+SCHEMA_VERSION = 30
+LEGACY_TOPIC_IDS = (1, 2)
 DOI_PATTERN = re.compile(r"10\.\d{4,9}/\S+")
 TRIAGE_RECENCY = "r.created_at, r.rowid"
 CLASSIFICATION_FIELDS = """cr.id AS classification_revision,
@@ -59,6 +59,14 @@ class CitationRunUnavailable(LookupError):
 
 
 SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS topic_identity (
+        id INTEGER PRIMARY KEY CHECK (id > 0)
+    )""",
+    """CREATE TABLE IF NOT EXISTS topic_registration (
+        request_key TEXT PRIMARY KEY NOT NULL,
+        topic_id INTEGER NOT NULL UNIQUE REFERENCES topic_identity(id),
+        initial_version INTEGER NOT NULL UNIQUE REFERENCES topic(version)
+    )""",
     """CREATE TABLE IF NOT EXISTS topic (
         version INTEGER PRIMARY KEY,
         name TEXT NOT NULL,
@@ -363,6 +371,17 @@ LEGACY_MEMBERSHIPS = """SELECT 1,id,decision,reading_conflict,first_topic_run,fi
                               first_observation_unknown,NULL,NULL FROM work"""
 
 
+def topic_ids(db):
+    # Offline inspection also supports pre-registration databases.
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='topic_identity' AND type='table'").fetchone():
+        return LEGACY_TOPIC_IDS
+    return tuple(row[0] for row in db.execute("SELECT id FROM topic_identity ORDER BY id"))
+
+
+def topic_label(topic_id):
+    return {1: "主题 A", 2: "主题 B"}.get(topic_id, f"课题 {topic_id}")
+
+
 def active_topic(db, topic_id=1):
     # Offline inspection can also open databases from before multi-topic support.
     if "topic_id" not in {row[1] for row in db.execute("PRAGMA table_info(topic)")}:
@@ -371,6 +390,8 @@ def active_topic(db, topic_id=1):
 
 
 def validate_topic(fields):
+    if any(not isinstance(fields.get(field, ""), str) for field in FIELDS):
+        raise ValueError("主题配置字段必须为文本。")
     values = tuple(fields.get(field, "").strip() for field in FIELDS)
     name, scope, criteria, query, start, end = values
     if not name or not query:
@@ -441,8 +462,12 @@ class Store:
         finally:
             db.close()
 
-    def for_topic(self, topic_id):
-        if topic_id not in TOPIC_IDS:
+    def topic_ids(self):
+        with self.connection() as db:
+            return topic_ids(db)
+
+    def for_topic(self, topic_id, *, db=None):
+        if type(topic_id) is not int or topic_id not in (topic_ids(db) if db is not None else self.topic_ids()):
             raise ValueError("找不到此主题。")
         if self.topic_id == topic_id:
             return self
@@ -453,6 +478,17 @@ class Store:
     @classmethod
     def migrate_schema(cls, db):
         """Initialize or migrate an idle SQLite connection using sqlite3.Row."""
+        # Rebuilding constrained parent tables requires foreign keys disabled
+        # outside the transaction. Validate before committing, then restore.
+        foreign_keys = db.execute("PRAGMA foreign_keys").fetchone()[0]
+        db.execute("PRAGMA foreign_keys=OFF")
+        try:
+            cls._migrate_schema(db)
+        finally:
+            db.execute(f"PRAGMA foreign_keys={foreign_keys}")
+
+    @classmethod
+    def _migrate_schema(cls, db):
         with db:
             db.execute("BEGIN IMMEDIATE")
             version = db.execute("PRAGMA user_version").fetchone()[0]
@@ -543,9 +579,39 @@ class Store:
                 for view in reversed(READER_VIEWS):
                     db.execute(f"DROP VIEW IF EXISTS {view}")
                 recover_citation_evidence(db, retain_pending=version == 27)
+            if version < 30:
+                cls._migrate_topic_identities(db)
             for view, query in READER_VIEWS.items():
                 db.execute(f"CREATE VIEW IF NOT EXISTS {view} AS {query}")
+            if db.execute("PRAGMA foreign_key_check").fetchone():
+                raise ValueError("收件箱升级后的外键校验失败。")
             db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+
+    @staticmethod
+    def _migrate_topic_identities(db):
+        db.executemany("INSERT OR IGNORE INTO topic_identity(id) VALUES (?)",
+                       ((topic_id,) for topic_id in LEGACY_TOPIC_IDS))
+        for view in reversed(READER_VIEWS):
+            db.execute(f"DROP VIEW IF EXISTS {view}")
+        # Preserve original column order, rows and explicit indexes. The
+        # rebuilt tables retain their original names for all referencing FKs.
+        for table, column in (("topic", "topic_id"), ("reading_event", "topic_id"),
+                              ("topic_work", "topic_id"), ("citation_schedule", "id")):
+            ddl = db.execute("SELECT sql FROM sqlite_master WHERE name=?", (table,)).fetchone()[0]
+            constraint = f"CHECK ({column} IN (1, 2))"
+            if constraint not in ddl:
+                continue
+            indexes = [row[0] for row in db.execute(
+                "SELECT sql FROM sqlite_master WHERE tbl_name=? AND type='index' AND sql IS NOT NULL", (table,))]
+            replacement = ddl.replace(constraint, "REFERENCES topic_identity(id)")
+            # Create under a temporary name, then restore the original name.
+            temporary = f"{table}_v30"
+            db.execute(f"CREATE TABLE {temporary} " + replacement[replacement.index("("):])
+            db.execute(f"INSERT INTO {temporary} SELECT * FROM {table}")
+            db.execute(f"DROP TABLE {table}")
+            db.execute(f"ALTER TABLE {temporary} RENAME TO {table}")
+            for index in indexes:
+                db.execute(index)
 
     @staticmethod
     def _migrate_legacy(db):
@@ -595,23 +661,57 @@ class Store:
     def save(self, fields, expected_version=None):
         values = validate_topic(fields)
         with self.connection(write=True) as db:
-            current = self.topic(db)
-            version = current["version"] if current else 0
-            if expected_version is not None and expected_version != version:
-                raise ValueError("主题已在另一个页面更新，请重新打开后保存。")
-            if current and values == tuple(current[field] for field in FIELDS):
-                return version
-            new_version = db.execute(
-                "INSERT INTO topic (name,scope,criteria,query,start,end,topic_id) VALUES (?,?,?,?,?,?,?)",
-                (*values, self.topic_id),
-            ).lastrowid
-            if current:
-                db.execute(
-                    """INSERT INTO seed(version,pmid,doi,title,direction,reason,url,tracking,tracking_reason)
-                       SELECT ?,pmid,doi,title,direction,reason,url,tracking,tracking_reason
-                       FROM seed WHERE version=?""", (new_version, current["version"]),
-                )
-            return new_version
+            return self._save_topic(db, values, expected_version)
+
+    def _save_topic(self, db, values, expected_version):
+        current = self.topic(db)
+        version = current["version"] if current else 0
+        if expected_version is not None and expected_version != version:
+            raise ValueError("主题已在另一个页面更新，请重新打开后保存。")
+        if current and values == tuple(current[field] for field in FIELDS):
+            return version
+        new_version = db.execute(
+            "INSERT INTO topic (name,scope,criteria,query,start,end,topic_id) VALUES (?,?,?,?,?,?,?)",
+            (*values, self.topic_id),
+        ).lastrowid
+        if current:
+            db.execute(
+                """INSERT INTO seed(version,pmid,doi,title,direction,reason,url,tracking,tracking_reason)
+                   SELECT ?,pmid,doi,title,direction,reason,url,tracking,tracking_reason
+                   FROM seed WHERE version=?""", (new_version, current["version"]),
+            )
+        return new_version
+
+    def register_topic(self, request_key, fields):
+        """Atomically allocate an identity and its immutable registration receipt."""
+        if not isinstance(request_key, str) or not request_key.strip() or len(request_key.encode()) > 240:
+            raise ValueError("登记请求键必须为 1 至 240 字节的非空文本。")
+        values = validate_topic(fields)
+        with self.connection(write=True) as db:
+            receipt = db.execute("""SELECT r.topic_id,r.initial_version,t.*
+                FROM topic_registration r JOIN topic t ON t.version=r.initial_version
+                WHERE request_key=?""", (request_key,)).fetchone()
+            if receipt:
+                if values != tuple(receipt[field] for field in FIELDS):
+                    raise ValueError("登记请求键已用于不同配置。")
+                return {"topic_id": receipt["topic_id"], "version": receipt["initial_version"]}
+            identity = db.execute("INSERT INTO topic_identity DEFAULT VALUES").lastrowid
+            scoped = self.for_topic(identity, db=db)
+            version = scoped._save_topic(db, values, 0)
+            db.execute("INSERT INTO topic_registration VALUES (?,?,?)", (request_key, identity, version))
+            return {"topic_id": identity, "version": version}
+
+    def topic_configurations(self, topic_id=None):
+        if self.read_only:
+            raise ValueError("课题配置 MCP 仅供负责人使用。")
+        with self.connection() as db:
+            identities = topic_ids(db) if topic_id is None else (self.for_topic(topic_id, db=db).topic_id,)
+            result = []
+            for identity in identities:
+                history = [dict(row) for row in db.execute(
+                    "SELECT * FROM topic WHERE topic_id=? ORDER BY version DESC", (identity,))]
+                result.append({"topic_id": identity, "current": history[0] if history else None, "history": history})
+            return result
 
     def add_seed(self, fields, *, expected_version=None):
         """Save a seed under the active topic revision."""
@@ -886,7 +986,7 @@ class Store:
         ).fetchall()
         observed = {(row["topic_id"], row["work_id"]): row["observed"] for row in db.execute(
             f"SELECT * FROM ({TOPIC_OBSERVATIONS}) WHERE work_id IN (?,?)", (target_id, other_id))}
-        for topic_id in TOPIC_IDS:
+        for topic_id in sorted({row["topic_id"] for row in memberships}):
             by_work = {row["work_id"]: row for row in memberships if row["topic_id"] == topic_id}
             for row in by_work.values():
                 Store._remember_reading(db, row)
@@ -1791,8 +1891,8 @@ class Store:
                     WHERE (? IS NULL OR tw.topic_id=?)
                     GROUP BY tw.topic_id""", (str(day), topic_id, topic_id))}
             topics = []
-            for visible_id in TOPIC_IDS if topic_id is None else (topic_id,):
-                scoped = self.for_topic(visible_id)
+            for visible_id in topic_ids(db) if topic_id is None else (topic_id,):
+                scoped = self.for_topic(visible_id, db=db)
                 topic = scoped.topic(db)
                 version = topic["version"] if topic else None
                 last = None
@@ -1867,7 +1967,7 @@ class Store:
     def zotero_inclusions(self, library):
         """Read all topic inclusions and their current-library records in one snapshot."""
         with self.connection() as db:
-            topics = {topic_id: self.for_topic(topic_id).topic(db) for topic_id in TOPIC_IDS}
+            topics = {topic_id: self.for_topic(topic_id, db=db).topic(db) for topic_id in topic_ids(db)}
             rows = db.execute("""
                 SELECT work.id,work.title,work.identity,tw.topic_id,tw.reading_conflict,
                        pmid.value AS pmid,doi.value AS doi

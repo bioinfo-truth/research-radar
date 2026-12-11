@@ -12,7 +12,7 @@ from urllib.error import HTTPError
 from .monitor_schema import identifier_disagreement, link_work_observations, profile_reason
 from .monitor_sources import ISSN, SOURCE_ID, journal_window, text_field, utc_day, wechat_window
 from .read_scope import NEXT_PUBLICATION_ORDER
-from .store import TOPIC_IDS, normalize_doi
+from .store import topic_ids, normalize_doi
 
 KINDS = ("journal", "wechat")
 DAY = timedelta(days=1)
@@ -502,7 +502,7 @@ class Monitor:
                        (rec_id, action, topic_id if action == "select" else None))
 
     def _select(self, db, work_id, topic_id):
-        if work_id is None or topic_id not in TOPIC_IDS or self.store.for_topic(topic_id).topic(db) is None:
+        if work_id is None or topic_id not in topic_ids(db) or self.store.for_topic(topic_id, db=db).topic(db) is None:
             raise ValueError("请选择已建立的课题。")
         work = self.store._work(db, work_id)
         if work["identity"] != "resolved":
@@ -523,8 +523,8 @@ class Monitor:
 
     def _recommendations(self, db, version):
         topics = {}
-        for topic_id in TOPIC_IDS:
-            topic = self.store.for_topic(topic_id).topic(db)
+        for topic_id in topic_ids(db):
+            topic = self.store.for_topic(topic_id, db=db).topic(db)
             if topic:
                 topics[topic_id] = topic["name"]
         results = []

@@ -35,6 +35,10 @@ python3 -m inbox --db "$RR_MONITOR_DB" --offline --tracking-interval-seconds 0 -
 
 订阅身份由固定类型与定位符定义。期刊用 ISSN，公众号用获准导出目录内的稳定账号别名。可用最新 `expected_revision` 修改名称和暂停状态。更换来源应登记新来源，以便分别保存水位和发现来源。暂停后续启会从原水位继续。画像和来源修改采用版本检查，过期修改会被拒绝。
 
+## 登记监测课题
+
+同一负责人 MCP 进程提供 `topic_register`、`topic_read`、`topic_revise`，登记的是 PubMed 课题而非订阅画像；沿用收件箱配置、版本与既有调度。详见 [登记与修订试用](evidence/issue68-topic-registration.md)。MCP 不对读者监听器开放，只有负责人授权的本地进程可访问私有数据库。
+
 ## 数据范围、窗口和重试
 
 - 期刊通过 [Crossref 的期刊接口](https://www.crossref.org/documentation/retrieve-metadata/rest-api/)按索引时间枚举 `journal-article`。卷号、期号、在线发表日期和卷期出版日期分别按源记录更新，同 DOI 归并。仅提供卷号和在线日期时，继续显示在线日期与卷号，等待明确的卷期出版日期。保留日期原有精度。索引窗可命中旧论文的元数据更新。业务窗口是左闭右开的 UTC 日，服务端包含终点时会在本地剔除终点记录。每页核对总数、长度、重复 DOI 和时间边界。索引是动态的，索引变更而条数未变时，单次扫描无法证明源端为事务快照。

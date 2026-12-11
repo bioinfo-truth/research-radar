@@ -10,7 +10,7 @@ from urllib.parse import quote, urlencode, urlsplit
 from .classification import TAGS, TYPES, classification_snapshot
 from .pubmed import ONE_DAY
 from .standards_web import STANDARDS_PATH
-from .store import TRACKING_INTERVAL, zotero_binding
+from .store import TRACKING_INTERVAL, topic_label, zotero_binding
 from .triage import CATEGORIES, RELEVANCE, TIERS, VERSION
 
 LABELS = {"pending": "待筛", "included": "收录", "skipped": "略过"}
@@ -76,14 +76,14 @@ def overview(store, day, *, read_only=False):
     rows = []
     for entry in topics:
         topic_id = entry["id"]
-        label = "A" if topic_id == 1 else "B"
+        label = {1: "A", 2: "B"}.get(topic_id, f"课题 {topic_id}")
         topic, last = entry["topic"], entry["last"]
         name = escape(topic["name"]) if topic else "暂无主题配置" if read_only else "设置主题"
         if not read_only:
             name = f"{label} · {name}"
         link = escape(inbox_url(topic_id=topic_id))
         current = ' aria-current="true"' if topic_id == store.topic_id else ""
-        last_check = "暂无"
+        last_check = "尚未成功检查" if topic else "暂无"
         if last and last["finished_at"]:
             last_check = f'{escape(last["finished_at"])} UTC'
             if last["id"] is None:
@@ -195,7 +195,7 @@ def catalog(store, *, csrf, literature_type="all", tags=(), message="", error=Fa
         links = []
         for member_id in row["topics"]:
             href = escape(inbox_url(history=True, topic_id=member_id)) + f'#work-{row["id"]}'
-            text = ("主题 A" if member_id == 1 else "主题 B") if topic_id is None else "收件箱条目"
+            text = topic_label(member_id) if topic_id is None else "收件箱条目"
             links.append(f'<a href="{href}">{text}</a>')
         name = escape(row["title"] or "（来源未提供题名）")
         ids = escape(" · ".join(value for value in (row["pmid"], row["doi"]) if value))
@@ -845,7 +845,7 @@ def page(store, selected, csrf, message="", error=False, interval=0, *, history=
         entries.append(f'<a href="{href}" {current}>{label} <span>{arrivals[key]}</span></a>')
     reporting = [paper for paper in papers if paper["id"] in selected_works]
     scope_period = f"首次进入课题 [{day}, {day + ONE_DAY}) UTC" if arrival == "period" else "所选范围内累计"
-    scope_topic = topic["name"] if topic else "课题" if read_only else ("主题 A" if store.topic_id == 1 else "主题 B")
+    scope_topic = topic["name"] if topic else "课题" if read_only else topic_label(store.topic_id)
     scope_version = "历史累计" if history else f"当前版本 {revision}".strip()
     stats = classification_panel(
         reporting, literature_type=literature_type, tags=tags, fields=hidden("topic", store.topic_id) + base_fields,

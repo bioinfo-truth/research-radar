@@ -12,7 +12,7 @@ import time
 
 from .analysis_evidence import freeze_input, group_keys
 from .maintenance import read_snapshot, schema
-from .store import Store, TOPIC_IDS
+from .store import Store
 
 
 MODES = ("type", "source")
@@ -112,7 +112,7 @@ def deliver(store, input_id, mode, *, timeout=None):
 def main():
     parser = argparse.ArgumentParser(description="固定并分析隔离收件箱中单课题已收录文献。")
     parser.add_argument("--db", type=Path, required=True)
-    parser.add_argument("--topic", type=int, choices=TOPIC_IDS, required=True)
+    parser.add_argument("--topic", type=int, required=True)
     subs = parser.add_subparsers(dest="command", required=True)
     capture = subs.add_parser("freeze", help="固定证据，输出输入 ID")
     capture.add_argument("--library", help="当前 Zotero 库，例如 users/42，仅使用本地绑定")

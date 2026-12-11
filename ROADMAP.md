@@ -14,6 +14,7 @@
 | 已上线 · [双课题初筛 #50](https://github.com/bioinfo-truth/research-radar/issues/50) | 一个课题有积压时，另一个课题也能及时获得初筛机会。 | 长短队列互换、空队列及暂停场景通过，人工决定保留。[独立复验](https://github.com/bioinfo-truth/research-radar/issues/50#issuecomment-7614852244) · [合并版本](https://github.com/bioinfo-truth/research-radar/pull/52) |
 | 已上线 · 相关推荐（#32） | 在推荐区看一篇真实期刊论文、读懂推荐理由，决定保留或移出，再核对原课题的决定和全文。 | 复用已有三刊观察与同版验证。交付时给出试用入口、版本和已知限制。真实公众号接入、卷期后续变化和人工保留情况，随授权和实际观察补记。 |
 | 已合并、隔离验收通过 · [课题内标准文献直达对应版本 #72](https://github.com/bioinfo-truth/research-radar/issues/72) | 从课题内的标准文献打开对应年份的正式版依据，再返回原筛选结果。 | GB/T 41910-2022 自动分类命中、改判共识后移除链接、读者范围及全文绑定已复验。常驻入口尚未切换。[验收回执](https://github.com/bioinfo-truth/research-radar/issues/72#issuecomment-7624970785) |
+| 已派发 · [三个标准方向 #76](https://github.com/bioinfo-truth/research-radar/issues/76) | 从侧栏分别进入粪菌移植相关、益生菌相关和肠菌检测，查看各方向的一份真实文件及官方依据。 | 保留原粪菌移植标准页，核对 BS ISO 19344:2015 的乳酸菌计数适用范围及 PD CEN/TS 17626:2021 的检验前技术规范类别，复验课题读者访问范围。 |
 | 已上线待试用 · [标准板块首版 #36](https://github.com/bioinfo-truth/research-radar/issues/36) | 从一个标准方向打开一份正式标准，核对发布机构、效力和版本来源。 | 先交付可点开的真实样例，收集能否找到所需版本的反馈，再逐步补齐三个方向的内容、草案对照和增量维护。 |
 
 2026-12-11，#49 与 #50 随 [合并版本 #54](https://github.com/bioinfo-truth/research-radar/pull/54) 在原端口统一上线。由首页进入 Zotero 后台，两个条目跳转正确，两份 PDF 的散列与 10 页、15 页样例一致。课题决定和关联与停服备份逐行一致。双课题积压时的初筛顺序已在同版隔离环境验证。[常驻验收](https://github.com/bioinfo-truth/research-radar/issues/49#issuecomment-7616632033)

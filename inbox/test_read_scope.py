@@ -70,6 +70,33 @@ def merge_fixture(case):
     return private, bridge, shared
 
 
+def merge_before_conflict_fixture(case):
+    a, b = case.store, case.store.for_topic(2)
+    pmid, doi, key = "900000071", "10.1000/fixture-safe", "W602"
+    first_a = publish_fixture(a, ("europepmc", "forward", record("europepmc", "MED:SAFE", pmid=pmid)))
+    first_b = publish_fixture(b, ("openalex", "forward", record("openalex", key, doi=doi)))
+    work = a.work_id(pmid)
+    with b.connection() as db:
+        other = db.execute("SELECT work_id FROM identifier WHERE value=?", (doi,)).fetchone()[0]
+    assert work != other
+    a.decide(work, "included")
+    b.decide(other, "skipped")
+    merged = publish_fixture(a, ("openalex", "forward", record("openalex", key, pmid=pmid, doi=doi)))
+    old_replay = publish_fixture(b, ("openalex", "forward", record("openalex", key)))
+    conflict = publish_fixture(a, ("openalex", "forward", record(
+        "openalex", key, pmid=PRIVATE[1], doi=doi)))
+    replay = publish_fixture(a, ("openalex", "forward", record("openalex", key)))
+    with a.connection() as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 27
+        assert db.execute("SELECT work_id FROM work_alias WHERE old_id=?", (other,)).fetchone()[0] == work
+        assert db.execute("SELECT confirmed FROM citation_identifier_evidence WHERE kind='source' AND value=?",
+                          (f"openalex:{key}",)).fetchone()[0] == 0
+        assert [r[0] for r in db.execute(
+            "SELECT confirmed FROM citation_path WHERE work_id=? AND run_id IN (?,?,?,?,?,?) ORDER BY run_id",
+            (work, first_a, first_b, merged, old_replay, conflict, replay))] == [1, 1, 1, 1, 0, 0]
+    return work, other, first_a, first_b, merged, old_replay, conflict, replay
+
+
 def ordered_citation_fixture(case):
     a = case.store
     publish_fixture(a.for_topic(2), ("openalex", "forward", record(
@@ -728,6 +755,152 @@ finally:
                         self.unavailable(port, *(f"/{route}/{work}" for route in ("fulltext", "zotero-item")
                                                  for work in (canonical, private, UNKNOWN)))
                 self.assertIn("已观察去重候选 0 篇", self.receipt(ports[1], bridge))
+
+    def test_v27_verified_merge_precedes_pending_source(self):
+        archive = self.historical_code(27)[27]
+        original = self.path.parent / "legal-merge-v27.sqlite3"
+        work, other, first_a, first_b, merged, old_replay, conflict, replay = self.historical_fixture(
+            archive, merge_before_conflict_fixture, original)
+        self.path = original
+        old_a = self.launch("--offline", "--read-only-topic", "1", cwd=archive)
+        old_b = self.launch("--offline", "--read-only-topic", "2", cwd=archive)
+        old_owner = self.launch("--offline", cwd=archive)
+
+        def check_readers(reader_a, reader_b, stage):
+            for topic, reader, decision in ((1, reader_a, "included"), (2, reader_b, "skipped")):
+                for path in ("/", "/?scope=history", "/catalog", f"/?filter={decision}"):
+                    with self.subTest(stage=stage, topic=topic, path=path):
+                        page = self.html(reader, path)
+                        self.assertIn(work, self.works(page), path)
+                        self.assertNotIn(other, self.works(page))
+                with self.subTest(stage=stage, topic=topic, metrics=True):
+                    self.assertIn("课题唯一书目 3", self.html(reader, "/"))
+                    self.assertEqual(self.html(reader, "/catalog").count(f'id="work-{work}"'), 1)
+                    opposite = "skipped" if topic == 1 else "included"
+                    self.assertNotIn(work, self.works(self.html(reader, f"/?filter={opposite}")))
+                    metrics = re.findall(r"<td><a [^>]+>(\d+)</a></td>", self.html(reader, "/"))
+                    self.assertEqual(len(metrics), 5)
+                    for count, query in zip(metrics, ("arrival=period", "filter=pending", "filter=included",
+                                                      "filter=skipped", "filter=all")):
+                        self.assertEqual(len(self.works(self.html(reader, f"/?scope=history&{query}"))), int(count))
+            for port, run in ((reader_a, first_a), (reader_a, merged), (reader_b, first_b), (reader_b, old_replay)):
+                with self.subTest(stage=stage, receipt=run):
+                    self.assertIn(f"#work-{work}", self.receipt(port, run))
+            for run in (conflict, replay):
+                self.assertNotIn(f"#work-{work}", self.receipt(reader_a, run))
+
+        check_readers(old_a, old_b, "v27")
+        for run in (first_a, merged, conflict, replay):
+            self.assertIn(f"#work-{work}", self.receipt(old_owner, run))
+
+        self.path = self.path.parent / "legal-merge-upgraded.sqlite3"
+        with closing(sqlite3.connect(original)) as source, closing(sqlite3.connect(self.path)) as target:
+            source.backup(target)
+        self.store = Store(self.path)
+        with closing(sqlite3.connect(original)) as source, self.store.connection() as upgraded:
+            source.row_factory = sqlite3.Row
+            verify_migration_facts(source, upgraded)
+            self.assertEqual(upgraded.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+            self.assertEqual(upgraded.execute("PRAGMA foreign_key_check").fetchall(), [])
+            self.assertEqual(upgraded.execute("SELECT confirmed FROM citation_identifier_evidence "
+                                              "WHERE kind='source' AND value='openalex:W602'").fetchone()[0], 0)
+        reader_a = self.launch("--offline", "--read-only-topic", "1")
+        reader_b = self.launch("--offline", "--read-only-topic", "2")
+        owner = self.launch("--offline")
+        check_readers(reader_a, reader_b, "upgraded")
+        with self.subTest(stage="upgraded", owner_review=True):
+            self.assertNotIn("历史归并待核", self.html(owner, "/?scope=history"))
+        self.assertIn(work, self.works(self.html(owner, "/?filter=included")))
+        self.assertIn(work, self.works(self.html(owner, "/?topic=2&filter=skipped")))
+        for run in (first_a, merged, conflict, replay):
+            self.assertIn(f"#work-{work}", self.receipt(owner, run))
+
+        # The current identity conflict still blocks fulltext regardless of
+        # a lawful historical merge. A synthetic resolved identity and ready
+        # binding isolate the local inclusion gate from external verification.
+        library, ports, library_url = self.zotero_fixture()
+        item = library.parent(key="SAFEMERG", pmid="900000071", doi="10.1000/fixture-safe")
+        item["library"] = {"type": "user", "id": 42, "links": {"alternate": {"href": library_url}}}
+        item["links"]["alternate"]["href"] = f"{library_url}/items/SAFEMERG"
+        library.attachment(key="SAFEPDF2", parentItem="SAFEMERG")
+        with self.store.connection(write=True) as db:
+            db.execute("""INSERT INTO zotero_sync(work_id,library,state,item_key,attachment_key,pmid,doi)
+                          VALUES (?,'users/42','ready','SAFEMERG','SAFEPDF2','900000071','10.1000/fixture-safe')""",
+                       (work,))
+        for port in (ports[1], ports[2]):
+            self.unavailable(port, f"/fulltext/{work}", f"/zotero-item/{work}")
+        with self.store.connection(write=True) as db:
+            db.execute("UPDATE work SET identity='resolved' WHERE id=?", (work,))
+        self.assertEqual(self.request(ports[1], f"/zotero-item/{work}")[1]["Location"],
+                         f"{library_url}/items/SAFEMERG")
+        if shutil.which("pdfinfo"):
+            self.assertEqual(self.request(ports[1], f"/fulltext/{work}")[2], PDF)
+        self.unavailable(ports[2], f"/fulltext/{work}", f"/zotero-item/{work}")
+        # After the migration a new source-only hit still needs independent
+        # confirmation. Confirming it must not rewrite the disputed history.
+        hit = record("openalex", "W602")
+        with self.store.connection() as db:
+            version = dict(self.store.topic(db))
+        self.store.save(dict(version, scope="fixture-after-merge-conflict"))
+        later = self.publish(self.store, hit)
+        self.assertNotIn(f"#work-{work}", self.receipt(reader_a, later))
+        self.assertIn(f"#work-{work}", self.receipt(owner, later))
+        self.assertNotIn(work, self.works(self.html(reader_a, "/")))
+        self.assertIn(work, self.works(self.html(reader_a, "/?scope=history")))
+        self.assertIn(work, self.works(self.html(reader_b, "/")))
+        confirmed = self.publish(self.store, record("openalex", "W602", pmid="900000071",
+                                                     doi="10.1000/fixture-safe"))
+        again = self.publish(self.store, hit)
+        for run in (confirmed, again):
+            self.assertIn(f"#work-{work}", self.receipt(reader_a, run))
+        self.assertIn(work, self.works(self.html(reader_a, "/")))
+        for run in (conflict, replay, later):
+            self.assertNotIn(f"#work-{work}", self.receipt(reader_a, run))
+        with self.store.connection() as db:
+            self.assertEqual(db.execute("SELECT confirmed FROM citation_identifier_evidence "
+                                        "WHERE kind='source' AND value='openalex:W602'").fetchone()[0], 1)
+            self.assertFalse(db.execute("SELECT reader_merge_review FROM work WHERE id=?", (work,)).fetchone()[0])
+
+    def test_v27_merge_with_incomplete_dispute_evidence_remains_under_review(self):
+        archive = self.historical_code(27)[27]
+        original = self.path.parent / "merge-complete.sqlite3"
+        work, _, first_a, first_b, merged, _, conflict, replay = self.historical_fixture(
+            archive, merge_before_conflict_fixture, original)
+        for missing in ("payload", "comparable-order"):
+            with self.subTest(missing=missing):
+                self.path = original.with_name(f"merge-missing-{missing}.sqlite3")
+                with closing(sqlite3.connect(original)) as source, closing(sqlite3.connect(self.path)) as target:
+                    source.backup(target)
+                with closing(sqlite3.connect(self.path)) as db, db:
+                    if missing == "payload":
+                        db.execute("DELETE FROM citation_staging WHERE run_id=? AND source_key='W602'", (conflict,))
+                    else:
+                        # Equal timestamps are not proof that the legacy
+                        # unnumbered sightings preceded the dispute.
+                        db.execute("UPDATE citation_task SET finished_at='2001-01-01 00:00:00'")
+                        db.execute("UPDATE citation_task SET finished_order=NULL WHERE run_id<?", (conflict,))
+                before = self.path.with_suffix(".original")
+                shutil.copyfile(self.path, before)
+                self.store = Store(self.path)
+                with closing(sqlite3.connect(before)) as source, self.store.connection() as upgraded:
+                    source.row_factory = sqlite3.Row
+                    verify_migration_facts(source, upgraded)
+                    self.assertEqual(upgraded.execute("SELECT reader_merge_review FROM work WHERE id=?",
+                                                      (work,)).fetchone()[0], 1)
+                    self.assertEqual(upgraded.execute("SELECT confirmed FROM citation_identifier_evidence "
+                                                      "WHERE kind='source' AND value='openalex:W602'").fetchone()[0], 0)
+                for topic, runs in ((1, (first_a, merged, conflict, replay)), (2, (first_b,))):
+                    reader = self.launch("--offline", "--read-only-topic", str(topic))
+                    for path in ("/", "/?scope=history", "/catalog"):
+                        self.assertNotIn(work, self.works(self.html(reader, path)))
+                    for run in runs:
+                        self.assertNotIn(f"#work-{work}", self.receipt(reader, run))
+                owner = self.launch("--offline")
+                self.assertIn("历史归并待核", self.html(owner, "/?scope=history"))
+                for run in (first_a, merged, conflict, replay):
+                    self.assertIn(f"#work-{work}", self.receipt(owner, run))
+                self.assertIn(work, self.works(self.html(owner, "/?filter=included")))
+                self.assertIn(work, self.works(self.html(owner, "/?topic=2&filter=skipped")))
 
     def test_old_task_order_preserves_independent_source_and_doi(self):
         for version, archive in self.historical_code(25, 26).items():

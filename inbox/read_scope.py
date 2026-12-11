@@ -154,7 +154,7 @@ def recover_citation_evidence(db, *, retain_pending=False):
     unknown_conflicts = {run_id: {work_id for pair in pairs for work_id in pair}
                          for run_id, pairs in conflicts.items()}
     merge_review = aliases & {work_id for group in unknown_conflicts.values() for work_id in group}
-    sources = dict.fromkeys(pending_sources, False)
+    sources = {}
     source_anchors = defaultdict(set)
     paired_stable = set()
     trusted_stable = set()
@@ -164,8 +164,30 @@ def recover_citation_evidence(db, *, retain_pending=False):
     def order_key(task):
         return task["finished_order"], task["observed"] if task["finished_order"] is None else None
 
-    for _, batch in groupby(tasks, order_key):
-        group = [task for task in batch if task_key(task) in staged]
+    batches = [[task for task in batch if task_key(task) in staged]
+               for _, batch in groupby(tasks, order_key)]
+    # A current negative flag is not evidence that a source was always
+    # disputed. Reconstruct earlier confirmed sightings when the surviving
+    # staging proves a strictly later disagreement. Without that time bound,
+    # retain the conservative treatment of missing history.
+    last_dispute = {
+        source: (index, task) for index, group in enumerate(batches) for task in group
+        for source, _, _, compatible in staged[task_key(task)]
+        if source in pending_sources and not compatible
+    }
+
+    def historical_confirmation(index, source, task, work_id):
+        later = last_dispute.get(source)
+        if not later or index >= later[0] or (*task_key(task), work_id) not in prior_confirmed:
+            return False
+        dispute = later[1]
+        if task["finished_order"] is not None and dispute["finished_order"] is not None:
+            return task["finished_order"] < dispute["finished_order"]
+        # The legacy group ordering puts missing task orders first, but
+        # that sorting convention alone cannot prove historical precedence.
+        return bool(task["observed"] and dispute["observed"] and task["observed"] < dispute["observed"])
+
+    for index, group in enumerate(batches):
         unordered = len(group) > 1
         concurrent_disputes = set()
         group_confirmed = set()
@@ -181,9 +203,11 @@ def recover_citation_evidence(db, *, retain_pending=False):
             prior_stable = {pair for _, _, matching, _ in observations
                             for pair in matching if pair in trusted_stable}
             prior_provisional = {
-                pair for source, _, matching, _ in observations for pair in matching
+                pair for task in group for source, work_id, matching, _ in staged[task_key(task)]
+                for pair in matching
                 if pair in disputed_stable or (pair not in prior_stable and (
-                    source in concurrent_disputes or prior_sources[source] is False))
+                    source in concurrent_disputes or prior_sources[source] is False
+                    or (source in pending_sources and not historical_confirmation(index, source, task, work_id))))
             }
             prior_anchors = {source: source_anchors[source].copy() for source, work_id, _, _ in observations
                              if work_id in aliases}
@@ -205,7 +229,9 @@ def recover_citation_evidence(db, *, retain_pending=False):
                 if unordered:
                     stable_before = prior_stable
                     known_source = False if source in concurrent_disputes else prior_sources[source]
-                if source in pending_sources or work_id in unknown_conflicts.get(task["run_id"], ()):
+                historically_confirmed = historical_confirmation(index, source, task, work_id)
+                if ((source in pending_sources and not historically_confirmed)
+                        or work_id in unknown_conflicts.get(task["run_id"], ())):
                     known_source = False
                 pmid = {pair for pair in matching if pair[0] == "pmid"}
                 pmid_seen = pmid and stamp and any(
@@ -239,7 +265,7 @@ def recover_citation_evidence(db, *, retain_pending=False):
                     sources[source] = False
                     disputed_stable.update(matching - trusted_stable)
                     continue
-                if source not in pending_sources:
+                if source not in pending_sources or historically_confirmed:
                     sources[source] = True
                     group_confirmed.add(source)
                 if matching:
@@ -266,6 +292,9 @@ def recover_citation_evidence(db, *, retain_pending=False):
            WHERE (run_id,seed_id,source,direction,work_id)=(?,?,?,?,?)""",
         verified_paths,
     )
+    # Historical confirmation cannot clear a negative flag that survived v27.
+    # Only a new independent publication may restore current source trust.
+    sources.update(dict.fromkeys(pending_sources, False))
     db.executemany("INSERT INTO citation_identifier_evidence VALUES (?,?,?)",
                    [("source", source, confirmed) for source, confirmed in sources.items()]
                    + [(kind, value, 0) for kind, value in disputed_stable])

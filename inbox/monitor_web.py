@@ -78,6 +78,21 @@ def _assessment_line(item):
     return f'{escape(title)} · {escape(name)} · {escape(_assessment_reason(item))}'
 
 
+def _priority_reason(evidence):
+    (left_field, left), (right_field, right) = evidence["terms"]
+    labels = {"title": "题名", "summary": "摘要"}
+    if evidence["title_only"]:
+        detail = f'仅题名（缺摘要）提及「{escape(left)}」与「{escape(right)}」'
+    elif left_field == right_field:
+        detail = f'{labels[left_field]}提及「{escape(left)}」与「{escape(right)}」'
+    else:
+        detail = f'{labels[left_field]}提及「{escape(left)}」，{labels[right_field]}提及「{escape(right)}」'
+    source = escape(evidence["source"])
+    if evidence["url"]:
+        source = f'<a href="{escape(evidence["url"])}">{source}</a>'
+    return f'<p>{escape(evidence["topic"])} · {source} · {detail}。</p>'
+
+
 def _recommendation(rec, topics, csrf):
     fields = (hidden("csrf", csrf) + hidden("recommendation", rec["id"])
               + hidden("profile", rec["profile_version"])
@@ -149,9 +164,13 @@ def _recommendation(rec, topics, csrf):
     match_title = f' · {escape(match["title"])}' if match and match["title"] else ""
     found = (" · 已有主题或引文发现路径" if rec["topic_discovered"] else
              " · 本库仅有订阅发现路径") if rec["work_id"] is not None else ""
+    evidence = "".join(_priority_reason(reason) for reason in rec["topic_priority"])
+    if (not evidence and published["kind"] == "paper" and published["title"] and
+            not any((item["payload"].get("summary") or "").strip() for item in rec["items"])):
+        evidence = '<p>仅题名（缺摘要）</p>'
     return f"""<li class="paper" id="recommendation-{rec['id']}"><div class="paper-copy">
 <h3>{title}</h3><p class="metadata">{SOURCE_KIND[first['kind']]} · {REC_STATE[rec['state']]}{found}</p>
-<p class="metadata">{citation}</p>
+<p class="metadata">{citation}</p>{evidence}
 <p>首次订阅接收 {received} · {escape(source)}</p>
 <p>首次命中 {rec['first_found_at']} UTC · {escape(match_name)} · 画像 v{rec['first_profile']}</p>
 <p>{escape(rec['first_reason'])} · {escape(origin)}{match_title}</p>{identity}
@@ -179,17 +198,23 @@ def recommendations_page(store, csrf, message="", error=False):
     evaluations = "".join(f'<li>v{item["profile_version"]} · {_assessment_line(item)}</li>' for item in audit)
     history = (f'<details><summary>历史命中与排除（最多 20 条）</summary><ul>{evaluations}</ul></details>'
                if evaluations else "")
-    visible = "".join(_recommendation(rec, topics, csrf) for rec in recs if rec["state"] != "removed" and rec["matched"])
+    visible = [rec for rec in recs if rec["state"] != "removed" and rec["matched"]]
+    priority = "".join(_recommendation(rec, topics, csrf) for rec in visible if rec["topic_priority"])
+    ordinary = "".join(_recommendation(rec, topics, csrf) for rec in visible if not rec["topic_priority"])
     reviewed = "".join(_recommendation(rec, topics, csrf) for rec in recs if rec["state"] != "removed" and not rec["matched"])
     hidden_recs = "".join(_recommendation(rec, topics, csrf) for rec in recs if rec["state"] == "removed")
-    rows = f'<ul class="paper-list">{visible}</ul>' if visible else '<p>暂无推荐。</p>'
+    rows = f'<h2>课题优先</h2><ul class="paper-list">{priority}</ul>' if priority else ""
+    if ordinary:
+        rows += f'<h2>其他候选</h2><ul class="paper-list">{ordinary}</ul>'
+    if not rows:
+        rows = '<p>暂无推荐。</p>'
     previous = (f'<details><summary>当前未推荐的人工记录</summary><ul class="paper-list">{reviewed}</ul></details>'
                 if reviewed else "")
     removed = (f'<details><summary>已移出推荐</summary><ul class="paper-list">{hidden_recs}</ul></details>'
                if hidden_recs else "")
-    body = f"""<section class="panel"><h2>研究画像</h2>{info}{excluded}{history}</section>
-<section class="panel"><h2>公众号来源</h2>{_sources(status['sources'], 'wechat')}</section>
-<section aria-label="推荐内容">{rows}{previous}{removed}</section>"""
+    body = f"""<section aria-label="推荐内容">{rows}{previous}{removed}</section>
+<section class="panel"><h2>研究画像</h2>{info}{excluded}{history}</section>
+<section class="panel"><h2>公众号来源</h2>{_sources(status['sources'], 'wechat')}</section>"""
     return _page("相关推荐", body, message, error)
 
 

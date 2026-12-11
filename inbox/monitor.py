@@ -1,6 +1,7 @@
 """Subscription admission, publication, profile evaluation, and reader actions."""
 
 import json
+import re
 import sqlite3
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
@@ -17,6 +18,19 @@ DAY = timedelta(days=1)
 REVIEW_ACTIONS = ("retain", "remove", "restore")
 INTERESTS = ("core", "exploratory")
 ASSESSMENT_PAGE_SIZE = 100
+
+FMT = re.compile(r"\b(?:(?:multi[-– ]donor )?fa?ecal microbiota transplant(?:ation|s)?|fmt)\b|粪菌移植|菌群移植", re.I)
+IBD = re.compile(
+    r"\b(?:inflammatory bowel diseases?|ibd|crohn(?:['’]s)?|"
+    r"(?:ulcerative |experimental |immune checkpoint inhibitor[-– ]associated )?colitis)\b|炎症性肠病|结肠炎|克罗恩", re.I)
+PAIRING = re.compile(
+    r"\b(?:(?:patient|recipient)[\s/‐‑–—-]+donor|donor[\s/‐‑–—-]+(?:patient|recipient))\s+"
+    r"(?:microbiome\s+)?(?:similarity|matching|complementarity)\b|供受体(?:相似性|配型|匹配|互补性)|"
+    r"\b(?:strain engraftment|engraftment of (?:donor )?strains)\b|菌株定植", re.I)
+PRIORITY_TOPICS = (
+    ("菌群移植与炎症性肠病", (FMT, IBD)),
+    ("菌群移植供受体配型算法", (FMT, PAIRING)),
+)
 
 
 def _profile(db):
@@ -64,6 +78,36 @@ def _review_state(events):
     if review and review[-1] == "remove":
         return "removed"
     return "retained" if "retain" in review else "pending"
+
+
+def _evidence_term(pattern, fields, field_names):
+    for field in field_names:
+        match = pattern.search(fields[field])
+        if match:
+            return field, match.group()
+    return None
+
+
+def _topic_priority(items):
+    evidence_by_topic = {}
+    for item in items:
+        paper = item["payload"]
+        if paper["kind"] != "paper":
+            continue
+        fields = {field: " ".join((paper.get(field) or "").split()) for field in ("title", "summary")}
+        for topic, patterns in PRIORITY_TOPICS:
+            if topic in evidence_by_topic:
+                continue
+            # Prefer a complete rationale in the title, then the abstract, then both fields.
+            for field_names in (("title",), ("summary",), ("title", "summary")):
+                terms = tuple(_evidence_term(pattern, fields, field_names) for pattern in patterns)
+                if all(terms):
+                    evidence_by_topic[topic] = {
+                        "topic": topic, "source": item["name"] or item["source_id"], "url": paper["url"],
+                        "terms": terms, "title_only": not fields["summary"],
+                    }
+                    break
+    return list(evidence_by_topic.values())
 
 
 def _first_evidence(db, rec):
@@ -492,7 +536,8 @@ class Monitor:
                    LEFT JOIN monitor_assessment ma ON ma.item_id=i.id AND ma.profile_version=?
                    LEFT JOIN monitor_assessment_snapshot a ON a.id=ma.snapshot_id
                    WHERE i.recommendation_id=? ORDER BY i.id""", (version, rec["id"]))]
-            matched = any(item["reason"] and not item["exclusion_reason"] for item in items)
+            matched_items = [item for item in items if item["reason"] and not item["exclusion_reason"]]
+            matched = bool(matched_items)
             if not matched and not events:
                 continue
             history = [dict(row) for row in db.execute("""SELECT s.*,s.source_name AS name,i.source_id FROM monitor_assessment_snapshot s
@@ -504,12 +549,15 @@ class Monitor:
             memberships = {row["topic_id"]: dict(row) for row in db.execute(
                 """SELECT tw.*, s.selected_at FROM topic_work tw LEFT JOIN topic_selection s USING(topic_id,work_id)
                    WHERE tw.work_id=?""", (work_id,))}
+            state = _review_state(events)
+            priority = _topic_priority(matched_items) if state != "removed" else []
             results.append(dict(rec, first=first,
                                 **_first_evidence(db, rec), items=items, history=history,
-                                matched=matched, events=events, state=_review_state(events),
+                                matched=matched, events=events, state=state, topic_priority=priority,
                                 profile_version=version, assessment_token=_assessment_token(items), memberships=memberships,
                                 work_identity=self.store._work(db, work_id)["identity"] if work_id else None,
                                 topic_discovered=bool(db.execute("""SELECT 1 FROM discovery WHERE work_id=?
                                     UNION ALL SELECT 1 FROM citation_path WHERE work_id=?""",
                                                                  (work_id, work_id)).fetchone())))
+        results.sort(key=lambda rec: not rec["topic_priority"])
         return results, topics

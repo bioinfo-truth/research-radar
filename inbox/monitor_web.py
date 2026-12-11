@@ -72,7 +72,7 @@ def _assessment_reason(item):
 
 
 def _assessment_line(item):
-    name = item["name"] if item["name"] is not None else "历史来源名称未知"
+    name = item["name"] if item["name"] is not None else f'{item["source_id"]}（历史来源名称未知）'
     title = item["title"]
     title = "历史题名未知" if title is None else title or "（来源未提供题名）"
     return f'{escape(title)} · {escape(name)} · {escape(_assessment_reason(item))}'
@@ -81,6 +81,7 @@ def _assessment_line(item):
 def _recommendation(rec, topics, csrf):
     fields = (hidden("csrf", csrf) + hidden("recommendation", rec["id"])
               + hidden("profile", rec["profile_version"])
+              + hidden("assessment", rec["assessment_token"])
               + hidden("event", rec["events"][-1]["id"] if rec["events"] else 0))
     first = rec["first"]
     published = first["payload"]
@@ -137,7 +138,7 @@ def _recommendation(rec, topics, csrf):
     source_id = observation["source_id"]
     source = observation["name"] or f"{source_id}（历史名称未知）"
     match = rec["first_match"]
-    match_name = match["source_name"] if match else f'{first["source_id"]}（历史名称未知）'
+    match_name = match["source_name"] if match and match["source_name"] else f'{first["source_id"]}（历史名称未知）'
     found = (" · 已有主题或引文发现路径" if rec["topic_discovered"] else
              " · 本库仅有订阅发现路径") if rec["work_id"] is not None else ""
     return f"""<li class="paper" id="recommendation-{rec['id']}"><div class="paper-copy">

@@ -2,11 +2,12 @@
 
 import json
 import re
+import sqlite3
 import subprocess
 import sys
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import UTC, date, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -19,6 +20,7 @@ from unittest.mock import patch
 
 from inbox.__main__ import Handler, InboxServer
 from inbox.demo import DEMO
+from inbox.maintenance import copy_database, reconcile
 from inbox.monitor import Monitor
 from inbox.monitor_sources import journal_window
 from inbox.store import Store
@@ -78,7 +80,8 @@ class MonitorTest(unittest.TestCase):
         rec = self.monitor.recommendations()[0][0]
         event = rec["events"][-1]["id"] if rec["events"] else 0
         self.monitor.act(rec["id"], action, expected_event=event if expected is None else expected,
-                         expected_profile=rec["profile_version"], topic_id=topic)
+                         expected_profile=rec["profile_version"], expected_assessment=rec["assessment_token"],
+                         topic_id=topic)
 
     def check_journals(self, reply):
         class CrossrefHandler(BaseHTTPRequestHandler):
@@ -233,6 +236,7 @@ runpy.run_module('inbox.monitor_cli', run_name='__main__')
 import os, sys
 from datetime import UTC, date, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from inbox.maintenance import copy_database, reconcile
 from inbox.monitor import Monitor
 from inbox.store import Store
 Monitor(Store(sys.argv[1])).run_source("journal", today=date(2026,5,5), fetch=lambda *_: os._exit(73))
@@ -361,7 +365,7 @@ Monitor(Store(sys.argv[1])).run_source("journal", today=date(2026,5,5), fetch=la
             def action(name, *, topic=None, stale=None):
                 url = base + "/recommendations"
                 html = urlopen(url).read().decode()
-                fields = dict(re.findall(r'name="(csrf|recommendation|profile|event)" value="([^"]+)"', html))
+                fields = dict(re.findall(r'name="(csrf|recommendation|profile|event|assessment)" value="([^"]+)"', html))
                 fields["action"] = name
                 if topic is not None:
                     fields["topic"] = topic
@@ -448,6 +452,123 @@ Monitor(Store(sys.argv[1])).run_source("journal", today=date(2026,5,5), fetch=la
         self.assertEqual({item["external_id"] for item in linked["items"]}, {DOI, "bridge"})
         self.assertEqual((linked["first_match"], linked["first_reason"]), (first["first_match"], first["first_reason"]))
 
+    def legacy_database(self, version, *, detach=None, wrongly_attached=None):
+        source = self.root / f"schema-{version}.sqlite3"
+        # Model the fields written by the old schema. Exact archived writers
+        # can build the same cases without modifying this test's fixtures.
+        with closing(sqlite3.connect(self.store.path)) as existing, closing(sqlite3.connect(source)) as db:
+            existing.backup(db)
+            with db:
+                if wrongly_attached is not None:
+                    db.execute("UPDATE monitor_item SET recommendation_id=(SELECT min(id) FROM discovery_recommendation)"
+                               " WHERE external_id=?", (wrongly_attached,))
+                if detach is not None:
+                    db.execute("UPDATE monitor_item SET recommendation_id=NULL WHERE external_id=?", (detach,))
+                db.execute("UPDATE monitor_run_item SET snapshot_id=NULL")
+                db.execute("UPDATE discovery_recommendation SET first_match_id=NULL")
+                db.execute("""DELETE FROM monitor_assessment_snapshot
+                              WHERE id NOT IN (SELECT snapshot_id FROM monitor_assessment)""")
+                db.execute("""UPDATE monitor_assessment_snapshot SET
+                              title=NULL,summary=NULL,source_name=NULL,source_revision=NULL,evaluated_at=NULL""")
+                if version < 20:
+                    for table, column in (("monitor_item", "received_at"), ("monitor_item", "first_run_id"),
+                                          ("monitor_run", "source_name"), ("monitor_assessment", "snapshot_id"),
+                                          ("monitor_run_item", "snapshot_id"), ("discovery_recommendation", "first_match_id")):
+                        db.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
+                    db.execute("DROP TABLE monitor_assessment_snapshot")
+                if version < 19:
+                    for table in ("monitor_run_item", "monitor_assessment"):
+                        db.execute(f"ALTER TABLE {table} DROP COLUMN exclusion_reason")
+                    db.execute("ALTER TABLE research_profile DROP COLUMN exclusions")
+                db.execute(f"PRAGMA user_version={version}")
+        return source
+
+    def test_upgrade_recovers_earliest_source_and_keeps_first_match_separate(self):
+        self.store.save(dict(DEMO, name="Topic A"), expected_version=0)
+        earlier = self.run_journal(record(title="Earlier deposit"), record(
+            external_id="alias", pmid="900000099", title="Conflicting earlier deposit"), until=NEXT)
+        self.run_journal(record(external_id="alias", pmid=PMID, title="Later alias"), until=AFTER)
+        self.register("later", "journal", "0000-1111", start=NEXT)
+        self.monitor.run_source("later", until=AFTER, today=TODAY, fetch=lambda *_: [
+            record(external_id="first-hit", pmid=PMID)])
+        first, = self.monitor.recommendations()[0]
+        self.action("select", 1)
+        self.store.decide(first["work_id"], "included")
+        for version in (18, 19, 20):
+            with self.subTest(version=version):
+                source = self.legacy_database(version, detach=DOI, wrongly_attached="alias" if version == 20 else None)
+                target = self.root / f"upgraded-{version}.sqlite3"
+                self.assertTrue(copy_database(source, target, upgrade=True)["matches"])
+                self.assertTrue(reconcile(source, target, upgrade=True)["matches"])
+                monitor = Monitor(Store(target))
+                rec, = monitor.recommendations()[0]
+                observed = rec["first_observation"]
+                self.assertEqual((observed["source_id"], observed["name"], observed["run_id"]),
+                                 ("journal", "journal", earlier["id"]))
+                run, = [r for s in monitor.status()["sources"] for r in s["runs"] if r["id"] == observed["run_id"]]
+                self.assertEqual((run["start"], run["end"], run["matched"]), (START, NEXT, 0))
+                self.assertEqual([item["external_id"] for item in rec["items"]], [DOI, "first-hit"])
+                self.assertEqual((rec["first_profile"], rec["first_reason"]), (1, first["first_reason"]))
+                self.assertEqual((rec["first_match"]["source_name"], rec["first_match"]["title"]),
+                                 ("later", record()["title"]))
+                self.assertIsNone(rec["first_match"]["evaluated_at"])
+                self.assertEqual(rec["memberships"][1]["decision"], "included")
+                self.assertEqual([row["action"] for row in rec["events"]], ["select"])
+                self.assertEqual(monitor.run_source("later", until=AFTER, today=TODAY,
+                                                   fetch=self.fail)["state"], "up_to_date")
+                self.assertEqual(Monitor(Store(target)).recommendations()[0], [rec])
+
+    def test_upgrade_recovers_overwritten_same_version_assessments(self):
+        profile = [dict(all=["imaging"], reason="Out of scope")]
+        self.monitor.save_profile(name="Exclusions", rules=RULES, expected_version=1, exclusions=profile)
+        self.run_journal(record(title="Earlier microbiota donor imaging", summary="Original abstract"),
+                         record(external_id="unlogged", doi=DOI + "-unlogged", title="Unmatched deposit"), until=NEXT)
+        self.run_journal(record(title="Revised microbiota donor paper"), until=AFTER)
+        # A projected judgment from a profile update has no corresponding window.
+        self.monitor.save_profile(name="Later profile", rules=[dict(all=["deposit"], reason="New interest")],
+                                  expected_version=2, exclusions=profile)
+        source = self.legacy_database(19)
+        target = self.root / "upgraded-history.sqlite3"
+        self.assertTrue(copy_database(source, target, upgrade=True)["matches"])
+        self.assertTrue(reconcile(source, target, upgrade=True)["matches"])
+        self.store = Store(target)
+        self.monitor = Monitor(self.store)
+
+        def assess(version):
+            result = self.mcp(("tools/call", {"name": "monitor_assessments", "arguments": {"version": version}}))[1]
+            self.assertFalse(result["isError"])
+            return next(item for item in json.loads(result["content"][0]["text"])["items"] if item["external_id"] == DOI)
+
+        current = assess(2)
+        old, = current["history"]
+        self.assertEqual((old["title"], old["summary"], old["name"], old["exclusion_reason"], old["evaluated_at"]),
+                         ("Earlier microbiota donor imaging", "Original abstract", "journal",
+                          "Out of scope（imaging）", None))
+        self.assertEqual((current["title"], current["summary"], current["name"], current["exclusion_reason"]),
+                         ("Revised microbiota donor paper", "Original abstract", "journal", ""))
+        unknown = assess(3)
+        self.assertEqual((unknown["title"], unknown["summary"], unknown["name"]), (None, None, None))
+        reevaluated, = self.monitor.recommendations()[0]
+        self.assertEqual((reevaluated["first_item_id"], reevaluated["first_profile"], reevaluated["first_reason"]),
+                         (reevaluated["first"]["id"], 3, "New interest（deposit）"))
+        self.assertIsNone(reevaluated["first_match"])
+        with offline_inbox(target) as base:
+            page = urlopen(base + "/recommendations").read().decode()
+            self.assertIn("Earlier microbiota donor imaging · journal · 已排除", page)
+            self.assertIn("Revised microbiota donor paper · journal · 命中", page)
+        self.assertEqual(self.monitor.run_source("journal", until=AFTER, today=TODAY,
+                                                fetch=self.fail)["state"], "up_to_date")
+        self.register("journal", "journal", "1234-5678", name="Renamed", expected_revision=1)
+        self.run_journal(record(title="Latest microbiota donor title"))
+        self.monitor.save_profile(name="New profile", rules=RULES, expected_version=3)
+        self.assertEqual(assess(2), current)
+
+        check = self.root / "tampered.sqlite3"
+        self.assertTrue(copy_database(source, check, upgrade=True)["matches"])
+        with closing(sqlite3.connect(check)) as db, db:
+            db.execute("UPDATE monitor_assessment_snapshot SET title='Invented title' WHERE id=?", (old["id"],))
+        self.assertFalse(reconcile(source, check, upgrade=True)["matches"])
+
     def test_history_preserves_hit_and_exclusion_inputs_after_rename_and_retitle(self):
         rules = [{"all": ["donor"], "reason": "Donor evidence"}]
         exclusions = [{"all": ["imaging"], "reason": "Outside scope"}]
@@ -523,7 +644,7 @@ Monitor(Store(sys.argv[1])).run_source("journal", today=date(2026,5,5), fetch=la
             self.assertIn("查看课题 · 收录", page)
             self.assertNotIn("Revised exclusion", page)
             self.assertEqual(set(re.findall(r'name="profile" value="(\d+)"', page)), {"2"})
-            fields = dict(re.findall(r'name="(csrf|recommendation|profile|event)" value="([^"]+)"', page))
+            fields = dict(re.findall(r'name="(csrf|recommendation|profile|event|assessment)" value="([^"]+)"', page))
             with self.assertRaises(HTTPError) as rejected:
                 urlopen(base + "/recommendation-action", urlencode(dict(fields, action="remove")).encode(), timeout=10)
             with rejected.exception as response:
@@ -536,6 +657,42 @@ Monitor(Store(sys.argv[1])).run_source("journal", today=date(2026,5,5), fetch=la
         rec, = self.monitor.recommendations()[0]
         self.assertEqual([event["action"] for event in rec["events"]], ["select"])
         self.assertEqual(rec["memberships"][1]["decision"], "included")
+
+    def test_same_profile_form_rejects_changed_assessment_after_selection(self):
+        self.store.save(dict(DEMO, name="Topic A"), expected_version=0)
+        self.monitor.save_profile(name="Same profile", rules=RULES, expected_version=1,
+                                  exclusions=[{"all": ["imaging"], "reason": "Outside scope"}])
+        self.run_journal(record(pmid=PMID), until=NEXT)
+        self.action("select", 1)
+        self.store.decide(self.store.work_id(PMID), "included")
+        before = self.monitor.recommendations()[0][0]
+
+        def fields(page):
+            return dict(re.findall(r'name="(csrf|recommendation|profile|event|assessment)" value="([^"]+)"', page))
+
+        with offline_inbox(self.store.path) as base:
+            url = base + "/recommendations"
+            action = base + "/recommendation-action"
+            stale = fields(urlopen(url).read().decode())
+            self.run_journal(record(pmid=PMID, title="Microbiota donor imaging"), until=AFTER)
+            with self.assertRaises(HTTPError) as rejected:
+                urlopen(action, urlencode(dict(stale, action="retain")).encode())
+            with rejected.exception as response:
+                self.assertEqual(response.code, 400)
+                refreshed = response.read().decode()
+            self.assertIn("当前未推荐的人工记录", refreshed)
+            self.assertIn("已排除 · Outside scope", refreshed)
+            self.assertIn("查看课题 · 收录", refreshed)
+            rec, = self.monitor.recommendations()[0]
+            self.assertEqual((rec["events"], rec["memberships"]), (before["events"], before["memberships"]))
+            current = fields(refreshed)
+            self.assertEqual(current["profile"], stale["profile"])
+            self.assertEqual(current["event"], stale["event"])
+            self.assertNotEqual(current["assessment"], stale["assessment"])
+            self.assertIn("已保留", urlopen(action, urlencode(dict(current, action="retain")).encode()).read().decode())
+        rec, = self.monitor.recommendations()[0]
+        self.assertEqual([event["action"] for event in rec["events"]], ["select", "retain"])
+        self.assertEqual(rec["memberships"], before["memberships"])
 
     def test_exclusion_priority_through_mcp_and_recommendations_page(self):
         core = [{"all": [term], "reason": term, "category": "core"}

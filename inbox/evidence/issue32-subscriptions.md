@@ -32,3 +32,19 @@ Microbiome 的 DOI `10.1186/s40168-021-01060-7` 在订阅回执中命中。以 D
 - 合成验收覆盖旧表向新 schema 迁移、提交事务回滚、进程中止、同窗重试、重复记录、来源及画像并发更新、旧表单拒绝、身份别名归并和重评前未命中记录。复跑 `python3 -m unittest discover -s tests -v`。历史回归沿用[三个固定归档](issue21-upgrade-2026-12-10.md#审查修复复跑)。
 - 开发证据保存在任务树私有目录 `.rr-inbox/issue32/`。其中 `live/` 保存真实原始回执与同期主题对照，`replay/` 保存升级、HTTP、Chrome 与 PDF 回放，`n8n/` 保存导入、执行、故障、重试及状态，根目录与 `archives/` 保存原样和补验日志。真实配置、 SQLite 副本和附件保留于授权目录。
 - #32 常驻服务与真实公众号轮询未启用。真实人工复核、真实公众号日窗和真实同篇在线优先到卷期更新仍待对应证据。
+
+### 历史库与同版表单回归
+
+Schema 21 升级从成功检查回执恢复 schema 18、19 及过渡 schema 20 的历史判断。同一来源条目以前的题名和摘要按检查时的合并规则还原。来源名可从该次记录或仍一致的来源版本核对，缺失名称显示来源 ID。仅有画像投影时保留已知理由，缺证的评估时间和输入留空。只有唯一窗口证据能对应首命中时才补该次判断。兼容标识可关联早于首次命中的接收回执，历史标识冲突保持独立。
+
+网页操作提交时核对该推荐在当前画像下的判断快照、画像版本和人工记录版本。同版改题导致判断变化时，旧表单返回 HTTP 400。刷新后的表单可提交明确选择的人工操作，课题决定仍由课题操作管理。
+
+从仓库根目录复验，测试使用合成 SQLite、副本升级、MCP stdio 和回环 HTTP。
+
+```bash
+python3 -m unittest -v \
+  tests.test_monitor.MonitorTest.test_upgrade_recovers_earliest_source_and_keeps_first_match_separate \
+  tests.test_monitor.MonitorTest.test_upgrade_recovers_overwritten_same_version_assessments \
+  tests.test_monitor.MonitorTest.test_same_profile_form_rejects_changed_assessment_after_selection \
+  tests.test_monitor.MonitorTest.test_recommendation_response_uses_one_snapshot_and_rejects_stale_form
+```

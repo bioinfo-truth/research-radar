@@ -167,11 +167,12 @@ class Handler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         if path == "/recommendation-action":
             try:
-                required = ("recommendation", "action", "event", "profile")
+                required = ("recommendation", "action", "event", "profile", "assessment")
                 if any(len(values.get(key, ())) != 1 for key in required):
                     raise ValueError("缺少有效的推荐操作参数。")
                 Monitor(store).act(int(data["recommendation"]), data["action"],
                                    expected_event=int(data["event"]), expected_profile=int(data["profile"]),
+                                   expected_assessment=data["assessment"],
                                    topic_id=topic_id if "topic" in data else None)
             except ValueError as error:
                 body = recommendations_page(store, self.server.token, str(error), error=True)

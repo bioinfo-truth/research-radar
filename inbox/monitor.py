@@ -4,6 +4,7 @@ import json
 import re
 import sqlite3
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
 from http.client import HTTPException
 from types import SimpleNamespace
 from urllib.error import HTTPError
@@ -76,6 +77,11 @@ def _review_state(events):
     if review and review[-1] == "remove":
         return "removed"
     return "retained" if "retain" in review else "pending"
+
+
+def _assessment_token(items):
+    references = [(item["id"], item["snapshot_id"]) for item in items]
+    return sha256(_encoded(references).encode()).hexdigest()
 
 
 def _save_item(db, source_id, run_id, record):
@@ -366,8 +372,10 @@ class Monitor:
                              ORDER BY a.item_id DESC LIMIT ?""",
                           (version, before_id, before_id, excluded_only, limit + 1)).fetchall()
         items = [dict(row, history=[dict(snapshot) for snapshot in db.execute(
-            """SELECT *,source_name AS name FROM monitor_assessment_snapshot
-               WHERE item_id=? AND profile_version=? AND id<? ORDER BY id DESC""",
+            """SELECT s.*,s.source_name AS name,i.source_id FROM monitor_assessment_snapshot s
+               JOIN monitor_item i ON i.id=s.item_id
+               WHERE s.item_id=? AND s.profile_version=? AND s.id!=?
+               ORDER BY (s.evaluated_at IS NOT NULL) DESC,s.id DESC""",
             (row["item_id"], version, row["id"]))]) for row in rows[:limit]]
         return {"version": version, "items": items, "next_before_id": items[-1]["item_id"] if len(rows) > limit else None}
 
@@ -381,13 +389,14 @@ class Monitor:
             exclusions = self._assessments(db, version, excluded_only=True, limit=20)["items"]
             recs, topics = self._recommendations(db, version)
             # Include saved decisions for records that never became recommendations, or are no longer visible.
-            history = [dict(row) for row in db.execute("""SELECT s.*,s.source_name AS name FROM monitor_assessment_snapshot s
+            history = [dict(row) for row in db.execute("""SELECT s.*,s.source_name AS name,i.source_id FROM monitor_assessment_snapshot s
                 JOIN monitor_assessment a USING(item_id,profile_version)
+                JOIN monitor_item i ON i.id=s.item_id
                 WHERE (s.id!=a.snapshot_id OR s.profile_version<?) AND (s.reason!='' OR s.exclusion_reason!='')
-                ORDER BY s.profile_version DESC,s.id DESC LIMIT 20""", (version,))]
+                ORDER BY s.profile_version DESC,(s.evaluated_at IS NOT NULL) DESC,s.id DESC LIMIT 20""", (version,))]
             return status, recs, topics, exclusions, history
 
-    def act(self, rec_id, action, *, expected_event, expected_profile, topic_id=None):
+    def act(self, rec_id, action, *, expected_event, expected_profile, expected_assessment, topic_id=None):
         if not 0 < rec_id < 2**63 or action not in (*REVIEW_ACTIONS, "select"):
             raise ValueError("无效推荐操作。")
         with self.store.connection(write=True) as db:
@@ -397,10 +406,11 @@ class Monitor:
             if rec is None or expected_event != (events[-1]["id"] if events else 0) or (
                     profile is None or expected_profile != profile["version"]):
                 raise ValueError("推荐已更新，请刷新后再操作。")
-            if not events and not db.execute(
-                    """SELECT 1 FROM monitor_item i JOIN monitor_assessment a ON a.item_id=i.id
-                       WHERE i.recommendation_id=? AND a.profile_version=? AND a.reason!='' AND a.exclusion_reason=''""",
-                    (rec_id, expected_profile)).fetchone():
+            items = db.execute("""SELECT i.id,a.snapshot_id,a.reason,a.exclusion_reason FROM monitor_item i
+                LEFT JOIN monitor_assessment a ON a.item_id=i.id AND a.profile_version=?
+                WHERE i.recommendation_id=? ORDER BY i.id""", (expected_profile, rec_id)).fetchall()
+            if (expected_assessment != _assessment_token(items) or
+                    not events and not any(item["reason"] and not item["exclusion_reason"] for item in items)):
                 raise ValueError("推荐依据已更新，请刷新后再操作。")
             state = _review_state(events)
             if action == "select":
@@ -444,7 +454,7 @@ class Monitor:
             events = self._events(db, rec["id"])
             items = [dict(row, payload=json.loads(row["payload"])) for row in db.execute(
                 """SELECT i.*,s.kind,a.source_name AS name,a.title,a.reason,a.exclusion_reason,
-                          r.source_name AS received_source_name
+                          r.source_name AS received_source_name,ma.snapshot_id
                    FROM monitor_item i JOIN monitor_source s ON s.id=i.source_id
                    LEFT JOIN monitor_run r ON r.id=i.first_run_id
                    LEFT JOIN monitor_assessment ma ON ma.item_id=i.id AND ma.profile_version=?
@@ -453,10 +463,10 @@ class Monitor:
             matched = any(item["reason"] and not item["exclusion_reason"] for item in items)
             if not matched and not events:
                 continue
-            history = [dict(row) for row in db.execute("""SELECT s.*,s.source_name AS name FROM monitor_assessment_snapshot s
+            history = [dict(row) for row in db.execute("""SELECT s.*,s.source_name AS name,i.source_id FROM monitor_assessment_snapshot s
                 JOIN monitor_item i ON i.id=s.item_id JOIN monitor_assessment a USING(item_id,profile_version)
                 WHERE i.recommendation_id=? AND (s.profile_version<? OR s.id!=a.snapshot_id)
-                ORDER BY s.profile_version DESC,s.id DESC""", (rec["id"], version))]
+                ORDER BY s.profile_version DESC,(s.evaluated_at IS NOT NULL) DESC,s.id DESC""", (rec["id"], version))]
             first = next(item for item in items if item["id"] == rec["first_item_id"])
             observed = min(items, key=lambda item: (item["received_at"] is None, item["received_at"], item["id"]))
             first_observation = dict(source_id=observed["source_id"], name=observed["received_source_name"],
@@ -469,7 +479,7 @@ class Monitor:
             results.append(dict(rec, first=first, first_observation=first_observation,
                                 first_match=dict(match) if match else None, items=items, history=history,
                                 matched=matched, events=events, state=_review_state(events),
-                                profile_version=version, memberships=memberships,
+                                profile_version=version, assessment_token=_assessment_token(items), memberships=memberships,
                                 work_identity=self.store._work(db, work_id)["identity"] if work_id else None,
                                 topic_discovered=bool(db.execute("""SELECT 1 FROM discovery WHERE work_id=?
                                     UNION ALL SELECT 1 FROM citation_path WHERE work_id=?""",

@@ -1,5 +1,9 @@
 """Read-only public standards metadata for the inbox."""
 
+import re
+import unicodedata
+from html import escape
+
 STANDARDS_PATH = "/standards"
 DIRECTION_PATH = f"{STANDARDS_PATH}/fecal-transplant"
 DETAIL_PATH = f"{DIRECTION_PATH}/gb-t-41910-2022"
@@ -39,14 +43,36 @@ STANDARDS_PAGES = {
 }
 
 
-def standards_page(path):
+def matches_version(paper):
+    """Require the effective standard classification and an explicit version title.
+
+    A title that merely mentions the number, or a publication date, is not
+    evidence of identity. Only the known number (optionally with its official
+    title) is accepted; do not infer draft or other version information.
+    """
+    if (paper["literature_type"] != "standard" or paper["identity"] != "resolved"
+            or paper.get("reader_merge_review")):
+        return False
+    title = unicodedata.normalize("NFKC", paper["title"] or "")
+    title = re.sub(r"\s+", "", title).replace("–", "-").replace("—", "-").upper()
+    number = re.escape(NUMBER.replace(" ", ""))
+    name = re.escape(NAME)
+    return bool(re.fullmatch(
+        rf"(?:国家标准)?(?:{number}(?:[:：]?{name})?|{name}[:：]?{number}|{name}\({number}\)|{number}\({name}\))",
+        title,
+    ))
+
+
+def standards_page(path, *, return_url=None):
     title, parents, body = STANDARDS_PAGES[path]
+    back = (f'<a href="{escape(return_url)}">返回原课题</a>' if return_url
+            else '<a href="/">返回收件箱</a>')
     return f"""<!doctype html>
 <html lang="zh-Hans"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Research Radar · {title}</title><link rel="stylesheet" href="/style.css"></head>
 <body><main class="shell">
-  <nav class="scope-nav" aria-label="标准导航"><a href="/">返回收件箱</a>{parents}</nav>
+  <nav class="scope-nav" aria-label="标准导航">{back}{parents}</nav>
   <h1>{title}</h1>
   {body}
 </main></body></html>"""

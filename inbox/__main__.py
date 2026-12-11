@@ -18,7 +18,7 @@ from .demo import DEMO
 from .monitor import Monitor
 from .monitor_web import monitoring_page, recommendations_page, zotero_page
 from .pubmed import PubMed
-from .standards_web import STANDARDS_PAGES, standards_page
+from .standards_web import DETAIL_PATH, STANDARDS_PAGES, standards_page
 from .store import CitationRunUnavailable, Store, TRACKING_INTERVAL
 from .triage_model import LocalModel
 from .web import ARRIVALS, FILTERS, catalog, catalog_url, inbox_url, page
@@ -185,7 +185,24 @@ class Handler(BaseHTTPRequestHandler):
             body = zotero_page(self.server.store, zotero.library if zotero else None)
             self.send_content(body.encode(), "text/html; charset=utf-8")
         elif url.path in STANDARDS_PAGES:
-            self.send_content(standards_page(url.path).encode(), "text/html; charset=utf-8")
+            return_url = None
+            if url.path == DETAIL_PATH and "topic" in params:
+                topics = params["topic"]
+                if len(topics) != 1 or topics[0] not in topic_values:
+                    self.unavailable()
+                    return
+                try:
+                    classification = classification_filters(params)
+                except ValueError:
+                    self.send_error(400)
+                    return
+                return_url = inbox_url(selected(params.get("filter", ["all"])[0]),
+                                       topic_id=topic_values[topics[0]],
+                                       history=params.get("scope") == ["history"],
+                                       arrival=arrival_filter(params.get("arrival", ["all"])[0]),
+                                       **classification)
+            self.send_content(standards_page(url.path, return_url=return_url).encode(),
+                              "text/html; charset=utf-8")
         elif url.path in ("/", "/catalog"):
             try:
                 classification = classification_filters(params)

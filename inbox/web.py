@@ -9,7 +9,7 @@ from urllib.parse import quote, urlencode, urlsplit
 
 from .classification import TAGS, TYPES, classification_snapshot
 from .pubmed import ONE_DAY
-from .standards_web import STANDARDS_PATH
+from .standards_web import DETAIL_PATH, NUMBER, STANDARDS_PATH, matches_version
 from .store import TRACKING_INTERVAL, topic_label, zotero_binding
 from .triage import CATEGORIES, RELEVANCE, TIERS, VERSION
 
@@ -656,7 +656,7 @@ def zotero_status(paper, token, view_fields, zotero):
             f'<div class="zotero-actions">{"".join(actions)}</div>')
 
 
-def article(paper, paths, token, view_fields, version, zotero=None):
+def article(paper, paths, token, view_fields, version, zotero=None, *, standard_url=None):
     work_id = paper["id"]
     identifiers = " · ".join(value for value in (
         f'PMID {escape(paper["pmid"])}' if paper["pmid"] else "",
@@ -728,6 +728,8 @@ def article(paper, paths, token, view_fields, version, zotero=None):
         valid_link = False
     title = escape(paper["title"] or "（来源未提供题名）")
     heading = f'<a href="{escape(href)}">{title}</a>' if valid_link else title
+    standard = (f'<p><a href="{escape(standard_url)}">查看标准版本及官方依据 · {NUMBER}</a></p>'
+                if standard_url and matches_version(paper) else "")
     reading_conflict = ""
     if paper["reading_conflict"]:
         choices = "、".join(f'原条目 {row["origin_id"]} {LABELS[row["decision"]]}' for row in paper["reading_events"])
@@ -749,6 +751,7 @@ def article(paper, paths, token, view_fields, version, zotero=None):
           <p class="badges">{"".join(badges)}</p>
           {conflict}
           {classification_editor(paper, token, view_fields)}
+          {standard}
           {recommendation(paper, token, view_fields, version)}
           <p class="path">{trail[0] if trail else "发现路径待核（所选范围无记录）"}</p>
           {other}
@@ -855,8 +858,14 @@ def page(store, selected, csrf, message="", error=False, interval=0, *, history=
     visible = [paper for paper in reporting if literature_type in ("all", paper["literature_type"])]
     rank = {tier: index for index, tier in enumerate(TIERS)}
     visible.sort(key=lambda paper: rank[effective_tier(paper)])
+    standard_query = urlencode([
+        ("topic", store.topic_id), ("scope", "history" if history else "current"),
+        ("filter", selected), ("arrival", arrival),
+        *classification_params(literature_type, tags),
+    ])
     rows = "".join(article(p, paths.get(p["id"], ()), token, view_fields,
-                           topic["version"] if topic else None, zotero) for p in visible)
+                           topic["version"] if topic else None, zotero,
+                           standard_url=f"{DETAIL_PATH}?{standard_query}") for p in visible)
     if rows:
         inbox = f'<ul class="paper-list">{rows}</ul>'
     else:

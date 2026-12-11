@@ -12,6 +12,7 @@ from pathlib import Path
 from threading import Thread
 from urllib.parse import parse_qs, urlsplit
 
+from .analysis_web import analysis_page
 from .classification import TYPES, validate_tags
 from .demo import DEMO
 from .monitor import Monitor
@@ -27,7 +28,7 @@ from .zotero_api import ZoteroError, ZoteroRetryableError
 
 CSS = Path(__file__).with_name("style.css").read_bytes()
 TOPIC_VALUES = {str(topic_id): topic_id for topic_id in TOPIC_IDS}
-READER_PAGES = frozenset(("/", "/catalog", "/style.css", *STANDARDS_PAGES))
+READER_PAGES = frozenset(("/", "/catalog", "/analysis", "/style.css", *STANDARDS_PAGES))
 RESOURCE_PATH = re.compile(r"/(zotero-item|fulltext)/([1-9][0-9]{0,18})")
 MESSAGES = {"saved": "主题已保存。", "queued": "回溯已排队，请刷新采集记录查看结果。",
             "incremental-queued": "增量检查已排队，请刷新采集记录查看结果。",
@@ -161,6 +162,18 @@ class Handler(BaseHTTPRequestHandler):
             return
         if url.path == "/style.css":
             self.send_content(CSS, "text/css; charset=utf-8")
+        elif url.path == "/analysis":
+            topics = params.get("topic", [str(scope or TOPIC_IDS[0])])
+            if set(params) - {"topic"} or len(topics) != 1 or topics[0] not in TOPIC_VALUES:
+                self.unavailable()
+                return
+            store = self.server.store.for_topic(TOPIC_VALUES[topics[0]])
+            try:
+                body = analysis_page(store, self.server.zotero.library if self.server.zotero else None)
+            except LookupError:
+                self.unavailable()
+                return
+            self.send_content(body.encode(), "text/html; charset=utf-8")
         elif url.path == "/recommendations":
             saved = params.get("notice") == ["saved"]
             body = recommendations_page(self.server.store, self.server.token, "推荐操作已保存。" if saved else "")

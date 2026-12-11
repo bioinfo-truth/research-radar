@@ -28,7 +28,7 @@ PUBMED_URL = "https://pubmed.ncbi.nlm.nih.gov/{}/"
 TASK_STATES = ("queued", "running", "complete", "empty", "incomplete", "truncated", "failed")
 TRACKING_INTERVAL = 24 * 60 * 60
 CLASSIFICATION_RULE_SCHEMA = 17
-SCHEMA_VERSION = 28
+SCHEMA_VERSION = 29
 TOPIC_IDS = (1, 2)
 DOI_PATTERN = re.compile(r"10\.\d{4,9}/\S+")
 TRIAGE_RECENCY = "r.created_at, r.rowid"
@@ -294,6 +294,22 @@ SCHEMA = (
         PRIMARY KEY (topic_id, work_id)
     )""",
     """CREATE INDEX IF NOT EXISTS topic_work_by_work ON topic_work (work_id, decision)""",
+    """CREATE TABLE IF NOT EXISTS analysis_input (
+        id TEXT PRIMARY KEY, topic_id INTEGER NOT NULL, document TEXT NOT NULL
+    )""",
+    """CREATE TABLE IF NOT EXISTS analysis_delivery (
+        id TEXT PRIMARY KEY, input_id TEXT NOT NULL REFERENCES analysis_input,
+        mode TEXT NOT NULL CHECK (mode IN ('type','source')), next_index INTEGER NOT NULL DEFAULT 0,
+        receipt TEXT, UNIQUE(input_id,mode)
+    )""",
+    """CREATE TABLE IF NOT EXISTS analysis_group_member (
+        delivery_id TEXT NOT NULL REFERENCES analysis_delivery, dimension TEXT NOT NULL,
+        label TEXT NOT NULL, work_id INTEGER NOT NULL,
+        PRIMARY KEY(delivery_id,dimension,label,work_id)
+    )""",
+    """CREATE TABLE IF NOT EXISTS analysis_notification (
+        delivery_id TEXT PRIMARY KEY REFERENCES analysis_delivery, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )""",
 ) + MONITOR_SCHEMA
 
 WORKS_IN_VERSION = """SELECT work_id FROM discovery JOIN run ON run.id=discovery.run_id

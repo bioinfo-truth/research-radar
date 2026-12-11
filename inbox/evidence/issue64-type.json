@@ -1,0 +1,168 @@
+{
+  "schema": 1,
+  "input_id": "67ff192cafb060fb0ffde4906b9093f2e5bd66d9422def5ad030507868777015",
+  "delivery_id": "acd0544fc4e853dd69c802ef374c8ad40fc853c1ce5275d74b4ec155f9e1d4cf",
+  "topic_id": 1,
+  "topic_name": "合成甲",
+  "topic_version": 1,
+  "mode": "type",
+  "counting": "一级类型每篇计一次，分类待核单列。每个标签内按篇去重，多标签可跨组，无标签计入 unknown。",
+  "work_count": 3,
+  "groups": [
+    {
+      "dimension": "tag",
+      "key": "clinical",
+      "count": 1,
+      "work_ids": [
+        1
+      ]
+    },
+    {
+      "dimension": "tag",
+      "key": "rct",
+      "count": 1,
+      "work_ids": [
+        1
+      ]
+    },
+    {
+      "dimension": "tag",
+      "key": "unknown",
+      "count": 2,
+      "work_ids": [
+        2,
+        5
+      ]
+    },
+    {
+      "dimension": "type",
+      "key": "clinical",
+      "count": 1,
+      "work_ids": [
+        1
+      ]
+    },
+    {
+      "dimension": "type",
+      "key": "technology",
+      "count": 1,
+      "work_ids": [
+        2
+      ]
+    },
+    {
+      "dimension": "type",
+      "key": "unclassified",
+      "count": 1,
+      "work_ids": [
+        5
+      ]
+    }
+  ],
+  "references": [
+    {
+      "classification_revision": 1,
+      "date": "2025",
+      "date_basis": "pubmed:pubdate",
+      "decision": "included",
+      "discoveries": [
+        {
+          "end": "2025-02-01",
+          "kind": "backfill",
+          "run_id": 1,
+          "source": "pubmed",
+          "start": "2025-01-01",
+          "version": 1
+        },
+        {
+          "end": "2025-02-01",
+          "kind": "backfill",
+          "run_id": 2,
+          "source": "pubmed",
+          "start": "2025-01-01",
+          "version": 1
+        },
+        {
+          "direction": "forward",
+          "run_id": 1,
+          "seed_doi": null,
+          "seed_id": 1,
+          "seed_pmid": "964000091",
+          "seed_title": "合成种子 1",
+          "source": "openalex",
+          "version": 1
+        }
+      ],
+      "doi": null,
+      "identity": "resolved",
+      "journal": "Fixture",
+      "literature_type": "clinical",
+      "pmid": "964000001",
+      "publication_types": [],
+      "reader_merge_review": false,
+      "reading_conflict": false,
+      "tags": [
+        "clinical",
+        "rct"
+      ],
+      "title": "合成共享论文：人群随访",
+      "work_id": 1,
+      "zotero": {
+        "attachment_key": "SHPDF222",
+        "item_key": "SHARED22",
+        "library": "users/42"
+      }
+    },
+    {
+      "classification_revision": null,
+      "date": "2025",
+      "date_basis": "pubmed:pubdate",
+      "decision": "included",
+      "discoveries": [
+        {
+          "end": "2025-02-01",
+          "kind": "backfill",
+          "run_id": 1,
+          "source": "pubmed",
+          "start": "2025-01-01",
+          "version": 1
+        },
+        {
+          "selected_at": "2026-01-02 12:00:00",
+          "source": "recommendation"
+        }
+      ],
+      "doi": null,
+      "identity": "resolved",
+      "journal": "Fixture",
+      "literature_type": "technology",
+      "pmid": "964000002",
+      "publication_types": [],
+      "reader_merge_review": false,
+      "reading_conflict": false,
+      "tags": [],
+      "title": "合成甲私有论文：测量新方法",
+      "work_id": 2,
+      "zotero": null
+    },
+    {
+      "classification_revision": null,
+      "date": "",
+      "date_basis": "",
+      "decision": "included",
+      "discoveries": [],
+      "doi": null,
+      "identity": "resolved",
+      "journal": "合成资料集",
+      "literature_type": "unclassified",
+      "pmid": null,
+      "publication_types": [],
+      "reader_merge_review": false,
+      "reading_conflict": false,
+      "tags": [],
+      "title": "合成甲旧书目",
+      "work_id": 5,
+      "zotero": null
+    }
+  ]
+}

@@ -904,6 +904,7 @@ def page(store, selected, csrf, message="", error=False, interval=0, *, history=
                 <button class="quiet compact">重试失败的初筛</button>
               </form>"""
         screening = f'<div class="scope-hint">{status} <a href="{refresh}">刷新</a>{retry}</div>'
+    analysis_link = f'<a href="/analysis?topic={store.topic_id}">已收录文献分析</a>' if topic else ""
     title = "只读收件箱" if read_only else "文献收件箱"
     citation_hint = "" if read_only else f'<p class="muted">手动采集查询参考文献与前向引用。{tracking_schedule}</p>'
     schedule_hint = "" if read_only else f'<p class="muted">{schedule}</p>'
@@ -938,7 +939,7 @@ def page(store, selected, csrf, message="", error=False, interval=0, *, history=
       </section>
       <aside aria-label="收件箱导航、配置及采集记录">
         <nav class="panel" aria-label="收件箱板块">
-          <a href="#overview-title">我的研究课题</a><a href="{STANDARDS_PATH}">标准</a>
+          <a href="#overview-title">我的研究课题</a><a href="{STANDARDS_PATH}">标准</a>{analysis_link}
         </nav>
         <section class="panel">
           <div class="panel-heading"><h2>当前主题设置</h2>{demo}</div>

@@ -11,6 +11,7 @@ import sys
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from email.utils import formatdate
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -90,6 +91,9 @@ class FixtureLibrary(ThreadingHTTPServer):
         self.version = 0
         self.write_barrier = None
         self.denied = False
+        self.disconnect_once = None
+        self.truncate_once = None
+        self.reply_once = None
 
     def install(self, key, data):
         self.version += 1
@@ -149,8 +153,25 @@ class ZoteroHandler(BaseHTTPRequestHandler):
         server = self.server
         with server.lock:
             server.calls.append(("GET", path.path))
+            if server.disconnect_once == path.path:
+                server.disconnect_once = None
+                self.close_connection = True
+                return
+            if server.reply_once and server.reply_once[0] == path.path:
+                _, status, headers = server.reply_once
+                server.reply_once = None
+                self.reply(status, headers=headers)
+                return
             if path.path.startswith("/storage/"):
-                self.reply(200, server.files[path.path.rsplit("/", 1)[-1]])
+                body = server.files[path.path.rsplit("/", 1)[-1]]
+                if server.truncate_once == path.path:
+                    server.truncate_once = None
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body[:len(body) // 2])
+                else:
+                    self.reply(200, body)
                 return
             parts = path.path.removeprefix(f"/{LIBRARY}/items/").split("/")
             key = parts[0]
@@ -458,6 +479,10 @@ class ZoteroTest(unittest.TestCase):
             html = get(f"/?{query}&type=technology&tag=in_vitro")
             self.assertIn("技术与工程 · 体外实验（人工修订）", html)
             self.assertIn(f'href="/fulltext/{self.work_id}"', html)
+        self.library.disconnect_once = f"/storage/read/{ATTACHMENT}"
+        self.assert_fulltext_unavailable(base + f"/fulltext/{self.work_id}", status=503, detail="刷新此页")
+        self.assertEqual(self.state(), before)
+        self.assertIn("Synthetic B decision", get("/?topic=2&scope=history&filter=pending"))
         with self.browser.open(base + f"/fulltext/{self.work_id}", timeout=3) as response:
             self.assertEqual(response.read(), PDF)
         self.assertEqual(self.state(), before)
@@ -491,12 +516,220 @@ class ZoteroTest(unittest.TestCase):
         self.assertTrue(all(method == "GET" for method, _ in self.library.calls))
 
         del self.library.files[ATTACHMENT]
-        with self.assertRaises(HTTPError) as unavailable:
-            self.browser.open(base + f"/fulltext/{self.work_id}")
-        self.assertEqual(unavailable.exception.code, 404)
-        unavailable.exception.close()
+        self.assert_fulltext_unavailable(base + f"/fulltext/{self.work_id}", detail="PDF 文件缺失")
         self.wait_state("unreadable")
         self.assertNotIn("打开 PDF", self.browser.open(base).read().decode())
+
+    def test_fulltext_connection_failure_keeps_same_inbox_entry_and_binding(self):
+        self.library.parent()
+        self.library.attachment()
+        self.select()
+        _, base = self.app(ZoteroSync(self.store, self.api))
+        self.wait_state("ready")
+        binding = self.state()
+        items, files = self.library.items.copy(), self.library.files.copy()
+        page = base + "/?filter=included"
+        link = f"/fulltext/{self.work_id}"
+        with self.browser.open(page, timeout=3) as response:
+            self.assertIn(f'href="{link}">打开 PDF</a>', response.read().decode())
+        with self.browser.open(base + link, timeout=3) as response:
+            original = response.read()
+            self.assertEqual(original, PDF)
+
+        for fault, path in (("disconnect_once", f"/{LIBRARY}/items/top"),
+                            ("disconnect_once", f"/storage/read/{ATTACHMENT}"),
+                            ("truncate_once", f"/storage/read/{ATTACHMENT}")):
+            with self.subTest(fault=fault, path=path):
+                setattr(self.library, fault, path)
+                with self.assertRaises(HTTPError) as unavailable:
+                    self.browser.open(base + link, timeout=3)
+                with unavailable.exception as response:
+                    self.assertEqual(response.code, 503)
+                    self.assertEqual(response.headers.get_content_type(), "text/plain")
+                    self.assertEqual(response.headers["Cache-Control"], "no-store")
+                    self.assertIn("刷新此页", response.read().decode())
+                self.assertIsNone(getattr(self.library, fault))
+                self.assertEqual(self.state(), binding)
+                with self.browser.open(page, timeout=3) as response:
+                    self.assertIn(f'href="{link}">打开 PDF</a>', response.read().decode())
+
+                start = len(self.library.calls)
+                with self.browser.open(base + link, timeout=3) as response:
+                    self.assertEqual(response.status, 200)
+                    self.assertEqual(response.headers.get_content_type(), "application/pdf")
+                    self.assertEqual(response.read(), original)
+                self.assertEqual(self.library.calls[start:], [
+                    ("GET", f"/{LIBRARY}/items/top"),
+                    ("GET", f"/{LIBRARY}/items/{MAIN}/children"),
+                    ("GET", f"/{LIBRARY}/items/{ATTACHMENT}/file"),
+                    ("GET", f"/storage/read/{ATTACHMENT}"),
+                ])
+        self.assertEqual(self.state(), binding)
+        self.assertEqual(self.library.items, items)
+        self.assertEqual(self.library.files, files)
+        self.assertTrue(all(method == "GET" for method, _ in self.library.calls))
+        self.assert_evidence((1, 1, 1, 0))
+
+    def test_fulltext_upstream_429_and_503_keep_binding_and_respect_backoff(self):
+        self.library.parent()
+        self.library.attachment()
+        self.select()
+        read_only = ZoteroSync(self.store, self.api)
+        _, base = self.app(read_only)
+        self.wait_state("ready")
+        binding = self.state()
+        page = base + "/?filter=included"
+        link = f"/fulltext/{self.work_id}"
+        url = base + link
+        now = monotonic()
+        epoch = 1800000000
+        with (patch("inbox.zotero_api.monotonic", side_effect=lambda: now),
+              patch("inbox.zotero_api.time") as wall_clock):
+            wall_clock.time.return_value = epoch
+            for path, status, headers, wait in (
+                (f"/{LIBRARY}/items/top", 429, {}, 5),
+                (f"/{LIBRARY}/items/top", 429, {"Backoff": 7, "Retry-After": 11}, 11),
+                (f"/{LIBRARY}/items/{MAIN}/children", 503, {}, 0),
+                (f"/storage/read/{ATTACHMENT}", 503, {"Retry-After": 9}, 9),
+                (f"/{LIBRARY}/items/top", 503, {"Retry-After": formatdate(epoch + 13, usegmt=True)}, 13),
+            ):
+                with self.subTest(path=path, status=status, wait=wait):
+                    self.library.reply_once = (path, status, headers)
+                    self.assert_fulltext_unavailable(url, status=status, detail="刷新此页", retry_after=wait or None)
+                    self.assertIsNone(self.library.reply_once)
+                    self.assertEqual(self.state(), binding)
+                    with self.browser.open(page, timeout=3) as response:
+                        self.assertIn(f'href="{link}">打开 PDF</a>', response.read().decode())
+                    during = len(self.library.calls)
+                    if wait:
+                        now += wait - 1
+                        self.assert_fulltext_unavailable(url, status=status, detail="等待约 1 秒后",
+                                                         retry_after=1)
+                        self.assertEqual(len(self.library.calls), during)
+                        self.assertEqual(self.state(), binding)
+                        now += 1
+                    with self.browser.open(url, timeout=3) as response:
+                        self.assertEqual(response.status, 200)
+                        self.assertEqual(response.read(), PDF)
+                    self.assertEqual(self.library.calls[during:], [
+                        ("GET", f"/{LIBRARY}/items/top"),
+                        ("GET", f"/{LIBRARY}/items/{MAIN}/children"),
+                        ("GET", f"/{LIBRARY}/items/{ATTACHMENT}/file"),
+                        ("GET", f"/storage/read/{ATTACHMENT}"),
+                    ])
+        self.assertEqual(self.state(), binding)
+        self.assertTrue(all(method == "GET" for method, _ in self.library.calls))
+        self.assert_evidence((1, 1, 1, 0))
+
+    def test_legacy_fulltext_failure_is_recovered_by_inbox_sync(self):
+        self.library.parent()
+        self.library.attachment()
+        self.select()
+        server, base = self.app(ZoteroSync(self.store, self.api))
+        self.wait_state("ready")
+        # Prepare only the historical row shape. Recovery uses the application action.
+        with self.store.connection(write=True) as db:
+            db.execute("""UPDATE zotero_sync SET state='failed', attachment_key=NULL,
+                              detail='无法连接 Zotero 或文件存储。' WHERE work_id=?""", (self.work_id,))
+        self.assertEqual(self.state()["item_key"], MAIN)
+        self.assertIsNone(self.state()["attachment_key"])
+        link = f"/fulltext/{self.work_id}"
+        self.assert_fulltext_unavailable(base + link)
+        with self.browser.open(base + "/?filter=included", timeout=3) as response:
+            html = response.read().decode()
+        self.assertIn("补同步", html)
+        self.assertNotIn(f'href="{link}"', html)
+
+        self.library.attachment(key="ATTACH23")
+        self.action(server, base, "/zotero-sync")
+        self.wait_state("review")
+        self.assertIn("多个正文候选", self.state()["detail"])
+        self.assert_fulltext_unavailable(base + link)
+        del self.library.files["ATTACH23"]
+        self.library.install("ATTACH23", self.library.items["ATTACH23"]["data"] | {"deleted": 1})
+        self.action(server, base, "/zotero-sync")
+        self.wait_state("ready")
+        self.assertEqual((self.state()["item_key"], self.state()["attachment_key"]), (MAIN, ATTACHMENT))
+        with self.browser.open(base + link, timeout=3) as response:
+            self.assertEqual(response.status, 200)
+            self.assertEqual(response.read(), PDF)
+        self.assertTrue(all(method == "GET" for method, _ in self.library.calls))
+        self.assert_evidence((1, 2, 1, 0))
+
+    def test_retry_checks_current_identity_file_and_permissions(self):
+        self.library.parent()
+        self.library.attachment()
+        self.select()
+        server, base = self.app(ZoteroSync(self.store, self.api))
+        self.wait_state("ready")
+        url = base + f"/fulltext/{self.work_id}"
+
+        for case, status, detail, state in (
+            ("identity", 404, "DOI/PMID 不一致", "review"),
+            ("missing", 404, "PDF 文件缺失", "unreadable"),
+            ("hash", 404, "校验值与 Zotero 附件记录不一致", "unreadable"),
+            ("auth", 403, "拒绝访问", "failed"),
+        ):
+            with self.subTest(case=case):
+                binding = self.state()
+                self.library.reply_once = (f"/{LIBRARY}/items/top", 503, {})
+                self.assert_fulltext_unavailable(url, status=503, detail="刷新此页")
+                self.assertEqual(self.state(), binding)
+                if case == "identity":
+                    self.library.parent(doi=OTHER_DOI)
+                elif case == "missing":
+                    del self.library.files[ATTACHMENT]
+                elif case == "hash":
+                    self.library.files[ATTACHMENT] = PDF + b"\n% stale but parseable"
+                else:
+                    self.library.denied = True
+                first_call = len(self.library.calls)
+                self.assert_fulltext_unavailable(url, status=status, detail=detail)
+                if case == "identity":
+                    self.assertEqual(self.library.calls[first_call:], [("GET", f"/{LIBRARY}/items/top")])
+                self.assertEqual((self.state()["state"], self.state()["attachment_key"]), (state, None))
+                self.assertIn(detail, self.state()["detail"])
+                if case == "auth":
+                    self.assertTrue(self.api.denied)
+                else:
+                    self.library.parent()
+                    self.library.files[ATTACHMENT] = PDF
+                    self.action(server, base, "/zotero-sync")
+                    self.wait_state("ready")
+        self.assertTrue(all(method == "GET" for method, _ in self.library.calls))
+        self.assert_evidence((1, 1, 1, 0))
+
+    def test_open_checks_selection_again_after_concurrent_change(self):
+        self.library.parent()
+        self.library.attachment()
+        self.select()
+        _, base = self.app(ZoteroSync(self.store, self.api))
+        url = base + f"/fulltext/{self.work_id}"
+        top = self.api.top
+        for disconnect in (False, True):
+            with self.subTest(disconnect=disconnect):
+                self.wait_state("ready")
+                if disconnect:
+                    self.library.disconnect_once = f"/{LIBRARY}/items/top"
+                started, released = Barrier(2), Barrier(2)
+
+                def wait_then_read():
+                    started.wait(timeout=3)
+                    released.wait(timeout=3)
+                    return top()
+
+                with patch.object(self.api, "top", side_effect=wait_then_read):
+                    with ThreadPoolExecutor(max_workers=1) as pool:
+                        request = pool.submit(self.assert_fulltext_unavailable, url)
+                        started.wait(timeout=3)
+                        self.store.decide(self.work_id, "skipped", zotero_library=LIBRARY)
+                        paused = self.state()
+                        released.wait(timeout=3)
+                        request.result(timeout=3)
+                self.assertEqual(paused["state"], "paused")
+                self.assertEqual(self.state(), paused)
+                self.select()
+        self.wait_state("ready")
 
     def test_missing_pdf_acquired_once_and_never_uses_assistance(self):
         self.library.parent()
@@ -554,13 +787,14 @@ class ZoteroTest(unittest.TestCase):
         self.assert_evidence((1, 2, 2, 0))
         self.assertTrue(all(method == "GET" for method, _ in self.library.calls))
 
-    def assert_fulltext_unavailable(self, url):
+    def assert_fulltext_unavailable(self, url, *, status=404, detail="全文当前不可用", retry_after=None):
         with self.assertRaises(HTTPError) as unavailable:
             self.browser.open(url, timeout=3)
         with unavailable.exception as response:
-            self.assertEqual(response.code, 404)
+            self.assertEqual(response.code, status)
             self.assertEqual(response.headers.get_content_type(), "text/plain")
-            self.assertIn("全文当前不可用", response.read().decode())
+            self.assertEqual(response.headers["Retry-After"], str(retry_after) if retry_after else None)
+            self.assertIn(detail, response.read().decode())
 
     def test_imported_download_reuses_original_without_pdf_location_metadata(self):
         self.library.parent()
@@ -957,11 +1191,15 @@ class ZoteroTest(unittest.TestCase):
         with self.browser.open(fulltext, timeout=3) as response:
             self.assertEqual(response.read(), PDF)
 
+        self.library.disconnect_once = f"/storage/read/{ATTACHMENT}"
+        self.assert_fulltext_unavailable(fulltext, status=503, detail="刷新此页")
+        self.assertEqual(self.state()["attachment_key"], ATTACHMENT)
         first_call = len(self.library.calls)
         self.library.install(ATTACHMENT, self.library.items[ATTACHMENT]["data"] | {"deleted": 1})
         replacement = PDF + b"\n% different attachment"
         self.library.attachment(replacement, key="ATTACH25")
-        self.assert_fulltext_unavailable(fulltext)
+        self.assert_fulltext_unavailable(fulltext, detail="正文附件已变化")
+        self.assertNotIn(("GET", f"/{LIBRARY}/items/ATTACH25/file"), self.library.calls[first_call:])
         self.wait_state("review")
         self.assertIn("正文附件已变化", self.state()["detail"])
         self.assertIsNone(self.state()["attachment_key"])

@@ -447,9 +447,14 @@ class ZoteroTest(unittest.TestCase):
             self.assertEqual(get(path).count('<li class="paper">'), count, path)
         self.assertEqual(get("/catalog").count('<li class="paper">'), 1)
         self.assertIn("主题 A</a> · <a", get("/catalog"))
+        post("/classification", literature_type="technology", literature_tag="in_vitro", classification_revision=0)
         post("/triage", version=b_version, tier="background", reason="Synthetic B decision")
         self.assertIn('class="decision pending"', post("/decision", decision="pending"))
         self.assertNotIn("Synthetic B decision", get("/?scope=history&filter=included"))
+        for query in ("scope=history&filter=included", "topic=2&scope=history&filter=pending"):
+            html = get(f"/?{query}&type=technology&tag=in_vitro")
+            self.assertIn("技术与工程 · 体外实验（人工修订）", html)
+            self.assertIn(f'href="/fulltext/{self.work_id}"', html)
         with self.browser.open(base + f"/fulltext/{self.work_id}", timeout=3) as response:
             self.assertEqual(response.read(), PDF)
         self.assertEqual(self.state(), before)

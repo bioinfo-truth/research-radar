@@ -1,0 +1,233 @@
+"""Exercise shared classification through the offline inbox and migration."""
+
+import re
+import sqlite3
+import subprocess
+import sys
+import unittest
+from contextlib import contextmanager
+from html import unescape
+from pathlib import Path
+from select import select
+from tempfile import TemporaryDirectory
+from urllib.error import HTTPError
+from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.request import ProxyHandler, Request, build_opener
+
+from .classification import TYPES, infer
+from .demo import DEMO
+from .maintenance import copy_database, reconcile
+from .pubmed import Paper
+from .store import Store
+from .test_citations import record
+
+TITLES = (
+    ("clinical", "A randomized controlled trial in patients"),
+    ("mechanism", "A signaling mechanism in mice, organoids and in vitro"),
+    ("technology", "A novel assay for sample preparation"),
+    ("model", "A prediction model for outcomes"),
+    ("resource", "A curated database of samples"),
+    ("synthesis", "Clinical remission of ulcerative colitis after different modes of "
+                  "faecal microbiota transplantation: a meta-analysis"),
+    ("consensus", "An expert consensus on reporting"),
+    ("standard", "An international standard for terminology"),
+    ("unclassified", "Observations from an exploratory study"),
+)
+
+
+def publish(store, records):
+    run = store.enqueue("backfill")
+    if store.claim(topic_id=store.topic_id)["id"] != run:
+        raise AssertionError("Synthetic backfill was not claimed")
+    store.snapshot(run, [record.pmid for record in records], "fixture-search")
+    store.stage(run, 0, records, "fixture-batch")
+    store.complete(run)
+
+
+@contextmanager
+def offline_inbox(db):
+    with subprocess.Popen(
+            [sys.executable, "-m", "inbox", "--offline", "--tracking-interval-seconds", "0",
+             "--port", "0", "--db", str(db)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True) as app:
+        try:
+            if not select([app.stdout], [], [], 5)[0]:
+                raise AssertionError("Offline inbox startup timed out")
+            line = app.stdout.readline()
+            if not line.startswith("Research Radar: "):
+                raise AssertionError("Offline inbox failed to start")
+            yield line.removeprefix("Research Radar: ").strip().rstrip("/")
+        finally:
+            app.terminate()
+            app.wait(timeout=5)
+
+
+def counts_and_links(html):
+    nav = re.search(r'<nav class="classification-counts"[^>]*>(.*?)</nav>', html)[1]
+    return {label: (int(number), unescape(url)) for url, label, number in re.findall(
+        r'<a href="([^"]+)"[^>]*>([^<]+) <span>(\d+)</span></a>', nav)}
+
+
+def work_ids(html):
+    return [int(work) for work in re.findall(r'id="work-(\d+)"', html)]
+
+
+class ClassificationTest(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "inbox.sqlite3"
+        self.store = Store(self.path)
+        self.b = self.store.for_topic(2)
+        self.store.save(dict(DEMO, name="Synthetic A"))
+        self.b_version = self.b.save(dict(DEMO, name="Synthetic B"))
+        self.records = [Paper(str(900_000_000 + i), title, "2024", "2024-01-01", "Fixture")
+                        for i, (_, title) in enumerate(TITLES)]
+        publish(self.store, self.records)
+        publish(self.b, (self.records[5], self.records[8]))
+        self.meta = self.store.work_id(self.records[5].pmid)
+        self.unknown = self.store.work_id(self.records[8].pmid)
+        self.browser = build_opener(ProxyHandler({}))
+
+    def get(self, base, path):
+        with self.browser.open(base + path, timeout=5) as response:
+            return response.read().decode()
+
+    def post(self, base, path, fields):
+        with self.browser.open(Request(base + path, data=urlencode(fields, doseq=True).encode()),
+                               timeout=5) as response:
+            return urlsplit(response.url), response.read().decode()
+
+    def test_types_tags_and_uncertain_title(self):
+        for expected, title in TITLES:
+            with self.subTest(expected=expected):
+                self.assertEqual(infer(title, "resolved")[0], expected)
+        self.assertEqual(infer(TITLES[1][1], "resolved"), ("mechanism", ("animal", "in_vitro", "organoid")))
+        self.assertEqual(infer(TITLES[5][1], "resolved"), ("synthesis", ("clinical", "meta_analysis")))
+        self.assertEqual(infer(TITLES[0][1], "resolved"), ("clinical", ("clinical", "rct")))
+        self.assertEqual(infer(TITLES[5][1], "review"), ("unclassified", ()))
+
+    def test_report_counts_match_every_drilldown_and_tag_intersection(self):
+        self.store.decide(self.meta, "included")
+        self.b.decide(self.meta, "skipped")
+        with offline_inbox(self.path) as base:
+            for url, total in (("/catalog", 9), ("/?scope=history", 9), ("/?topic=2&scope=history", 2),
+                               ("/?topic=2&filter=skipped&arrival=period", 1), ("/?filter=included", 1)):
+                with self.subTest(url=url):
+                    html = self.get(base, url)
+                    links = counts_and_links(html)
+                    self.assertEqual(len(work_ids(html)), total)
+                    classified = sum(links[label][0] for key, label in TYPES.items() if key != "unclassified")
+                    self.assertEqual(classified + links["分类待核"][0], total)
+                    self.assertIn(f"全量 {total} · 已分类 {classified} · 分类待核 {total - classified}", html)
+                    for number, href in links.values():
+                        ids = work_ids(self.get(base, href))
+                        self.assertEqual(len(set(ids)), number, href)
+                        self.assertEqual(len(ids), number, href)
+            for url in ("/catalog?", "/?topic=2&scope=history&filter=skipped&"):
+                html = self.get(base, url + "type=synthesis&tag=clinical&tag=meta_analysis")
+                self.assertEqual(work_ids(html), [self.meta])
+                self.assertIn("tag=clinical&amp;tag=meta_analysis", html)
+            self.assertEqual(work_ids(self.get(base, "/?type=mechanism&tag=animal&tag=in_vitro&tag=organoid")),
+                             [self.store.work_id(self.records[1].pmid)])
+            self.assertEqual(work_ids(self.get(base, "/?type=mechanism&tag=animal&tag=clinical")), [])
+            self.assertEqual(work_ids(self.get(base, "/catalog?type=unclassified")), [self.unknown])
+            period = self.get(base, "/?topic=2&filter=skipped&arrival=period")
+            self.assertIn("UTC", period)
+            self.assertIn("本期新增 <span>1</span>", period)
+
+    @unittest.skipUnless(sqlite3.sqlite_version_info >= (3, 35), "SQLite 3.35+ required to construct schema 8 fixture")
+    def test_migrate_version_eight_with_automatic_types_and_tags(self):
+        self.store.decide(self.meta, "included")
+        self.b.decide(self.meta, "skipped")
+        with self.store.connection(write=True) as db:
+            db.execute("DROP TABLE classification_revision")
+            db.execute("ALTER TABLE work DROP COLUMN automatic_type")
+            db.execute("ALTER TABLE work DROP COLUMN automatic_tags")
+            db.execute("PRAGMA user_version=8")
+        original = self.path
+        self.path = original.with_name("upgraded.sqlite3")
+        copy_database(original, self.path, upgrade=True)
+        self.store = Store(self.path)
+        migrated = reconcile(original, self.path, upgrade=True)
+        self.assertTrue(migrated["matches"])
+        self.assertEqual((migrated["before_user_version"], migrated["after_user_version"]), (8, 9))
+        with self.store.connection() as db:
+            self.assertEqual(dict(db.execute("SELECT automatic_type,count(*) FROM work GROUP BY automatic_type")),
+                             dict.fromkeys(TYPES, 1))
+            self.assertEqual(db.execute("SELECT automatic_tags FROM work WHERE id=?", (self.meta,)).fetchone()[0],
+                             '["clinical", "meta_analysis"]')
+            self.assertEqual(db.execute("SELECT count(*) FROM classification_revision").fetchone()[0], 0)
+        self.assertEqual(self.store.view("all", history=True)[1], {"included": 1, "pending": 8})
+        self.assertEqual(self.store.for_topic(2).view("all", history=True)[1], {"skipped": 1, "pending": 1})
+
+    def test_edit_rescreen_and_restart_preserve_topic_decisions(self):
+        self.store.decide(self.meta, "included")
+        self.b.decide(self.meta, "skipped")
+        with offline_inbox(self.path) as base:
+            html = self.get(base, "/?topic=2&scope=history&filter=skipped")
+            token = re.search(r'name="csrf" value="([^"]+)"', html)[1]
+            payload = {"csrf": token, "topic": 2, "scope": "history", "filter": "skipped", "work": self.meta,
+                       "literature_type": "unclassified", "classification_revision": 0,
+                       "literature_tag": ["clinical", "meta_analysis"], "type": "unclassified",
+                       "tag": ["meta_analysis", "clinical"]}
+            url, html = self.post(base, "/classification", payload)
+            self.assertEqual(parse_qs(url.query)["tag"], ["clinical", "meta_analysis"])
+            self.assertIn("分类待核 · 临床 · 荟萃分析（人工修订）", html)
+            self.post(base, "/classification", payload)
+            for changes in ({"literature_type": "standard"}, {"literature_tag": ["invalid"]},
+                            {"work": self.store.work_id(self.records[0].pmid)}):
+                with self.assertRaises(HTTPError) as failed:
+                    self.post(base, "/classification", dict(payload, **changes))
+                self.assertEqual(failed.exception.code, 400)
+                failed.exception.close()
+            revision = re.search(r'name="classification_revision" value="([^"]+)"', html)[1]
+            self.post(base, "/classification", {"csrf": token, "catalog": 1, "work": self.unknown,
+                                               "classification_revision": 0, "literature_type": "standard"})
+            self.assertEqual(work_ids(self.get(base, "/catalog?type=standard")), [
+                self.unknown, self.store.work_id(self.records[7].pmid)])
+            self.post(base, "/triage-retry", {"csrf": token, "topic": 2, "version": self.b_version,
+                                             "scope": "history"})
+            meta = self.records[5]
+            publish(self.store, (Paper(meta.pmid, "A prospective cohort in patients", meta.date, meta.sort_date,
+                                       meta.journal),))
+            self.get(base, "/?topic=2&scope=history")
+            self.get(base, "/?scope=history")
+
+        with offline_inbox(self.path) as base:
+            _, html = self.post(base, "/decision", {
+                "csrf": re.search(r'name="csrf" value="([^"]+)"', self.get(base, "/"))[1],
+                "topic": 2, "scope": "history", "work": self.meta, "decision": "pending"})
+            self.assertIn("分类待核 · 临床 · 荟萃分析（人工修订）", html)
+            for url in ("/?filter=included", "/?topic=2&filter=pending"):
+                self.assertIn(self.meta, work_ids(self.get(base, url + "&type=unclassified&tag=meta_analysis")))
+        with self.store.connection() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM classification_revision").fetchone()[0], 2)
+            self.assertEqual(db.execute("SELECT id FROM classification_revision WHERE work_id=?",
+                                        (self.meta,)).fetchone()[0], int(revision))
+            self.assertEqual(db.execute("SELECT count(*) FROM triage_result WHERE work_id=? AND title=?",
+                                        (self.meta, "A prospective cohort in patients")).fetchone()[0], 2)
+            self.assertEqual(tuple(db.execute("SELECT automatic_type,automatic_tags FROM work WHERE id=?",
+                                              (self.meta,)).fetchone()), ("clinical", '["clinical"]'))
+            self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+            self.assertFalse(db.execute("PRAGMA foreign_key_check").fetchall())
+
+    def test_late_identity_merge_retains_both_manual_revisions_and_uses_latest(self):
+        work = self.store.work_id(self.records[0].pmid)
+        doi_only = record("europepmc", "fixture-classification", doi="10.5555/classification")
+        with self.store.connection(write=True) as db:
+            other, = self.b._resolve(db, doi_only)[0]
+            self.b._attach(db, 2, other)
+        self.store.revise_classification(work, "clinical", ("rct",), expected_revision=0)
+        self.b.revise_classification(other, "technology", ("in_vitro",), expected_revision=0)
+        paper = self.records[0]
+        publish(self.store, (Paper(paper.pmid, paper.title, paper.date, paper.sort_date, paper.journal,
+                                   doi_only.doi),))
+        a_paper = next(paper for paper in self.store.view("all", history=True)[2] if paper["id"] == work)
+        b_paper = next(paper for paper in self.b.view("all", history=True)[2] if paper["id"] == work)
+        for paper in (a_paper, b_paper):
+            self.assertEqual((paper["literature_type"], paper["tags"]), ("technology", ("in_vitro",)))
+        with self.store.connection() as db:
+            self.assertEqual([tuple(row) for row in db.execute(
+                "SELECT origin_id,literature_type FROM classification_revision WHERE work_id=? ORDER BY id", (work,)
+            )], [(work, "clinical"), (other, "technology")])
+            self.assertFalse(db.execute("PRAGMA foreign_key_check").fetchall())

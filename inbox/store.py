@@ -13,7 +13,7 @@ from .classification import TYPES, classification_snapshot, infer, validate_tags
 from .monitor_schema import ADDITIONS as MONITOR_ADDITIONS, SCHEMA as MONITOR_SCHEMA
 from .monitor_schema import (
     link_work_observations, merge_work_recommendations, migrate_observation_history,
-    restore_observation_links, restore_run_assessments,
+    restore_first_matches, restore_observation_links, restore_run_assessments,
 )
 from .pubmed import BATCH_SIZE, ONE_DAY
 from .triage import TIERS, VERSION, rule_triage, screen, triage_payload
@@ -27,7 +27,7 @@ TASK_STATES = ("queued", "running", "complete", "empty", "incomplete", "truncate
 FINISHED_TASKS = ("complete", "empty", "incomplete", "truncated")
 TRACKING_INTERVAL = 24 * 60 * 60
 CLASSIFICATION_RULE_SCHEMA = 17
-SCHEMA_VERSION = 21
+SCHEMA_VERSION = 22
 TOPIC_IDS = (1, 2)
 DOI_PATTERN = re.compile(r"10\.\d{4,9}/\S+")
 TRIAGE_RECENCY = "r.created_at, r.rowid"
@@ -470,6 +470,8 @@ class Store:
                 migrate_observation_history(db)
             if version < 21:
                 restore_run_assessments(db)
+            if version < 22:
+                restore_first_matches(db)
                 restore_observation_links(db)
             db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
 

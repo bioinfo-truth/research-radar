@@ -1,7 +1,6 @@
 """Subscription admission, publication, profile evaluation, and reader actions."""
 
 import json
-import re
 import sqlite3
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
@@ -9,7 +8,7 @@ from http.client import HTTPException
 from types import SimpleNamespace
 from urllib.error import HTTPError
 
-from .monitor_schema import link_work_observations
+from .monitor_schema import HISTORICAL_DISAGREEMENT, link_work_observations, profile_reason
 from .monitor_sources import ISSN, SOURCE_ID, journal_window, text_field, utc_day, wechat_window
 from .store import TOPIC_IDS, normalize_doi
 
@@ -58,18 +57,6 @@ def _rules(rules, *, positive):
 
 def _revision(row, field):
     return row[field] if row is not None else 0
-
-
-def _reason(sample, rules):
-    reasons = []
-    for rule in rules:
-        if all(re.search(
-                (r"(?<![a-z0-9])" if term[0].isascii() and term[0].isalnum() else "")
-                + re.escape(term)
-                + (r"(?![a-z0-9])" if term[-1].isascii() and term[-1].isalnum() else ""),
-                sample) for term in rule["all"]):
-            reasons.append(f"{rule['reason']}（{' + '.join(rule['all'])}）")
-    return "；".join(reasons)
 
 
 def _review_state(events):
@@ -188,12 +175,25 @@ class Monitor:
 
     def _assess(self, db, item_id, source, record, version, rules, exclusions):
         sample = " ".join(f"{record['title']} {record['summary']}".casefold().split())
-        reason, exclusion = _reason(sample, rules), _reason(sample, exclusions)
+        reason, exclusion = profile_reason(sample, rules), profile_reason(sample, exclusions)
         matched = bool(reason and not exclusion)
         snapshot = self._save_assessment(db, item_id, version, reason, exclusion, source, record)
         rec = db.execute("SELECT recommendation_id FROM monitor_item WHERE id=?", (item_id,)).fetchone()[0]
         work_id = None
         if record["kind"] == "paper" and (matched or rec is not None):
+            # A source record links as a whole, including old windows and
+            # assessments. Its latest identifiers cannot authorize that link
+            # when earlier receipts disagree. Keep those judgments at source
+            # level and protect the established work and its reader decisions.
+            doi = normalize_doi(record.get("doi", "")) or ""
+            pmid = record.get("pmid") or ""
+            disputed = db.execute(f"""SELECT 1 FROM monitor_item i WHERE i.id=:item
+                AND NOT EXISTS (SELECT 1 FROM discovery_recommendation WHERE id=:rec AND first_item_id=i.id)
+                AND {HISTORICAL_DISAGREEMENT}""", dict(item=item_id, rec=rec, doi=doi, pmid=pmid)).fetchone()
+            if disputed:
+                if rec is not None:
+                    db.execute("UPDATE monitor_item SET recommendation_id=NULL WHERE id=?", (item_id,))
+                return reason, exclusion, snapshot
             work_id = self._resolve_paper(db, source["id"], record)
             # Resolving new aliases may already have folded the recommendation.
             rec = db.execute("SELECT recommendation_id FROM monitor_item WHERE id=?", (item_id,)).fetchone()[0]

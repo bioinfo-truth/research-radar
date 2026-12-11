@@ -35,7 +35,9 @@ Microbiome 的 DOI `10.1186/s40168-021-01060-7` 在订阅回执中命中。以 D
 
 ### 历史库与同版表单回归
 
-Schema 21 升级从成功检查回执恢复 schema 18、19 及过渡 schema 20 的历史判断。同一来源条目以前的题名和摘要按检查时的合并规则还原。来源名可从该次记录或仍一致的来源版本核对，缺失名称显示来源 ID。仅有画像投影时保留已知理由，缺证的评估时间和输入留空。只有唯一窗口证据能对应首命中时才补该次判断。兼容标识可关联早于首次命中的接收回执，历史标识冲突保持独立。
+Schema 22 升级从成功检查回执恢复 schema 18、19 及过渡 schema 20 的历史判断，也重新核对 schema 21 由旧回执推断的首命中。来源水位逐窗提交，即使时间戳同秒也按该来源的成功窗口顺序定位。若建画像时的重评也可能产生同一首命中，或缺少可归因的成功窗口，首命中快照留空。原生记录的快照不变。同一来源条目的历史题名和摘要按检查时的合并规则还原。来源名通过回执或一致的修订版本核对，历史名称缺失时显示来源 ID。
+
+每次观测的 DOI、PMID 以该原窗回执为证据。来源条目关联推荐时会带入整个观测历史，故已知标识有矛盾的来源条目保留在来源评估和原窗回执中。画像重评或之后采集得到的兼容标识不能用来替代旧观测的标识。标识一致的跨来源条目可归并，书目、已建立的决定与人工操作保留。
 
 网页操作提交时核对该推荐在当前画像下的判断快照、画像版本和人工记录版本。同版改题导致判断变化时，旧表单返回 HTTP 400。刷新后的表单可提交明确选择的人工操作，课题决定仍由课题操作管理。
 
@@ -44,6 +46,8 @@ Schema 21 升级从成功检查回执恢复 schema 18、19 及过渡 schema 20 �
 ```bash
 python3 -m unittest -v \
   tests.test_monitor.MonitorTest.test_upgrade_recovers_earliest_source_and_keeps_first_match_separate \
+  tests.test_monitor.MonitorTest.test_upgrade_first_match_uses_serial_windows_and_profile_causality \
+  tests.test_monitor.MonitorTest.test_profile_reevaluation_preserves_conflicting_source_observations \
   tests.test_monitor.MonitorTest.test_upgrade_recovers_overwritten_same_version_assessments \
   tests.test_monitor.MonitorTest.test_same_profile_form_rejects_changed_assessment_after_selection \
   tests.test_monitor.MonitorTest.test_recommendation_response_uses_one_snapshot_and_rejects_stale_form

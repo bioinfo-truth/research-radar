@@ -1,6 +1,7 @@
 """Subscription storage shared by monitoring and the inbox's work merges."""
 
 import json
+import re
 
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS research_profile (
@@ -138,7 +139,7 @@ def run_assessment_evidence(db):
     """Read the assessment inputs recoverable from successful, immutable receipts."""
     sql = """SELECT ri.*,r.profile_version,r.source_name,r.source_revision FROM monitor_run_item ri
              JOIN monitor_run r ON r.id=ri.run_id WHERE r.state='succeeded'
-             ORDER BY r.finished_at,r.id,ri.item_id"""
+             ORDER BY r.source_id,r.start,r.end,r.id,ri.item_id"""
     inputs = {}
     for row in db.execute(sql):
         payload = json.loads(row["payload"])
@@ -151,16 +152,77 @@ def run_assessment_evidence(db):
                     row["source_name"], row["source_revision"])
 
 
-FIRST_MATCH_RUNS = """SELECT dr.id AS recommendation_id,ri.snapshot_id FROM discovery_recommendation dr
-    JOIN monitor_item i ON i.id=dr.first_item_id
-    JOIN monitor_run_item ri ON ri.item_id=i.id
-    JOIN monitor_run r ON r.id=ri.run_id AND r.profile_version=dr.first_profile
-    WHERE r.state='succeeded' AND ri.reason=dr.first_reason AND ri.exclusion_reason=''
-      AND r.started_at<=dr.first_found_at AND dr.first_found_at<datetime(r.finished_at,'+1 second')
-      AND (i.first_run_id=r.id OR EXISTS (
-          SELECT 1 FROM monitor_run_item earlier JOIN monitor_run prior ON prior.id=earlier.run_id
-          WHERE earlier.item_id=i.id AND prior.profile_version=dr.first_profile AND prior.state='succeeded'
-            AND (prior.finished_at,prior.id)<(r.finished_at,r.id)))"""
+def profile_reason(sample, rules):
+    reasons = []
+    for rule in rules:
+        if all(re.search(
+                (r"(?<![a-z0-9])" if term[0].isascii() and term[0].isalnum() else "")
+                + re.escape(term)
+                + (r"(?![a-z0-9])" if term[-1].isascii() and term[-1].isalnum() else ""),
+                sample) for term in rule["all"]):
+            reasons.append(f"{rule['reason']}（{' + '.join(rule['all'])}）")
+    return "；".join(reasons)
+
+
+def first_match_receipt(db, rec):
+    """Return the first window's snapshot when a legacy match has a provable origin."""
+    runs = db.execute("""SELECT r.id,r.start,r.profile_version,ri.snapshot_id,ri.reason,
+                ri.exclusion_reason,ri.payload,s.title,s.summary,
+                r.started_at<=:first_found_at AND :first_found_at<datetime(r.finished_at,'+1 second') AS fits
+            FROM monitor_run_item ri JOIN monitor_run r ON r.id=ri.run_id
+            LEFT JOIN monitor_assessment_snapshot s ON s.id=ri.snapshot_id
+            WHERE ri.item_id=:first_item_id AND r.state='succeeded' AND r.source_id=:source_id
+                AND r.profile_version<=:first_profile
+            ORDER BY r.start,r.end,r.id""", dict(rec)).fetchall()
+    # Successful publication advances the source watermark, so a later window
+    # could not create the first match before an earlier matching window.
+    first = next((run for run in runs if run["profile_version"] == rec["first_profile"]
+                  and run["reason"] and not run["exclusion_reason"]), None)
+    if first is None or not first["fits"] or first["reason"] != rec["first_reason"]:
+        return None
+    if len({run["start"] for run in runs}) != len(runs):
+        return None
+    if rec["work_id"] is not None:
+        identifiers = dict(db.execute(
+            "SELECT kind,value FROM identifier WHERE work_id=? AND kind IN ('doi','pmid')", (rec["work_id"],)))
+        payload = json.loads(first["payload"])
+        if any(payload.get(kind) and payload[kind] != value for kind, value in identifiers.items()):
+            return None
+    if rec["could_be_profile_save"] == 0:
+        return first["snapshot_id"]
+    # A new profile is saved and applied to all existing items atomically.
+    # Older-profile checks cannot publish after this write. Their last saved
+    # input can rule out a same-second reevaluation as the cause of the match.
+    prior = [run for run in runs if run["profile_version"] < rec["first_profile"]]
+    if prior:
+        last = prior[-1]
+        if last["title"] is None or last["summary"] is None:
+            return None
+        sample = " ".join(f"{last['title']} {last['summary']}".casefold().split())
+        if (profile_reason(sample, json.loads(rec["rules"])) == rec["first_reason"]
+                and not profile_reason(sample, json.loads(rec["exclusions"]))):
+            return None
+    elif runs[0]["id"] != rec["first_run_id"] or rec["assessed_before_profile"]:
+        return None
+    return first["snapshot_id"]
+
+
+def recommendation_match_evidence(db):
+    return db.execute("""SELECT dr.*,i.first_run_id,i.source_id,p.rules,p.exclusions,s.evaluated_at,
+                dr.first_found_at<datetime(p.created_at,'+1 second') AS could_be_profile_save,
+                EXISTS (SELECT 1 FROM monitor_assessment WHERE item_id=i.id AND profile_version<dr.first_profile)
+                    AS assessed_before_profile
+            FROM discovery_recommendation dr JOIN monitor_item i ON i.id=dr.first_item_id
+            JOIN research_profile p ON p.version=dr.first_profile
+            LEFT JOIN monitor_assessment_snapshot s ON s.id=dr.first_match_id""")
+
+
+def restore_first_matches(db):
+    for rec in recommendation_match_evidence(db).fetchall():
+        if rec["evaluated_at"] is None:
+            snapshot = first_match_receipt(db, rec)
+            if snapshot != rec["first_match_id"]:
+                db.execute("UPDATE discovery_recommendation SET first_match_id=? WHERE id=?", (snapshot, rec["id"]))
 
 
 def restore_run_assessments(db):
@@ -200,14 +262,6 @@ def restore_run_assessments(db):
             AND NOT EXISTS (SELECT 1 FROM discovery_recommendation WHERE first_match_id=?)
             AND NOT EXISTS (SELECT 1 FROM monitor_run_item WHERE snapshot_id=?)""", (row["snapshot_id"],) * 3)
 
-    # A first assessment may instead come from a profile change with no legacy
-    # run receipt. Only point to an evidenced run when it uniquely fits.
-    db.execute(f"""WITH candidates AS ({FIRST_MATCH_RUNS})
-        UPDATE discovery_recommendation AS dr SET first_match_id=(
-            SELECT min(snapshot_id) FROM candidates WHERE recommendation_id=dr.id
-            HAVING count(DISTINCT snapshot_id)=1)
-        WHERE first_match_id IS NULL""")
-
 
 # An inferred attachment needs a shared identifier on the first observation and
 # compatible identifiers throughout the archived history of this source record.
@@ -223,8 +277,16 @@ COMPATIBLE_OBSERVATION = """json_extract(i.payload,'$.kind')='paper'
         AND (coalesce(nullif(json_extract(prior.payload,'$.doi'),''),:doi)!=:doi
           OR coalesce(nullif(json_extract(prior.payload,'$.pmid'),''),:pmid)!=:pmid))"""
 
-DIRECT_OBSERVATION = """i.id=:first_item OR EXISTS (SELECT 1 FROM identifier
-    WHERE kind='source' AND value='subscription:' || i.source_id || ':' || i.external_id)"""
+ID_DISAGREEMENT = """((:doi!='' AND coalesce(nullif(json_extract(payload,'$.doi'),''),:doi)!=:doi)
+    OR (:pmid!='' AND coalesce(nullif(json_extract(payload,'$.pmid'),''),:pmid)!=:pmid))"""
+
+HISTORICAL_DISAGREEMENT = f"""EXISTS (SELECT 1 FROM monitor_run_item WHERE item_id=i.id
+    AND {ID_DISAGREEMENT})"""
+
+SUPPORTED_OBSERVATION = f"""(i.id=:first_item OR ({COMPATIBLE_OBSERVATION}) OR (
+    EXISTS (SELECT 1 FROM identifier WHERE kind='source' AND work_id=:work
+        AND value='subscription:' || i.source_id || ':' || i.external_id)
+    AND NOT ({ID_DISAGREEMENT} OR {HISTORICAL_DISAGREEMENT})))"""
 
 
 def observation_identity(db, work_id):
@@ -232,7 +294,8 @@ def observation_identity(db, work_id):
     if rec is None:
         return None
     ids = dict(db.execute("SELECT kind,value FROM identifier WHERE work_id=? AND kind IN ('doi','pmid')", (work_id,)))
-    return dict(rec=rec["id"], first_item=rec["first_item_id"], doi=ids.get("doi", ""), pmid=ids.get("pmid", ""))
+    return dict(rec=rec["id"], first_item=rec["first_item_id"], work=work_id,
+                doi=ids.get("doi", ""), pmid=ids.get("pmid", ""))
 
 
 def link_work_observations(db, work_id):
@@ -249,8 +312,7 @@ def restore_observation_links(db):
     for work_id in works:
         identity = observation_identity(db, work_id)
         db.execute(f"""UPDATE monitor_item AS i SET recommendation_id=NULL
-            WHERE i.recommendation_id=:rec AND NOT ({DIRECT_OBSERVATION})
-              AND NOT coalesce(({COMPATIBLE_OBSERVATION}),0)""", identity)
+            WHERE i.recommendation_id=:rec AND NOT coalesce({SUPPORTED_OBSERVATION},0)""", identity)
     for work_id in works:
         link_work_observations(db, work_id)
 

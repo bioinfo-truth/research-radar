@@ -1,0 +1,1591 @@
+"""Topic revisions, seeds, runs, and the SQLite inbox."""
+
+import json
+import re
+import sqlite3
+from collections import Counter
+from contextlib import contextmanager
+from copy import copy
+from datetime import UTC, date, datetime, timedelta
+from types import SimpleNamespace
+
+from .pubmed import BATCH_SIZE, ONE_DAY
+from .triage import TIERS, VERSION, rule_triage, screen, triage_payload
+from .triage_model import InvalidJudgment, ModelUnavailable
+
+FIELDS = ("name", "scope", "criteria", "query", "start", "end")
+PUBMED_URL = "https://pubmed.ncbi.nlm.nih.gov/{}/"
+SOURCES = ("europepmc", "openalex")
+DIRECTIONS = ("backward", "forward")
+TASK_STATES = ("queued", "running", "complete", "empty", "incomplete", "truncated", "failed")
+FINISHED_TASKS = ("complete", "empty", "incomplete", "truncated")
+TRACKING_INTERVAL = 24 * 60 * 60
+SCHEMA_VERSION = 8
+TOPIC_IDS = (1, 2)
+DOI_PATTERN = re.compile(r"10\.\d{4,9}/\S+")
+TRIAGE_RECENCY = "r.created_at, r.rowid"
+
+SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS topic (
+        version INTEGER PRIMARY KEY,
+        name TEXT NOT NULL,
+        scope TEXT NOT NULL,
+        criteria TEXT NOT NULL,
+        query TEXT NOT NULL,
+        start TEXT NOT NULL,
+        end TEXT NOT NULL
+    )""",
+    """CREATE TABLE IF NOT EXISTS run (
+        id INTEGER PRIMARY KEY,
+        version INTEGER NOT NULL REFERENCES topic,
+        kind TEXT NOT NULL CHECK (kind IN ('backfill', 'incremental')),
+        start TEXT NOT NULL,
+        end TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('queued', 'running', 'complete', 'failed')),
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        finished_at TEXT,
+        pmids TEXT,
+        search_sha TEXT,
+        next_offset INTEGER NOT NULL DEFAULT 0,
+        new_count INTEGER,
+        changed_count INTEGER,
+        error TEXT
+    )""",
+    """CREATE UNIQUE INDEX IF NOT EXISTS one_active_run ON run (version)
+        WHERE state IN ('queued', 'running')""",
+    """CREATE TABLE IF NOT EXISTS checkpoint (
+        version INTEGER PRIMARY KEY REFERENCES topic,
+        end TEXT NOT NULL
+    )""",
+    """CREATE TABLE IF NOT EXISTS work (
+        id INTEGER PRIMARY KEY,
+        title TEXT NOT NULL DEFAULT '',
+        date TEXT NOT NULL DEFAULT '',
+        date_basis TEXT NOT NULL DEFAULT '',
+        sort_date TEXT NOT NULL DEFAULT '',
+        journal TEXT NOT NULL DEFAULT '',
+        url TEXT NOT NULL DEFAULT '',
+        decision TEXT NOT NULL DEFAULT 'pending' CHECK (decision IN ('pending', 'included', 'skipped')),
+        identity TEXT NOT NULL DEFAULT 'resolved' CHECK (identity IN ('resolved', 'review')),
+        identity_note TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )""",
+    """CREATE TABLE IF NOT EXISTS identifier (
+        kind TEXT NOT NULL CHECK (kind IN ('pmid', 'doi', 'source')),
+        value TEXT NOT NULL,
+        work_id INTEGER NOT NULL REFERENCES work,
+        PRIMARY KEY (kind, value)
+    )""",
+    """CREATE UNIQUE INDEX IF NOT EXISTS one_pmid_per_work ON identifier (work_id)
+        WHERE kind = 'pmid'""",
+    """CREATE UNIQUE INDEX IF NOT EXISTS one_doi_per_work ON identifier (work_id)
+        WHERE kind = 'doi'""",
+    """CREATE TABLE IF NOT EXISTS discovery (
+        run_id INTEGER NOT NULL REFERENCES run,
+        work_id INTEGER NOT NULL REFERENCES work,
+        PRIMARY KEY (run_id, work_id)
+    )""",
+    """CREATE INDEX IF NOT EXISTS discovery_by_work ON discovery (work_id)""",
+    """CREATE TABLE IF NOT EXISTS batch (
+        run_id INTEGER NOT NULL REFERENCES run,
+        offset INTEGER NOT NULL,
+        sha TEXT NOT NULL,
+        PRIMARY KEY (run_id, offset)
+    )""",
+    """CREATE TABLE IF NOT EXISTS staging (
+        run_id INTEGER NOT NULL REFERENCES run,
+        pmid TEXT NOT NULL,
+        title TEXT NOT NULL,
+        date TEXT NOT NULL,
+        sort_date TEXT NOT NULL,
+        journal TEXT NOT NULL,
+        PRIMARY KEY (run_id, pmid)
+    )""",
+    """CREATE TABLE IF NOT EXISTS seed (
+        id INTEGER PRIMARY KEY,
+        version INTEGER NOT NULL REFERENCES topic,
+        pmid TEXT,
+        doi TEXT,
+        title TEXT NOT NULL DEFAULT '',
+        direction TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        url TEXT NOT NULL DEFAULT '',
+        tracking INTEGER NOT NULL DEFAULT 0 CHECK (tracking IN (0, 1)),
+        tracking_reason TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )""",
+    """CREATE UNIQUE INDEX IF NOT EXISTS seed_pmid ON seed (version, pmid)
+        WHERE pmid IS NOT NULL""",
+    """CREATE UNIQUE INDEX IF NOT EXISTS seed_doi ON seed (version, doi)
+        WHERE doi IS NOT NULL""",
+    """CREATE TABLE IF NOT EXISTS citation_run (
+        id INTEGER PRIMARY KEY,
+        version INTEGER NOT NULL REFERENCES topic,
+        start TEXT NOT NULL,
+        end TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('queued', 'running', 'complete', 'partial', 'failed')),
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        finished_at TEXT,
+        candidates INTEGER,
+        new_count INTEGER,
+        conflict_count INTEGER,
+        error TEXT
+    )""",
+    """CREATE UNIQUE INDEX IF NOT EXISTS one_active_citation_run ON citation_run (version)
+        WHERE state IN ('queued', 'running')""",
+    """CREATE TABLE IF NOT EXISTS citation_schedule (
+        id INTEGER PRIMARY KEY CHECK (id IN (1, 2)),
+        interval_seconds INTEGER NOT NULL,
+        next_due REAL NOT NULL
+    )""",
+    """CREATE TABLE IF NOT EXISTS citation_task (
+        run_id INTEGER NOT NULL REFERENCES citation_run,
+        seed_id INTEGER NOT NULL REFERENCES seed,
+        source TEXT NOT NULL CHECK (source IN ('europepmc', 'openalex')),
+        direction TEXT NOT NULL CHECK (direction IN ('backward', 'forward')),
+        state TEXT NOT NULL CHECK (state IN ('queued', 'running', 'complete', 'empty',
+                                             'incomplete', 'truncated', 'failed')),
+        cursor TEXT,
+        total INTEGER,
+        fetched INTEGER NOT NULL DEFAULT 0,
+        unique_count INTEGER NOT NULL DEFAULT 0,
+        new_count INTEGER NOT NULL DEFAULT 0,
+        error TEXT,
+        finished_at TEXT,
+        PRIMARY KEY (run_id, seed_id, source, direction)
+    )""",
+    """CREATE TABLE IF NOT EXISTS citation_staging (
+        run_id INTEGER NOT NULL REFERENCES citation_run,
+        seed_id INTEGER NOT NULL REFERENCES seed,
+        source TEXT NOT NULL,
+        direction TEXT NOT NULL,
+        source_key TEXT NOT NULL,
+        pmid TEXT,
+        doi TEXT,
+        title TEXT NOT NULL DEFAULT '',
+        date TEXT NOT NULL DEFAULT '',
+        date_basis TEXT NOT NULL DEFAULT '',
+        journal TEXT NOT NULL DEFAULT '',
+        url TEXT NOT NULL DEFAULT '',
+        PRIMARY KEY (run_id, seed_id, source, direction, source_key)
+    )""",
+    """CREATE TABLE IF NOT EXISTS citation_path (
+        run_id INTEGER NOT NULL REFERENCES citation_run,
+        work_id INTEGER NOT NULL REFERENCES work,
+        seed_id INTEGER NOT NULL REFERENCES seed,
+        source TEXT NOT NULL,
+        direction TEXT NOT NULL,
+        PRIMARY KEY (run_id, work_id, seed_id, source, direction)
+    )""",
+    """CREATE INDEX IF NOT EXISTS citation_path_by_work ON citation_path (work_id)""",
+    """CREATE TABLE IF NOT EXISTS identity_conflict (
+        id INTEGER PRIMARY KEY,
+        run_id INTEGER NOT NULL REFERENCES citation_run,
+        work_a INTEGER NOT NULL REFERENCES work,
+        work_b INTEGER NOT NULL REFERENCES work,
+        detail TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE (run_id, work_a, work_b, detail)
+    )""",
+    """CREATE TABLE IF NOT EXISTS work_alias (
+        old_id INTEGER PRIMARY KEY,
+        work_id INTEGER NOT NULL REFERENCES work
+    )""",
+    """CREATE TABLE IF NOT EXISTS reading_event (
+        id INTEGER PRIMARY KEY,
+        work_id INTEGER NOT NULL REFERENCES work,
+        origin_id INTEGER NOT NULL,
+        decision TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )""",
+    """CREATE TABLE IF NOT EXISTS triage_revision (
+        id INTEGER PRIMARY KEY,
+        work_id INTEGER NOT NULL REFERENCES work,
+        origin_id INTEGER NOT NULL,
+        version INTEGER NOT NULL REFERENCES topic,
+        tier TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        active INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )""",
+    """CREATE INDEX IF NOT EXISTS triage_revision_by_work ON triage_revision(work_id, active)""",
+    """CREATE TABLE IF NOT EXISTS triage_result (
+        work_id INTEGER NOT NULL REFERENCES work,
+        version INTEGER NOT NULL REFERENCES topic,
+        engine TEXT NOT NULL,
+        title TEXT NOT NULL,
+        identity TEXT NOT NULL,
+        tier TEXT NOT NULL,
+        relevance TEXT NOT NULL,
+        category TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        basis TEXT NOT NULL,
+        error TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY(work_id, version, engine, title, identity)
+    )""",
+    """CREATE TABLE IF NOT EXISTS zotero_sync (
+        work_id INTEGER NOT NULL REFERENCES work,
+        library TEXT NOT NULL,
+        state TEXT NOT NULL DEFAULT 'queued' CHECK (state IN (
+            'queued','paused','ready','missing','unreadable','not_found','review','failed')),
+        revision INTEGER NOT NULL DEFAULT 1,
+        fetch_pdf INTEGER NOT NULL DEFAULT 0 CHECK (fetch_pdf IN (0,1)),
+        item_key TEXT,
+        item_url TEXT,
+        attachment_key TEXT,
+        conflicting_key TEXT,
+        pmid TEXT,
+        doi TEXT,
+        detail TEXT NOT NULL DEFAULT '',
+        checked_at TEXT,
+        PRIMARY KEY (work_id, library)
+    )""",
+    """CREATE INDEX IF NOT EXISTS zotero_queue ON zotero_sync(library, work_id) WHERE state='queued'""",
+    """CREATE TABLE IF NOT EXISTS topic_work (
+        topic_id INTEGER NOT NULL CHECK (topic_id IN (1, 2)),
+        work_id INTEGER NOT NULL REFERENCES work,
+        decision TEXT NOT NULL DEFAULT 'pending' CHECK (decision IN ('pending', 'included', 'skipped')),
+        reading_conflict INTEGER NOT NULL DEFAULT 0,
+        first_topic_run INTEGER REFERENCES run,
+        first_tracking_run INTEGER REFERENCES citation_run,
+        observation_unknown INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (topic_id, work_id)
+    )""",
+    """CREATE INDEX IF NOT EXISTS topic_work_by_work ON topic_work (work_id, decision)""",
+)
+
+CURRENT_WORKS = """SELECT work_id FROM discovery JOIN run ON run.id=discovery.run_id
+                   WHERE run.version=?
+                   UNION
+                   SELECT work_id FROM citation_path JOIN citation_run ON citation_run.id=citation_path.run_id
+                   WHERE citation_run.version=?"""
+
+OBSERVATION_FROM_PATHS = """(
+    SELECT CASE WHEN count(*)=count(observed) THEN min(observed) END FROM (
+        SELECT CASE WHEN run.state='complete' AND length(run.finished_at)>=19
+                    THEN datetime(run.finished_at) END AS observed
+        FROM discovery JOIN run ON run.id=discovery.run_id
+        WHERE discovery.work_id=work.id
+        UNION ALL
+        SELECT CASE WHEN length(task.finished_at)>=19 THEN datetime(task.finished_at) END
+        FROM citation_path path LEFT JOIN citation_task task
+          ON (task.run_id, task.seed_id, task.source, task.direction)
+           = (path.run_id, path.seed_id, path.source, path.direction)
+        WHERE path.work_id=work.id
+    )
+)"""
+
+TOPIC_OBSERVATIONS = """
+    SELECT topic_id,work_id,CASE WHEN count(*)=count(observed) THEN min(observed) END AS observed
+    FROM (
+        SELECT topic.topic_id, discovery.work_id,
+               CASE WHEN run.state='complete' AND length(run.finished_at)>=19
+                    THEN datetime(run.finished_at) END AS observed
+        FROM discovery JOIN run ON run.id=discovery.run_id JOIN topic USING(version)
+        UNION ALL
+        SELECT topic.topic_id, path.work_id,
+               CASE WHEN length(task.finished_at)>=19 THEN datetime(task.finished_at) END
+        FROM citation_path path JOIN citation_run ON citation_run.id=path.run_id JOIN topic USING(version)
+        LEFT JOIN citation_task task ON (task.run_id, task.seed_id, task.source, task.direction)
+                                     = (path.run_id, path.seed_id, path.source, path.direction)
+    ) GROUP BY topic_id,work_id
+"""
+
+LEGACY_MEMBERSHIPS = """SELECT 1,id,decision,reading_conflict,first_topic_run,first_tracking_run,
+                              first_observation_unknown FROM work"""
+
+
+def active_topic(db, topic_id=1):
+    # Offline inspection can also open databases from before multi-topic support.
+    if "topic_id" not in {row[1] for row in db.execute("PRAGMA table_info(topic)")}:
+        return db.execute("SELECT * FROM topic ORDER BY version DESC LIMIT 1").fetchone() if topic_id == 1 else None
+    return db.execute("SELECT * FROM topic WHERE topic_id=? ORDER BY version DESC LIMIT 1", (topic_id,)).fetchone()
+
+
+def validate_topic(fields):
+    values = tuple(fields.get(field, "").strip() for field in FIELDS)
+    name, scope, criteria, query, start, end = values
+    if not name or not query:
+        raise ValueError("请填写主题名称和 PubMed 检索式。")
+    if any(len(value.encode()) > limit for value, limit in zip(values, (240, 4000, 4000, 2000, 10, 10))):
+        raise ValueError("主题字段超出长度限制。")
+    try:
+        first = date.fromisoformat(start)
+        last = date.fromisoformat(end)
+        if start != str(first) or end != str(last) or not first <= last < date.max:
+            raise ValueError
+    except ValueError:
+        raise ValueError("请填写有效的回溯起止日期。") from None
+    return name, scope, criteria, " ".join(query.splitlines()), start, end
+
+
+def normalize_doi(value):
+    """Return the lower-case DOI without resolver prefixes, or None."""
+    text = (value or "").strip().lower()
+    for prefix in ("https://doi.org/", "http://doi.org/", "https://dx.doi.org/",
+                   "http://dx.doi.org/", "doi:"):
+        if text.startswith(prefix):
+            text = text[len(prefix):]
+            break
+    text = text.strip()
+    return text if DOI_PATTERN.fullmatch(text) else None
+
+
+def bucket_for(text, start, end):
+    """Classify a verifiable publication date against an inclusive window."""
+    try:
+        if len(text) != 10:
+            return "unknown"
+        day = date.fromisoformat(text)
+    except (TypeError, ValueError):
+        return "unknown"
+    if day < start:
+        return "historical"
+    return "after" if day > end else "window"
+
+
+class Store:
+    def __init__(self, path):
+        self.path = path
+        self.topic_id = 1
+        db = sqlite3.connect(self.path)
+        db.row_factory = sqlite3.Row
+        try:
+            db.execute("PRAGMA journal_mode=WAL")
+            db.execute("PRAGMA foreign_keys=ON")
+            self.migrate_schema(db)
+        finally:
+            db.close()
+
+    def for_topic(self, topic_id):
+        if topic_id not in TOPIC_IDS:
+            raise ValueError("找不到此主题。")
+        if self.topic_id == topic_id:
+            return self
+        scoped = copy(self)
+        scoped.topic_id = topic_id
+        return scoped
+
+    @classmethod
+    def migrate_schema(cls, db):
+        """Initialize or migrate an idle SQLite connection using sqlite3.Row."""
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            if version > SCHEMA_VERSION:
+                raise ValueError("此收件箱需要较新版本。")
+            legacy = db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='paper'").fetchone()
+            if legacy:
+                db.execute("ALTER TABLE paper RENAME TO paper_legacy")
+                if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='discovery'").fetchone():
+                    db.execute("ALTER TABLE discovery RENAME TO discovery_legacy")
+            had_memberships = db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='topic_work'").fetchone()
+            topic_columns = {row["name"] for row in db.execute("PRAGMA table_info(topic)")}
+            # Replace the legacy singleton admission index. Admission is also
+            # checked across all revisions of a topic under BEGIN IMMEDIATE.
+            if version < 7:
+                db.execute("DROP INDEX IF EXISTS one_active_run")
+                if db.execute("""SELECT 1 FROM sqlite_master WHERE type='table'
+                                 AND name='citation_schedule'""").fetchone():
+                    db.execute("ALTER TABLE citation_schedule RENAME TO citation_schedule_legacy")
+            if version < 8:
+                # Admission still checks every revision of the selected topic.
+                db.execute("DROP INDEX IF EXISTS one_active_citation_run")
+            for statement in SCHEMA:
+                db.execute(statement)
+            if legacy:
+                cls._migrate_legacy(db)
+            if "doi" not in {row["name"] for row in db.execute("PRAGMA table_info(staging)")}:
+                db.execute("ALTER TABLE staging ADD COLUMN doi TEXT")
+            work_columns = {row["name"] for row in db.execute("PRAGMA table_info(work)")}
+            if "reading_conflict" not in work_columns:
+                db.execute("ALTER TABLE work ADD COLUMN reading_conflict INTEGER NOT NULL DEFAULT 0")
+            if "first_observation_unknown" not in work_columns:
+                db.execute("ALTER TABLE work ADD COLUMN first_observation_unknown INTEGER NOT NULL DEFAULT 0")
+                # Empty created_at also identifies unrecoverable PMID imports from v4.
+                db.execute(f"""UPDATE work SET first_observation_unknown=1
+                               WHERE created_at='' OR {OBSERVATION_FROM_PATHS} IS NULL""")
+            additions = {
+                "topic": {"topic_id": "INTEGER NOT NULL DEFAULT 1 CHECK (topic_id IN (1, 2))"},
+                "work": {"first_topic_run": "INTEGER REFERENCES run",
+                         "first_tracking_run": "INTEGER REFERENCES citation_run"},
+                "reading_event": {"topic_id": "INTEGER NOT NULL DEFAULT 1 CHECK (topic_id IN (1, 2))"},
+                "citation_run": {"scheduled_at": "TEXT", "started_at": "TEXT"},
+                "citation_task": {"tracking_reason": "TEXT NOT NULL DEFAULT ''"},
+            }
+            for table, columns in additions.items():
+                existing = {row["name"] for row in db.execute(f"PRAGMA table_info({table})")}
+                for column, definition in columns.items():
+                    if column not in existing:
+                        db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+            if version < 7 and db.execute("""SELECT 1 FROM sqlite_master WHERE type='table'
+                                              AND name='citation_schedule_legacy'""").fetchone():
+                db.execute("INSERT INTO citation_schedule SELECT * FROM citation_schedule_legacy")
+                db.execute("DROP TABLE citation_schedule_legacy")
+            if not had_memberships or "topic_id" not in topic_columns:
+                db.execute("INSERT OR IGNORE INTO topic_work " + LEGACY_MEMBERSHIPS)
+            db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+
+    @staticmethod
+    def _migrate_legacy(db):
+        """Copy the PR #12 PMID library into works, keeping decisions and paths."""
+        mapping = {}
+        for row in db.execute("SELECT * FROM paper_legacy").fetchall():
+            work_id = db.execute(
+                """INSERT INTO work(title,date,date_basis,sort_date,journal,url,decision)
+                   VALUES (?,?,'pubmed:pubdate',?,?,?,?)""",
+                (row["title"], row["date"], row["sort_date"], row["journal"],
+                 PUBMED_URL.format(row["pmid"]), row["decision"]),
+            ).lastrowid
+            db.execute("INSERT INTO identifier(kind,value,work_id) VALUES ('pmid',?,?)",
+                       (row["pmid"], work_id))
+            mapping[row["pmid"]] = work_id
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='discovery_legacy'").fetchone():
+            for row in db.execute("SELECT * FROM discovery_legacy").fetchall():
+                db.execute("INSERT INTO discovery(run_id,work_id) VALUES (?,?)",
+                           (row["run_id"], mapping[row["pmid"]]))
+            db.execute("DROP TABLE discovery_legacy")
+        db.execute(
+            """UPDATE work SET created_at=coalesce(
+                   (SELECT min(run.finished_at) FROM discovery JOIN run ON run.id=discovery.run_id
+                    WHERE discovery.work_id=work.id), '')""",
+        )
+        db.execute("DROP TABLE paper_legacy")
+
+    @contextmanager
+    def connection(self, *, write=False):
+        db = sqlite3.connect(self.path)
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys=ON")
+        try:
+            with db:
+                db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+                yield db
+        finally:
+            db.close()
+
+    def topic(self, db):
+        return db.execute("SELECT * FROM topic WHERE topic_id=? ORDER BY version DESC LIMIT 1",
+                          (self.topic_id,)).fetchone()
+
+    def save(self, fields, expected_version=None):
+        values = validate_topic(fields)
+        with self.connection(write=True) as db:
+            current = self.topic(db)
+            version = current["version"] if current else 0
+            if expected_version is not None and expected_version != version:
+                raise ValueError("主题已在另一个页面更新，请重新打开后保存。")
+            if current and values == tuple(current[field] for field in FIELDS):
+                return version
+            new_version = db.execute(
+                "INSERT INTO topic (name,scope,criteria,query,start,end,topic_id) VALUES (?,?,?,?,?,?,?)",
+                (*values, self.topic_id),
+            ).lastrowid
+            if current:
+                db.execute(
+                    """INSERT INTO seed(version,pmid,doi,title,direction,reason,url,tracking,tracking_reason)
+                       SELECT ?,pmid,doi,title,direction,reason,url,tracking,tracking_reason
+                       FROM seed WHERE version=?""", (new_version, current["version"]),
+                )
+            return new_version
+
+    def add_seed(self, fields, *, expected_version=None):
+        """Save a seed under the active topic revision."""
+        pmid = (fields.get("pmid") or "").strip()
+        raw_doi = (fields.get("doi") or "").strip()
+        doi = normalize_doi(raw_doi)
+        title = (fields.get("title") or "").strip()
+        direction = (fields.get("direction") or "").strip()
+        reason = (fields.get("reason") or "").strip()
+        url = (fields.get("url") or "").strip()
+        tracking = str(fields.get("tracking", "")).lower() in ("1", "on", "true", "yes")
+        tracking_reason = (fields.get("tracking_reason") or "").strip()
+        if not pmid and not doi:
+            raise ValueError("请填写种子的 PMID 或 DOI。")
+        if pmid and not pmid.isdigit():
+            raise ValueError("PMID 必须是数字。")
+        if raw_doi and not doi:
+            raise ValueError("DOI 格式无效。")
+        if not title or not direction or not reason:
+            raise ValueError("请填写种子题名、研究方向和入选理由。")
+        if len(title.encode()) > 600 or len(direction.encode()) > 600 or len(reason.encode()) > 2000:
+            raise ValueError("种子字段超出长度限制。")
+        if tracking and not tracking_reason:
+            raise ValueError("标记长期跟踪时请填写跟踪理由。")
+        if len(tracking_reason.encode()) > 2000:
+            raise ValueError("跟踪理由超出长度限制。")
+        if url and not url.lower().startswith(("http://", "https://")):
+            raise ValueError("来源链接必须是 http 或 https 地址。")
+        if not url:
+            url = PUBMED_URL.format(pmid) if pmid else f"https://doi.org/{doi}"
+        with self.connection(write=True) as db:
+            topic = self.topic(db)
+            if not topic:
+                raise ValueError("请先保存主题。")
+            if expected_version is not None and topic["version"] != expected_version:
+                raise ValueError("主题版本已更新，请重新打开后添加种子。")
+            try:
+                seed_id = db.execute(
+                    """INSERT INTO seed(version,pmid,doi,title,direction,reason,url,tracking,tracking_reason)
+                       VALUES (?,?,?,?,?,?,?,?,?)""",
+                    (topic["version"], pmid or None, doi, title, direction, reason, url,
+                     int(tracking), tracking_reason),
+                ).lastrowid
+            except sqlite3.IntegrityError:
+                raise ValueError("该种子已在当前主题版本中。") from None
+            return seed_id
+
+    def work_id(self, pmid):
+        with self.connection() as db:
+            row = db.execute("SELECT work_id FROM identifier WHERE kind='pmid' AND value=?",
+                             (str(pmid),)).fetchone()
+            return row["work_id"] if row else None
+
+    def seeds(self, version=None):
+        with self.connection() as db:
+            topic = self.topic(db)
+            if version is None:
+                version = topic["version"] if topic else None
+            if version is None:
+                return []
+            return db.execute("SELECT * FROM seed WHERE version=? ORDER BY id", (version,)).fetchall()
+
+    def set_tracking(self, seed_id, version, enabled, reason=""):
+        reason = reason.strip()
+        with self.connection(write=True) as db:
+            topic = self.topic(db)
+            if not topic or topic["version"] != version:
+                raise ValueError("主题版本已更新，请重新打开后设置跟踪。")
+            seed = db.execute("SELECT * FROM seed WHERE id=? AND version=?", (seed_id, version)).fetchone()
+            if seed is None:
+                raise ValueError("找不到当前版本中的课题种子。")
+            if enabled:
+                reason = reason or seed["tracking_reason"]
+                if not reason or len(reason.encode()) > 2000:
+                    raise ValueError("长期跟踪需要 1 至 2000 字节的跟踪理由。")
+            else:
+                reason = seed["tracking_reason"]
+            db.execute("UPDATE seed SET tracking=?,tracking_reason=? WHERE id=?",
+                       (int(enabled), reason, seed_id))
+
+    def _active_run(self, db):
+        return db.execute("""SELECT 1 FROM run JOIN topic USING(version)
+                             WHERE topic_id=? AND state IN ('queued','running')""", (self.topic_id,)).fetchone()
+
+    def enqueue(self, kind, *, today=None, expected_version=None, manual=False):
+        with self.connection(write=True) as db:
+            topic = self.topic(db)
+            if expected_version is not None and (not topic or expected_version != topic["version"]):
+                raise ValueError("主题配置已更新，请重新打开后开始回溯。")
+            if self._active_run(db):
+                if kind == "incremental" and not manual:
+                    return None
+                raise ValueError("已有采集任务正在运行。")
+            if not topic:
+                if kind == "incremental" and not manual:
+                    return None
+                raise ValueError("请先保存主题。")
+            version = topic["version"]
+            start = date.fromisoformat(topic["start"])
+            end = date.fromisoformat(topic["end"]) + ONE_DAY
+            if kind == "incremental":
+                point = db.execute("SELECT end FROM checkpoint WHERE version=?", (version,)).fetchone()
+                if not point:
+                    if manual:
+                        raise ValueError("请先完成当前版本的回溯，建立增量水位。")
+                    return None
+                watermark = date.fromisoformat(point["end"])
+                end = today or datetime.now(UTC).date()
+                if end <= watermark:
+                    if manual:
+                        raise ValueError("当前水位已覆盖最近一个结束的 UTC 日。")
+                    return None
+                start = max(start, watermark - timedelta(days=min(7, (watermark - start).days)))
+                if db.execute("""SELECT 1 FROM run WHERE version=? AND kind=? AND start=? AND end=?
+                                 AND state='failed'""", (version, kind, str(start), str(end))).fetchone():
+                    if manual:
+                        raise ValueError("请从采集记录继续该失败窗口。")
+                    return None
+            return db.execute(
+                "INSERT INTO run(version,kind,start,end,state) VALUES (?,?,?,?,'queued')",
+                (version, kind, str(start), str(end)),
+            ).lastrowid
+
+    def retry(self, run_id):
+        with self.connection(write=True) as db:
+            if self._active_run(db):
+                raise ValueError("已有采集任务正在运行。")
+            if not db.execute(
+                """UPDATE run SET state='queued', error=NULL, finished_at=NULL
+                   WHERE id=? AND state='failed' AND version IN (SELECT version FROM topic WHERE topic_id=?)""",
+                (run_id, self.topic_id),
+            ).rowcount:
+                raise ValueError("找不到可继续的采集任务。")
+
+    def claim(self, *, topic_id=None):
+        with self.connection(write=True) as db:
+            row = db.execute(
+                """SELECT run.*, topic.query, topic.topic_id FROM run JOIN topic USING(version)
+                   WHERE state IN ('queued','running') AND (? IS NULL OR topic_id=?)
+                   ORDER BY state='running' DESC,id LIMIT 1""", (topic_id, topic_id),
+            ).fetchone()
+            if row:
+                db.execute("UPDATE run SET state='running' WHERE id=?", (row["id"],))
+            return row
+
+    def snapshot(self, run_id, pmids, sha):
+        with self.connection(write=True) as db:
+            db.execute("UPDATE run SET pmids=?,search_sha=? WHERE id=?", (json.dumps(pmids), sha, run_id))
+
+    def stage(self, run_id, offset, papers, sha):
+        with self.connection(write=True) as db:
+            db.executemany("INSERT INTO staging(run_id,pmid,title,date,sort_date,journal,doi) VALUES (?,?,?,?,?,?,?)", (
+                (run_id, p.pmid, p.title, p.date, p.sort_date, p.journal, normalize_doi(p.doi)) for p in papers
+            ))
+            db.execute("INSERT INTO batch VALUES (?,?,?)", (run_id, offset, sha))
+            db.execute("UPDATE run SET next_offset=? WHERE id=?", (offset + len(papers), run_id))
+
+    @staticmethod
+    def _identifiers(db, work_id):
+        return {row["kind"]: row["value"] for row in db.execute(
+            "SELECT kind,value FROM identifier WHERE work_id=?", (work_id,))}
+
+    @staticmethod
+    def _find_work(db, kind, value):
+        return db.execute(
+            """SELECT work.* FROM identifier JOIN work ON work.id=identifier.work_id
+               WHERE identifier.kind=? AND identifier.value=?""", (kind, value),
+        ).fetchone()
+
+    def _new_work(self, db, record):
+        work_id = db.execute(
+            """INSERT INTO work(id,title,date,date_basis,sort_date,journal,url)
+               VALUES ((SELECT coalesce(max(id),0)+1 FROM
+                   (SELECT id FROM work UNION ALL SELECT old_id AS id FROM work_alias)),?,?,?,?,?,?)""",
+            (record.title, record.date, record.date_basis, record.sort_date,
+             record.journal, record.url),
+        ).lastrowid
+        for kind, value in (("pmid", record.pmid), ("doi", record.doi),
+                            ("source", self._source_value(record))):
+            if value:
+                db.execute("INSERT INTO identifier(kind,value,work_id) VALUES (?,?,?)",
+                           (kind, value, work_id))
+        return work_id
+
+    @staticmethod
+    def _source_value(record):
+        return f"{record.source}:{record.source_key}" if record.source_key else None
+
+    @staticmethod
+    def _merge_metadata(db, work, record):
+        date_value, basis = work["date"], work["date_basis"]
+        if record.date and (not date_value or (len(record.date) == 10 and len(date_value) != 10)):
+            date_value, basis = record.date, record.date_basis
+        sort_date = work["sort_date"]
+        if len(date_value) == 10:
+            sort_date = date_value
+        db.execute(
+            """UPDATE work SET title=?,date=?,date_basis=?,sort_date=?,journal=?,url=? WHERE id=?""",
+            (work["title"] or record.title, date_value, basis, sort_date,
+             work["journal"] or record.journal, work["url"] or record.url, work["id"]),
+        )
+
+    @staticmethod
+    def _attach(db, topic_id, work_id, *, topic_run=None, tracking_run=None):
+        db.execute("""INSERT OR IGNORE INTO topic_work(topic_id,work_id,first_topic_run,first_tracking_run)
+                      VALUES (?,?,?,?)""", (topic_id, work_id, topic_run, tracking_run))
+
+    def _membership(self, db, work_id):
+        row = db.execute("SELECT * FROM topic_work WHERE topic_id=? AND work_id=?",
+                         (self.topic_id, work_id)).fetchone()
+        if row is None:
+            raise ValueError("这篇文献尚未进入当前主题。")
+        return row
+
+    @staticmethod
+    def _sync_legacy_a(db, work_id):
+        # Keep the single-topic export fields available to existing consumers.
+        db.execute("""UPDATE work SET (decision,reading_conflict,first_topic_run,first_tracking_run,
+                         first_observation_unknown)=(SELECT decision,reading_conflict,first_topic_run,
+                         first_tracking_run,observation_unknown FROM topic_work WHERE topic_id=1 AND work_id=?)
+                      WHERE id=? AND EXISTS (SELECT 1 FROM topic_work WHERE topic_id=1 AND work_id=?)""",
+                   (work_id, work_id, work_id))
+
+    @staticmethod
+    def _merge_memberships(db, target_id, other_id):
+        memberships = db.execute(
+            "SELECT * FROM topic_work WHERE work_id IN (?,?) ORDER BY topic_id,work_id",
+            (target_id, other_id),
+        ).fetchall()
+        observed = {(row["topic_id"], row["work_id"]): row["observed"] for row in db.execute(
+            f"SELECT * FROM ({TOPIC_OBSERVATIONS}) WHERE work_id IN (?,?)", (target_id, other_id))}
+        for topic_id in TOPIC_IDS:
+            by_work = {row["work_id"]: row for row in memberships if row["topic_id"] == topic_id}
+            for row in by_work.values():
+                Store._remember_reading(db, row)
+            other = by_work.get(other_id)
+            if other is None:
+                continue
+            target = by_work.get(target_id)
+            if target is None:
+                db.execute("UPDATE topic_work SET work_id=? WHERE topic_id=? AND work_id=?",
+                           (target_id, topic_id, other_id))
+                continue
+            decided = {row[0] for row in db.execute(
+                "SELECT DISTINCT work_id FROM reading_event WHERE topic_id=? AND work_id IN (?,?)",
+                (topic_id, target_id, other_id))}
+            decision = target["decision"] if target_id in decided else other["decision"]
+            conflict = target["reading_conflict"] or other["reading_conflict"] or (
+                len(decided) == 2 and target["decision"] != other["decision"])
+            target_time = observed.get((topic_id, target_id))
+            other_time = observed.get((topic_id, other_id))
+            first = other if other_time and target_time and other_time < target_time else target
+            db.execute("""UPDATE topic_work SET decision=?,reading_conflict=?,first_topic_run=?,
+                              first_tracking_run=?,observation_unknown=? WHERE topic_id=? AND work_id=?""",
+                       (decision, conflict, first["first_topic_run"], first["first_tracking_run"],
+                        target["observation_unknown"] or other["observation_unknown"], topic_id, target_id))
+            db.execute("DELETE FROM topic_work WHERE topic_id=? AND work_id=?", (topic_id, other_id))
+        Store._sync_legacy_a(db, target_id)
+
+    @staticmethod
+    def _merge_works(db, target_id, other_id):
+        """Fold one compatible work into another, keeping paths and decisions."""
+        target = db.execute("SELECT * FROM work WHERE id=?", (target_id,)).fetchone()
+        other = db.execute("SELECT * FROM work WHERE id=?", (other_id,)).fetchone()
+        Store._merge_memberships(db, target_id, other_id)
+        for table in ("reading_event", "triage_revision", "triage_result"):
+            db.execute(f"UPDATE OR IGNORE {table} SET work_id=? WHERE work_id=?", (target_id, other_id))
+            db.execute(f"DELETE FROM {table} WHERE work_id=?", (other_id,))
+        Store._merge_zotero(db, target_id, other_id)
+        db.execute("UPDATE work_alias SET work_id=? WHERE work_id=?", (target_id, other_id))
+        db.execute("INSERT INTO work_alias VALUES (?,?)", (other_id, target_id))
+        db.execute("UPDATE identifier SET work_id=? WHERE work_id=?", (target_id, other_id))
+        for table in ("discovery", "citation_path"):
+            db.execute(f"UPDATE OR IGNORE {table} SET work_id=? WHERE work_id=?", (target_id, other_id))
+            db.execute(f"DELETE FROM {table} WHERE work_id=?", (other_id,))
+        date_value, date_basis, sort_date = target["date"], target["date_basis"], target["sort_date"]
+        if other["date"] and (not date_value or (len(other["date"]) == 10 and len(date_value) != 10)):
+            date_value, date_basis = other["date"], other["date_basis"]
+            sort_date = other["sort_date"] or date_value
+        db.execute(
+            """UPDATE work SET title=?,date=?,date_basis=?,sort_date=?,journal=?,url=? WHERE id=?""",
+            (target["title"] or other["title"], date_value, date_basis, sort_date,
+             target["journal"] or other["journal"], target["url"] or other["url"], target_id),
+        )
+        note = target["identity_note"]
+        if other["identity"] == "review" and other["identity_note"]:
+            note = (note + " " if note else "") + other["identity_note"]
+        db.execute("UPDATE work SET identity=?,identity_note=? WHERE id=?",
+                   ("review" if other["identity"] == "review" else target["identity"], note, target_id))
+        for column, key in (("work_a", other_id), ("work_b", other_id)):
+            db.execute(f"UPDATE OR IGNORE identity_conflict SET {column}=? WHERE {column}=?", (target_id, other_id))
+        db.execute("DELETE FROM identity_conflict WHERE work_a=? OR work_b=?", (other_id, other_id))
+        db.execute("DELETE FROM work WHERE id=?", (other_id,))
+
+    def _resolve(self, db, record, run_id=None):
+        """Return the work IDs reached by this record and whether a work was created."""
+        source_value = self._source_value(record)
+        candidates = []
+        for kind, value in (("pmid", record.pmid), ("doi", record.doi), ("source", source_value)):
+            if value:
+                work = self._find_work(db, kind, value)
+                if work and work["id"] not in [candidate["id"] for candidate in candidates]:
+                    candidates.append(work)
+        if not candidates:
+            work_id = self._new_work(db, record)
+            return [work_id], True
+
+        pmids, dois = set(), set()
+        for candidate in candidates:
+            ids = self._identifiers(db, candidate["id"])
+            if ids.get("pmid"):
+                pmids.add(ids["pmid"])
+            if ids.get("doi"):
+                dois.add(ids["doi"])
+        if record.pmid:
+            pmids.add(record.pmid)
+        if record.doi:
+            dois.add(record.doi)
+
+        if len(pmids) > 1 or len(dois) > 1:
+            by_source = self._find_work(db, "source", source_value) if source_value else None
+            by_pmid = self._find_work(db, "pmid", record.pmid) if record.pmid else None
+            by_doi = self._find_work(db, "doi", record.doi) if record.doi else None
+            target = by_source or by_pmid or by_doi or candidates[0]
+            detail = (f"PMID {sorted(pmids)} / DOI {sorted(dois)} 指向不同记录，未合并")
+            candidate_ids = [candidate["id"] for candidate in candidates]
+            peers = [candidate_id for candidate_id in candidate_ids if candidate_id != target["id"]]
+            # A disagreement with one existing work also counts as a conflict.
+            for other_id in (peers or [target["id"]]) if run_id is not None else ():
+                low, high = sorted((target["id"], other_id))
+                db.execute(
+                    """INSERT OR IGNORE INTO identity_conflict(run_id,work_a,work_b,detail)
+                       VALUES (?,?,?,?)""", (run_id, low, high, detail),
+                )
+            for candidate in candidates:
+                db.execute(
+                    "UPDATE work SET identity='review', identity_note=? WHERE id=?",
+                    (detail, candidate["id"]),
+                )
+            if source_value and not db.execute("SELECT 1 FROM identifier WHERE kind='source' AND value=?",
+                              (source_value,)).fetchone():
+                db.execute("INSERT INTO identifier(kind,value,work_id) VALUES ('source',?,?)",
+                           (source_value, target["id"]))
+            return candidate_ids, False
+
+        target_id = min(candidate["id"] for candidate in candidates)
+        for candidate in candidates:
+            if candidate["id"] != target_id:
+                self._merge_works(db, target_id, candidate["id"])
+        for kind, value in (("pmid", record.pmid), ("doi", record.doi), ("source", source_value)):
+            if value and not db.execute(
+                "SELECT 1 FROM identifier WHERE kind=? AND value=?", (kind, value),
+            ).fetchone():
+                db.execute("INSERT INTO identifier(kind,value,work_id) VALUES (?,?,?)",
+                           (kind, value, target_id))
+        if record.source != "pubmed":
+            self._merge_metadata(db, db.execute("SELECT * FROM work WHERE id=?", (target_id,)).fetchone(), record)
+        return [target_id], False
+
+    def complete(self, run_id):
+        with self.connection(write=True) as db:
+            job = db.execute("SELECT run.*,topic.topic_id FROM run JOIN topic USING(version) WHERE run.id=?",
+                             (run_id,)).fetchone()
+            if job["state"] == "complete":
+                return
+            if job["state"] != "running":
+                raise ValueError("采集任务尚未运行。")
+            pmids = json.loads(job["pmids"])
+            # Resolving conflicting identifiers can depend on which PMID is published first.
+            staged = db.execute("SELECT * FROM staging WHERE run_id=? ORDER BY pmid", (run_id,)).fetchall()
+            offsets = db.execute("SELECT offset FROM batch WHERE run_id=?", (run_id,)).fetchall()
+            if (job["next_offset"] != len(pmids) or {s["pmid"] for s in staged} != set(pmids)
+                    or {row["offset"] for row in offsets} != set(range(0, len(pmids), BATCH_SIZE))):
+                raise RuntimeError("书目批次尚未完整。")
+            changed = 0
+            for row in staged:
+                basis = "pubmed:pubdate"
+                record = SimpleNamespace(**{**dict(row), "source": "pubmed", "source_key": None,
+                                            "date_basis": basis, "url": PUBMED_URL.format(row["pmid"])})
+                linked, _ = self._resolve(db, record)
+                work = self._find_work(db, "pmid", row["pmid"])
+                if work is None:
+                    # The DOI pointed to a work with another PMID. Preserve the
+                    # search hit under its own PMID and expose the conflicting IDs.
+                    note, = db.execute("SELECT identity_note FROM work WHERE id=?", (linked[0],)).fetchone()
+                    record.doi = None
+                    work_id = self._new_work(db, record)
+                    db.execute("UPDATE work SET identity='review',identity_note=? WHERE id=?", (note, work_id))
+                else:
+                    work_id = work["id"]
+                    if (work["title"], work["date"], work["sort_date"], work["journal"]) != (
+                            row["title"], row["date"], row["sort_date"], row["journal"]):
+                        changed += 1
+                        date_value, date_basis = row["date"], basis
+                        if len(work["date"]) == 10 and len(row["date"]) != 10:
+                            date_value, date_basis = work["date"], work["date_basis"]
+                        db.execute(
+                            """UPDATE work SET title=?,date=?,sort_date=?,journal=?,date_basis=?,
+                               url=? WHERE id=?""",
+                            (row["title"], date_value, work["sort_date"] if date_basis != basis else row["sort_date"],
+                             row["journal"], date_basis,
+                             PUBMED_URL.format(row["pmid"]), work_id),
+                        )
+                self._attach(db, job["topic_id"], work_id, topic_run=run_id)
+                db.execute("INSERT OR IGNORE INTO discovery(run_id,work_id) VALUES (?,?)", (run_id, work_id))
+            added = db.execute("SELECT count(*) FROM topic_work WHERE first_topic_run=?", (run_id,)).fetchone()[0]
+            if job["topic_id"] == 1:
+                db.execute("UPDATE work SET first_topic_run=? WHERE id IN "
+                           "(SELECT work_id FROM topic_work WHERE first_topic_run=?)", (run_id, run_id))
+            db.execute("DELETE FROM staging WHERE run_id=?", (run_id,))
+            db.execute(
+                """INSERT INTO checkpoint VALUES (?,?)
+                   ON CONFLICT(version) DO UPDATE SET end=max(checkpoint.end,excluded.end)""",
+                (job["version"], job["end"]),
+            )
+            db.execute(
+                """UPDATE run SET state='complete', finished_at=CURRENT_TIMESTAMP, new_count=?,changed_count=?
+                   WHERE id=?""", (added, changed, run_id),
+            )
+
+    def fail(self, run_id, message):
+        with self.connection(write=True) as db:
+            db.execute(
+                """UPDATE run SET state='failed', finished_at=CURRENT_TIMESTAMP,error=?
+                   WHERE id=? AND state='running'""", (message, run_id),
+            )
+
+    @staticmethod
+    def _work(db, work_id):
+        work = db.execute("SELECT * FROM work WHERE id=? OR id=(SELECT work_id FROM work_alias WHERE old_id=?)",
+                          (work_id, work_id)).fetchone()
+        if work is None:
+            raise ValueError("找不到这篇文献。")
+        return work
+
+    @staticmethod
+    def _remember_reading(db, membership):
+        work_id, topic_id = membership["work_id"], membership["topic_id"]
+        if membership["decision"] != "pending" and not db.execute(
+                "SELECT 1 FROM reading_event WHERE topic_id=? AND work_id=?", (topic_id, work_id)).fetchone():
+            db.execute("INSERT INTO reading_event(work_id,origin_id,decision,topic_id) VALUES (?,?,?,?)",
+                       (work_id, work_id, membership["decision"], topic_id))
+
+    @staticmethod
+    def is_included(db, work_id, *, resolved=False):
+        return db.execute("""SELECT 1 FROM topic_work WHERE work_id=? AND decision='included'
+                             AND (NOT ? OR NOT reading_conflict)""", (work_id, resolved)).fetchone() is not None
+
+    def decide(self, work_id, decision, *, zotero_library=None):
+        if decision not in ("pending", "included", "skipped"):
+            raise ValueError("无效筛选决定。")
+        with self.connection(write=True) as db:
+            work = self._work(db, int(work_id))
+            membership = self._membership(db, work["id"])
+            if membership["decision"] == decision and not membership["reading_conflict"]:
+                return
+            was_included = self.is_included(db, work["id"], resolved=True)
+            self._remember_reading(db, membership)
+            db.execute("INSERT INTO reading_event(work_id,origin_id,decision,topic_id) VALUES (?,?,?,?)",
+                       (work["id"], int(work_id), decision, self.topic_id))
+            db.execute("UPDATE topic_work SET decision=?,reading_conflict=0 WHERE topic_id=? AND work_id=?",
+                       (decision, self.topic_id, work["id"]))
+            if self.topic_id == 1:
+                self._sync_legacy_a(db, work["id"])
+            if decision == "included" and zotero_library:
+                if not was_included or not db.execute(
+                        "SELECT 1 FROM zotero_sync WHERE work_id=? AND library=? AND state!='paused'",
+                        (work["id"], zotero_library)).fetchone():
+                    self._queue_zotero(db, work["id"], zotero_library, False)
+            elif not self.is_included(db, work["id"]):
+                db.execute("""UPDATE zotero_sync SET state='paused', revision=revision+1, fetch_pdf=0
+                              WHERE work_id=? AND state!='paused'""", (work["id"],))
+
+    @staticmethod
+    def _merge_zotero(db, target_id, other_id):
+        for row in db.execute("SELECT * FROM zotero_sync WHERE work_id=?", (other_id,)).fetchall():
+            current = db.execute("SELECT * FROM zotero_sync WHERE work_id=? AND library=?",
+                                 (target_id, row["library"])).fetchone()
+            if current is None:
+                db.execute("""UPDATE zotero_sync SET work_id=?, state='queued', revision=revision+1
+                              WHERE work_id=? AND library=?""", (target_id, other_id, row["library"]))
+                continue
+            binding = current["item_key"] or row["item_key"]
+            conflict = current["conflicting_key"] or row["conflicting_key"]
+            if current["item_key"] and row["item_key"] and current["item_key"] != row["item_key"]:
+                conflict = conflict or row["item_key"]
+            db.execute("""UPDATE zotero_sync SET state=?, revision=revision+1, item_key=?, conflicting_key=?,
+                              item_url=NULL, attachment_key=NULL, checked_at=NULL, detail=?, fetch_pdf=?
+                          WHERE work_id=? AND library=?""",
+                       ("review" if conflict else "queued", binding, conflict,
+                        "请在 Zotero 核对原条目，再补同步。" if conflict else "",
+                        0 if conflict else max(current["fetch_pdf"], row["fetch_pdf"]),
+                        target_id, row["library"]))
+            db.execute("DELETE FROM zotero_sync WHERE work_id=? AND library=?", (other_id, row["library"]))
+
+    @staticmethod
+    def _queue_zotero(db, work_id, library, fetch_pdf):
+        db.execute("""INSERT INTO zotero_sync(work_id,library,fetch_pdf) VALUES (?,?,?)
+                      ON CONFLICT(work_id,library) DO UPDATE SET state='queued', revision=revision+1,
+                        fetch_pdf=max(zotero_sync.fetch_pdf,excluded.fetch_pdf)
+                      WHERE state<>'queued' OR excluded.fetch_pdf>zotero_sync.fetch_pdf""",
+                   (work_id, library, int(fetch_pdf)))
+
+    def queue_zotero(self, work_id, library, *, fetch_pdf=False):
+        with self.connection(write=True) as db:
+            work = self._work(db, work_id)
+            membership = self._membership(db, work["id"])
+            if membership["decision"] != "included":
+                raise ValueError("请先收录这篇文献。")
+            if work["identity"] == "review" or membership["reading_conflict"]:
+                raise ValueError("请先核对文献身份和阅读决定。")
+            self._queue_zotero(db, work["id"], library, fetch_pdf)
+
+    def revise_triage(self, work_id, version, tier, reason):
+        reason = reason.strip()
+        if tier != "auto" and (tier not in TIERS or not reason or len(reason.encode()) > 1200):
+            raise ValueError("修订需要阅读建议和 1 至 1200 字节的理由。")
+        with self.connection(write=True) as db:
+            current = self.topic(db)
+            if current is None or current["version"] != version:
+                raise ValueError("主题版本已更新，请重新打开后修订。")
+            work = self._work(db, int(work_id))
+            self._membership(db, work["id"])
+            revisions = """work_id=? AND version IN (SELECT version FROM topic WHERE topic_id=?)"""
+            active = db.execute(f"SELECT tier,reason FROM triage_revision WHERE {revisions} AND active",
+                                (work["id"], self.topic_id)).fetchall()
+            if active and {(row["tier"], row["reason"]) for row in active} == {(tier, reason)}:
+                return
+            db.execute(f"UPDATE triage_revision SET active=0 WHERE {revisions}", (work["id"], self.topic_id))
+            if tier != "auto":
+                db.execute(
+                    "INSERT INTO triage_revision(work_id,origin_id,version,tier,reason) VALUES (?,?,?,?,?)",
+                    (work["id"], int(work_id), version, tier, reason),
+                )
+
+    def _active_citation_run(self, db, *, scheduled=None):
+        return db.execute(
+            """SELECT 1 FROM citation_run JOIN topic USING(version)
+               WHERE topic_id=? AND state IN ('queued','running')
+               AND (? IS NULL OR (scheduled_at IS NOT NULL)=?)""", (self.topic_id, scheduled, scheduled),
+        ).fetchone()
+
+    def enqueue_citation(self, *, expected_version=None):
+        with self.connection(write=True) as db:
+            topic = self.topic(db)
+            if expected_version is not None and (not topic or expected_version != topic["version"]):
+                raise ValueError("主题配置已更新，请重新打开后开始采集。")
+            if not topic:
+                raise ValueError("请先保存主题。")
+            if self._active_run(db) or self._active_citation_run(db):
+                raise ValueError("已有采集任务正在运行。")
+            seeds = db.execute("SELECT * FROM seed WHERE version=? ORDER BY id", (topic["version"],)).fetchall()
+            if not seeds:
+                raise ValueError("请先保存课题种子。")
+            return self._enqueue_citation(db, topic, seeds)
+
+    @staticmethod
+    def _enqueue_citation(db, topic, seeds, *, scheduled_at=None):
+        directions = ("forward",) if scheduled_at else DIRECTIONS
+        run_id = db.execute(
+            """INSERT INTO citation_run(version,start,end,state,scheduled_at)
+               VALUES (?,?,?,'queued',?)""",
+            (topic["version"], topic["start"], topic["end"], scheduled_at),
+        ).lastrowid
+        db.executemany(
+            """INSERT INTO citation_task(run_id,seed_id,source,direction,state,tracking_reason)
+               VALUES (?,?,?,?,'queued',?)""",
+            ((run_id, seed["id"], source, direction, seed["tracking_reason"] if scheduled_at else "")
+             for seed in seeds for source in SOURCES for direction in directions),
+        )
+        return run_id
+
+    def schedule_tracking(self, interval, *, now=None):
+        """Admit one due round and return the next deadline as a UTC Unix timestamp."""
+        tick = datetime.now(UTC).timestamp() if now is None else now
+        with self.connection(write=True) as db:
+            topic = self.topic(db)
+            if not topic:
+                return tick + 1
+            schedule = db.execute("SELECT interval_seconds,next_due FROM citation_schedule WHERE id=?",
+                                  (self.topic_id,)).fetchone()
+            # A cadence change may move a future deadline, but an overdue round
+            # keeps its original slot until admitted in the same transaction.
+            if not schedule or (tick < schedule["next_due"] and schedule["interval_seconds"] != interval):
+                deadline = tick + interval
+                db.execute(
+                    """INSERT INTO citation_schedule VALUES (?,?,?)
+                       ON CONFLICT(id) DO UPDATE SET interval_seconds=excluded.interval_seconds,
+                                                     next_due=excluded.next_due""",
+                    (self.topic_id, interval, deadline),
+                )
+                return deadline
+            deadline = schedule["next_due"]
+            if tick < deadline or self._active_citation_run(db):
+                return deadline
+            seeds = db.execute(
+                "SELECT * FROM seed WHERE version=? AND tracking=1 ORDER BY id", (topic["version"],),
+            ).fetchall()
+            if seeds:
+                scheduled_at = datetime.fromtimestamp(deadline, UTC).isoformat(timespec="milliseconds")
+                self._enqueue_citation(db, topic, seeds, scheduled_at=scheduled_at)
+            deadline = tick + interval
+            db.execute("UPDATE citation_schedule SET interval_seconds=?,next_due=? WHERE id=?",
+                       (interval, deadline, self.topic_id))
+            return deadline
+
+    def claim_citation(self, *, topic_id=None):
+        with self.connection(write=True) as db:
+            row = db.execute(
+                """SELECT citation_run.*,topic.topic_id FROM citation_run JOIN topic USING(version)
+                   WHERE state IN ('queued','running') AND (? IS NULL OR topic_id=?)
+                   ORDER BY state='running' DESC,id LIMIT 1""", (topic_id, topic_id),
+            ).fetchone()
+            if row:
+                db.execute(
+                    """UPDATE citation_run SET state='running',
+                       started_at=coalesce(started_at,strftime('%Y-%m-%dT%H:%M:%fZ','now')) WHERE id=?""",
+                    (row["id"],),
+                )
+            return row
+
+    @staticmethod
+    def _citation_tasks(db, run_id):
+        return db.execute(
+            """SELECT task.*, seed.pmid AS seed_pmid, seed.doi AS seed_doi, seed.title AS seed_title
+               FROM citation_task task JOIN seed ON seed.id=task.seed_id
+               WHERE task.run_id=? ORDER BY task.seed_id, task.source, task.direction""", (run_id,),
+        ).fetchall()
+
+    def citation_tasks(self, run_id):
+        with self.connection() as db:
+            return self._citation_tasks(db, run_id)
+
+    def save_citation_cursor(self, run_id, seed_id, source, direction, cursor):
+        with self.connection(write=True) as db:
+            db.execute(
+                """UPDATE citation_task SET state='running', cursor=?, total=?
+                   WHERE run_id=? AND seed_id=? AND source=? AND direction=?""",
+                (json.dumps(cursor, ensure_ascii=False), cursor.get("total"), run_id, seed_id, source, direction),
+            )
+
+    def stage_citation(self, run_id, seed_id, source, direction, records, cursor):
+        with self.connection(write=True) as db:
+            db.executemany(
+                """INSERT OR IGNORE INTO citation_staging
+                   (run_id,seed_id,source,direction,source_key,pmid,doi,title,date,date_basis,journal,url)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                ((run_id, seed_id, source, direction, r.source_key, r.pmid, r.doi, r.title,
+                  r.date, r.date_basis, r.journal, r.url) for r in records),
+            )
+            db.execute(
+                """UPDATE citation_task SET state='running', cursor=?, total=?, fetched=fetched+?
+                   WHERE run_id=? AND seed_id=? AND source=? AND direction=?""",
+                (json.dumps(cursor, ensure_ascii=False), cursor.get("total"), len(records),
+                 run_id, seed_id, source, direction),
+            )
+
+    def fail_citation_task(self, run_id, seed_id, source, direction, message):
+        with self.connection(write=True) as db:
+            db.execute(
+                """UPDATE citation_task SET state='failed', error=?, finished_at=CURRENT_TIMESTAMP
+                   WHERE run_id=? AND seed_id=? AND source=? AND direction=?""",
+                (message, run_id, seed_id, source, direction),
+            )
+
+    def stop_citation_source(self, run_id, source, message):
+        with self.connection(write=True) as db:
+            db.execute(
+                """UPDATE citation_task SET state='failed', error=?, finished_at=CURRENT_TIMESTAMP
+                   WHERE run_id=? AND source=? AND state IN ('queued','running')""",
+                (message, run_id, source),
+            )
+
+    def publish_citation_task(self, run_id, seed_id, source, direction, state, error=None):
+        """Resolve staged rows into works and record every discovery path."""
+        with self.connection(write=True) as db:
+            task = db.execute(
+                """SELECT task.*, run.scheduled_at, topic.topic_id FROM citation_task task JOIN citation_run run
+                     ON run.id=task.run_id JOIN topic ON topic.version=run.version
+                   WHERE task.run_id=? AND task.seed_id=? AND task.source=? AND task.direction=?""",
+                (run_id, seed_id, source, direction),
+            ).fetchone()
+            if task["state"] in FINISHED_TASKS:
+                return
+            rows = db.execute(
+                """SELECT * FROM citation_staging
+                   WHERE run_id=? AND seed_id=? AND source=? AND direction=? ORDER BY source_key""",
+                (run_id, seed_id, source, direction),
+            ).fetchall()
+            if state == "complete" and len(rows) != task["total"]:
+                state = "incomplete"
+                error = ("来源未报告总数，无法核对覆盖。" if task["total"] is None else
+                         f"来源报告 {task['total']} 条，采回 {len(rows)} 个不同来源标识。")
+            new_count = 0
+            for row in rows:
+                record = _StagedRecord(row, source)
+                linked, created = self._resolve(db, record, run_id)
+                if created and not task["scheduled_at"]:
+                    new_count += 1
+                for linked_id in linked:
+                    self._attach(db, task["topic_id"], linked_id, tracking_run=run_id if task["scheduled_at"] else None)
+                    if task["topic_id"] == 1:
+                        self._sync_legacy_a(db, linked_id)
+                    db.execute(
+                        """INSERT OR IGNORE INTO citation_path(run_id,work_id,seed_id,source,direction)
+                           VALUES (?,?,?,?,?)""", (run_id, linked_id, seed_id, source, direction),
+                    )
+            if state == "complete" and not rows:
+                state = "empty"
+            db.execute(
+                """UPDATE citation_task SET state=?, error=?, new_count=?,
+                   finished_at=CURRENT_TIMESTAMP
+                   WHERE run_id=? AND seed_id=? AND source=? AND direction=?""",
+                (state, error, new_count, run_id, seed_id, source, direction),
+            )
+
+    def finish_citation(self, run_id):
+        with self.connection(write=True) as db:
+            run = db.execute("SELECT * FROM citation_run WHERE id=?", (run_id,)).fetchone()
+            tasks = db.execute("SELECT state FROM citation_task WHERE run_id=?", (run_id,)).fetchall()
+            states = [task["state"] for task in tasks]
+            if any(state in ("queued", "running") for state in states):
+                return run["state"]
+            if all(state == "failed" for state in states):
+                state = "failed"
+            elif all(state in ("complete", "empty") for state in states):
+                state = "complete"
+            else:
+                state = "partial"
+            db.execute(
+                """UPDATE citation_task SET unique_count=(
+                       SELECT count(*) FROM citation_path path WHERE path.run_id=citation_task.run_id
+                         AND path.seed_id=citation_task.seed_id AND path.source=citation_task.source
+                         AND path.direction=citation_task.direction)
+                   WHERE run_id=?""", (run_id,),
+            )
+            if run["scheduled_at"]:
+                candidates, new_count = self._tracking_counts(db, run_id)
+            else:
+                candidates = db.execute(
+                    "SELECT count(DISTINCT work_id) FROM citation_path WHERE run_id=?", (run_id,)).fetchone()[0]
+                new_count = db.execute(
+                    "SELECT coalesce(sum(new_count),0) FROM citation_task WHERE run_id=?", (run_id,)).fetchone()[0]
+            conflicts = db.execute(
+                "SELECT count(*) FROM identity_conflict WHERE run_id=?", (run_id,)).fetchone()[0]
+            error = None
+            if state != "complete":
+                failed = db.execute(
+                    """SELECT count(*) FROM citation_task WHERE run_id=? AND state NOT IN ('complete','empty')""",
+                    (run_id,),
+                ).fetchone()[0]
+                error = f"{failed} 组查询未完整成功，结果不完整。"
+            db.execute(
+                """UPDATE citation_run SET state=?, finished_at=CASE WHEN scheduled_at IS NULL
+                   THEN CURRENT_TIMESTAMP ELSE strftime('%Y-%m-%dT%H:%M:%fZ','now') END, candidates=?,
+                   new_count=?, conflict_count=?, error=? WHERE id=?""",
+                (state, candidates, new_count, conflicts, error, run_id),
+            )
+            return state
+
+    @staticmethod
+    def _tracking_counts(db, run_id):
+        return db.execute(
+            """SELECT count(DISTINCT path.work_id),
+                      count(DISTINCT CASE WHEN tw.first_tracking_run=path.run_id THEN path.work_id END)
+               FROM citation_path path JOIN citation_run ON citation_run.id=path.run_id
+               JOIN topic USING(version)
+               JOIN topic_work tw ON tw.work_id=path.work_id AND tw.topic_id=topic.topic_id
+               WHERE path.run_id=?""", (run_id,),
+        ).fetchone()
+
+    def fail_citation(self, run_id, message):
+        with self.connection(write=True) as db:
+            db.execute(
+                """UPDATE citation_run SET state='failed', finished_at=CASE WHEN scheduled_at IS NULL
+                   THEN CURRENT_TIMESTAMP ELSE strftime('%Y-%m-%dT%H:%M:%fZ','now') END, error=?
+                   WHERE id=?""", (message, run_id),
+            )
+
+    def retry_citation(self, run_id):
+        with self.connection(write=True) as db:
+            if self._active_citation_run(db):
+                raise ValueError("已有采集任务正在运行。")
+            if not db.execute(
+                """UPDATE citation_run SET state='queued', error=NULL, finished_at=NULL
+                   WHERE id=? AND state IN ('failed','partial')
+                     AND version IN (SELECT version FROM topic WHERE topic_id=?)""", (run_id, self.topic_id),
+            ).rowcount:
+                raise ValueError("找不到可继续的引文采集。")
+            db.execute(
+                """UPDATE citation_task SET state='queued', error=NULL, finished_at=NULL
+                   WHERE run_id=? AND state='failed'""", (run_id,),
+            )
+
+    def citation_runs(self, limit=8, *, run_id=None):
+        with self.connection() as db:
+            runs = []
+            rows = db.execute(
+                """SELECT citation_run.* FROM citation_run JOIN topic USING(version)
+                   WHERE topic_id=? AND (? IS NULL OR id=?) ORDER BY id DESC LIMIT ?""",
+                (self.topic_id, run_id, run_id, -1 if limit is None else limit),
+            ).fetchall()
+            for run in rows:
+                entry = dict(run)
+                entry["tasks"] = [dict(task) for task in self._citation_tasks(db, run["id"])]
+                if run["scheduled_at"]:
+                    if run["candidates"] is not None and run["state"] in ("complete", "partial", "failed"):
+                        counts = self._tracking_counts(db, run["id"])
+                        if tuple(counts) != (run["candidates"], run["new_count"]):
+                            entry["finished_counts"] = {"candidates": run["candidates"], "new_count": run["new_count"]}
+                            entry["candidates"], entry["new_count"] = counts
+                    entry["seeds"] = list({
+                        task["seed_id"]: {
+                            "id": task["seed_id"], "pmid": task["seed_pmid"], "doi": task["seed_doi"],
+                            "title": task["seed_title"], "tracking_reason": task["tracking_reason"],
+                        } for task in entry["tasks"]
+                    }.values())
+                    for task in entry["tasks"]:
+                        task.pop("new_count")
+                runs.append(entry)
+            return runs
+
+    @staticmethod
+    def _screening_inputs(db, version, engine, history, *, limit=None):
+        return db.execute(
+            f"""SELECT id,title,identity FROM work
+                JOIN topic_work tw ON tw.work_id=work.id
+                WHERE tw.topic_id=(SELECT topic_id FROM topic WHERE version=?)
+                AND (? OR id IN ({CURRENT_WORKS}))
+                AND NOT EXISTS (SELECT 1 FROM triage_result r WHERE r.work_id=work.id
+                    AND r.version=? AND r.engine=? AND r.title=work.title AND r.identity=work.identity)
+                ORDER BY sort_date DESC,id DESC LIMIT ?""",
+            (version, history, version, version, version, engine, limit if limit is not None else -1),
+        ).fetchall()
+
+    @staticmethod
+    def _save_triage(db, work, version, engine, result, error=""):
+        db.execute(
+            """INSERT OR IGNORE INTO triage_result
+               (work_id,version,engine,title,identity,tier,relevance,category,reason,basis,error)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+            (work["id"], version, engine, work["title"], work["identity"],
+             *triage_payload(result, error)),
+        )
+
+    def refresh_triage(self, *, history=False):
+        """Fill missing deterministic recommendations without invoking a model."""
+        with self.connection() as db:
+            topic = self.topic(db)
+            if not topic:
+                return
+            version = topic["version"]
+            if not self._screening_inputs(db, version, VERSION, history, limit=1):
+                return
+        with self.connection(write=True) as db:
+            topic = self.topic(db)
+            version = topic["version"]
+            for work in self._screening_inputs(db, version, VERSION, history):
+                result, error = rule_triage(topic, work["title"], work["identity"])
+                self._save_triage(db, work, version, VERSION, result, error)
+
+    def screen_one(self, model, *, version=None):
+        """Evaluate one candidate outside the write transaction, then check its inputs."""
+        with self.connection() as db:
+            topic = self.topic(db)
+            if not topic or (version is not None and version != topic["version"]):
+                return False
+            version = topic["version"]
+            if db.execute(
+                "SELECT 1 FROM triage_result WHERE version=? AND engine=? AND error LIKE '连接失败%'",
+                (version, model.version),
+            ).fetchone():
+                return False
+            pending = self._screening_inputs(db, version, model.version, True, limit=1)
+        if not pending:
+            return False
+        work = pending[0]
+        error = ""
+        if work["identity"] == "review" or not work["title"]:
+            result = screen(topic, work["title"], work["identity"])
+            error = "书目信息不足，已保留题名规则结果。"
+        else:
+            try:
+                result = model.screen(topic, work["title"])
+            except (InvalidJudgment, ModelUnavailable) as failure:
+                error = f"连接失败：{failure}" if isinstance(failure, ModelUnavailable) else str(failure)
+                result = "review", "unknown", "unknown", error, {"source": "title"}
+
+        with self.connection(write=True) as db:
+            latest = self.topic(db)
+            current = db.execute("SELECT id,title,identity FROM work WHERE id=?", (work["id"],)).fetchone()
+            if latest["version"] == version and current == work:
+                self._save_triage(db, work, version, model.version, result, error)
+        return True
+
+    def retry_triage(self, version, model_version=None):
+        with self.connection(write=True) as db:
+            topic = self.topic(db)
+            if topic is None or topic["version"] != version:
+                raise ValueError("主题版本已更新，请重新打开后重试。")
+            db.execute(
+                """DELETE FROM triage_result WHERE version=? AND engine IN (?,?)
+                   AND error!='' AND error!='书目信息不足，已保留题名规则结果。'""",
+                (version, VERSION, model_version),
+            )
+
+    @staticmethod
+    def _triage_for_view(db, version, model_version):
+        results = {}
+        if version is None:
+            return results
+        for row in db.execute(
+            f"""SELECT r.* FROM triage_result r JOIN work w ON w.id=r.work_id
+               WHERE r.version=? AND r.title=w.title AND r.identity=w.identity
+                 AND (r.engine=? OR ? IS NULL OR r.engine=?)
+               ORDER BY r.engine=? DESC, {TRIAGE_RECENCY}""",
+            (version, VERSION, model_version, model_version, VERSION),
+        ):
+            entry = results.setdefault(row["work_id"], {"revisions": []})
+            key = "rule" if row["engine"] == VERSION else "model"
+            entry[key] = dict(row)
+        for row in db.execute("""SELECT triage_revision.* FROM triage_revision JOIN topic USING(version)
+                                 WHERE active AND topic_id=(SELECT topic_id FROM topic WHERE version=?)
+                                 ORDER BY id""", (version,)):
+            entry = results.setdefault(row["work_id"], {"revisions": []})
+            entry["revisions"].append(dict(row))
+        for entry in results.values():
+            rule, model = entry.get("rule"), entry.get("model")
+            entry["error"] = (model and model["error"]) or (rule and rule["error"]) or ""
+            # A model's inability to verify a recommendation is not evidence
+            # against a usable title-based suggestion.
+            use_model = (model and not model["error"]
+                         and (not rule or model["tier"] != "review" or rule["tier"] == "review"))
+            entry["auto"] = model if use_model else rule
+        return results
+
+    def overview(self, *, day=None):
+        day = day or datetime.now(UTC).date()
+        with self.connection() as db:
+            totals = {row["topic_id"]: dict(row) for row in db.execute(
+                f"""WITH observed AS ({TOPIC_OBSERVATIONS})
+                    SELECT tw.topic_id, count(*) AS total,
+                           sum(tw.decision='pending') AS pending, sum(tw.decision='included') AS included,
+                           sum(tw.decision='skipped') AS skipped,
+                           sum(CASE WHEN NOT tw.observation_unknown AND date(observed.observed)=?
+                                    THEN 1 ELSE 0 END) AS new_count
+                    FROM topic_work tw LEFT JOIN observed USING(topic_id,work_id)
+                    GROUP BY tw.topic_id""", (str(day),))}
+            topics = []
+            for topic_id in TOPIC_IDS:
+                scoped = self.for_topic(topic_id)
+                topic = scoped.topic(db)
+                version = topic["version"] if topic else None
+                last = db.execute(
+                    """SELECT run.* FROM run JOIN topic USING(version)
+                       WHERE topic_id=? AND state='complete' ORDER BY datetime(finished_at) DESC,id DESC LIMIT 1""",
+                    (topic_id,),
+                ).fetchone()
+                point = db.execute("SELECT end FROM checkpoint WHERE version=?", (version,)).fetchone()
+                topics.append({"id": topic_id, "topic": topic, "last": last,
+                               "checkpoint": point["end"] if point else None,
+                               **totals.get(topic_id, dict.fromkeys(
+                                   ("total", "pending", "included", "skipped", "new_count"), 0))})
+            return db.execute("SELECT count(*) FROM work").fetchone()[0], topics
+
+    def catalog(self):
+        with self.connection() as db:
+            return db.execute("""SELECT work.id,title,topic_id,
+                                        (SELECT value FROM identifier WHERE work_id=work.id AND kind='pmid') AS pmid,
+                                        (SELECT value FROM identifier WHERE work_id=work.id AND kind='doi') AS doi
+                                 FROM work LEFT JOIN topic_work ON work.id=work_id
+                                 ORDER BY work.id DESC,topic_id""").fetchall()
+
+    def view(self, decision, *, history=False, model_version=None, zotero_library=None):
+        self.refresh_triage(history=history)
+        with self.connection() as db:
+            topic = self.topic(db)
+            active_version = topic["version"] if topic else None
+            version = None if history else active_version
+            rows = db.execute(
+                f"""WITH observed AS ({TOPIC_OBSERVATIONS})
+                   SELECT tw.decision, tw.reading_conflict, tw.first_topic_run, tw.first_tracking_run,
+                          work.id,work.title,work.date,work.date_basis,work.sort_date,work.journal,work.url,
+                          work.identity,work.identity_note,work.created_at,
+                          (SELECT value FROM identifier WHERE work_id=work.id AND kind='pmid') AS pmid,
+                          (SELECT value FROM identifier WHERE work_id=work.id AND kind='doi') AS doi,
+                          (SELECT value FROM identifier WHERE work_id=work.id AND kind='source') AS source_key,
+                          first_topic.version AS first_topic_version,
+                          first_tracking.version AS first_tracking_version,
+                          CASE WHEN NOT tw.observation_unknown THEN observed.observed END AS first_observed_at,
+                          EXISTS (SELECT 1 FROM topic_work included WHERE included.work_id=work.id
+                                  AND included.decision='included' AND NOT included.reading_conflict) AS shared_included
+                   FROM topic_work tw JOIN work ON work.id=tw.work_id
+                   LEFT JOIN observed ON observed.topic_id=tw.topic_id AND observed.work_id=tw.work_id
+                   LEFT JOIN run first_topic ON first_topic.id=tw.first_topic_run
+                   LEFT JOIN citation_run first_tracking ON first_tracking.id=tw.first_tracking_run
+                   WHERE tw.topic_id=? AND (? IS NULL OR work.id IN ({CURRENT_WORKS}))
+                   ORDER BY work.sort_date DESC, work.id DESC""",
+                (self.topic_id, version, version, version),
+            ).fetchall()
+            zotero = {row["work_id"]: dict(row) for row in db.execute(
+                "SELECT * FROM zotero_sync WHERE library=?", (zotero_library,))} if zotero_library else {}
+            counts = Counter()
+            for paper in rows:
+                counts[paper["decision"]] += 1
+            runs = db.execute("""SELECT run.* FROM run JOIN topic USING(version)
+                                 WHERE topic_id=? ORDER BY id DESC LIMIT ?""",
+                              (self.topic_id, -1 if history else 12)).fetchall()
+            pubmed_paths = db.execute(
+                """SELECT discovery.work_id, run.version, run.kind, run.start, run.end,
+                          max(run.id) AS run_id, group_concat(run.id) AS run_ids
+                   FROM discovery JOIN run ON run.id=discovery.run_id JOIN topic USING(version)
+                   WHERE topic_id=? AND (? IS NULL OR run.version=?)
+                   GROUP BY discovery.work_id, run.version, run.kind, run.start, run.end
+                   ORDER BY run_id DESC""",
+                (self.topic_id, version, version),
+            ).fetchall()
+            citation_paths = db.execute(
+                """SELECT citation_path.work_id, citation_run.version, citation_run.start, citation_run.end,
+                          citation_path.seed_id, citation_path.source, citation_path.direction,
+                          (citation_run.scheduled_at IS NOT NULL) AS scheduled,
+                          max(citation_run.id) AS run_id, group_concat(citation_run.id) AS run_ids,
+                          seed.pmid AS seed_pmid, seed.title AS seed_title
+                   FROM citation_path JOIN citation_run ON citation_run.id=citation_path.run_id
+                   JOIN topic ON topic.version=citation_run.version
+                   JOIN seed ON seed.id=citation_path.seed_id
+                   WHERE topic_id=? AND (? IS NULL OR citation_run.version=?)
+                   GROUP BY citation_path.work_id, citation_run.version, citation_run.start, citation_run.end,
+                            citation_path.seed_id, citation_path.source, citation_path.direction, scheduled
+                   ORDER BY run_id DESC""",
+                (self.topic_id, version, version),
+            ).fetchall()
+            discoveries = {}
+            citation_windows = {}
+            for row in pubmed_paths:
+                discoveries.setdefault(row["work_id"], []).append({
+                    "kind": "pubmed", "version": row["version"], "run_kind": row["kind"],
+                    "start": row["start"], "end": row["end"], "run_id": row["run_id"],
+                    "run_ids": sorted(map(int, row["run_ids"].split(","))),
+                })
+            for row in citation_paths:
+                previous = citation_windows.get(row["work_id"])
+                if previous is None or row["run_id"] > previous[2]:
+                    citation_windows[row["work_id"]] = (row["start"], row["end"], row["run_id"])
+                discoveries.setdefault(row["work_id"], []).append({
+                    "kind": "citation", "version": row["version"], "source": row["source"],
+                    "direction": row["direction"], "seed_id": row["seed_id"], "scheduled": row["scheduled"],
+                    "seed_pmid": row["seed_pmid"], "seed_title": row["seed_title"],
+                    "start": row["start"], "end": row["end"], "run_id": row["run_id"],
+                    "run_ids": sorted(map(int, row["run_ids"].split(","))),
+                })
+            papers = []
+            screening = self._triage_for_view(db, active_version, model_version)
+            for row in rows:
+                paper = dict(row)
+                if zotero_library:
+                    paper["zotero"] = zotero.get(row["id"])
+                if row["first_topic_version"] is not None and (history or row["first_topic_version"] == version):
+                    paper["arrival"] = "topic"
+                elif row["first_tracking_version"] is not None and (history or row["first_tracking_version"] == version):
+                    paper["arrival"] = "tracking"
+                else:
+                    paper["arrival"] = None
+                paper["triage"] = screening.get(row["id"], {"auto": None, "revisions": [], "error": ""})
+                if row["reading_conflict"]:
+                    paper["reading_events"] = db.execute(
+                        "SELECT * FROM reading_event WHERE work_id=? AND topic_id=? ORDER BY id",
+                        (row["id"], self.topic_id)).fetchall()
+                window = citation_windows.get(row["id"])
+                if window:
+                    paper["bucket"] = bucket_for(
+                        row["date"], date.fromisoformat(window[0]), date.fromisoformat(window[1]))
+                else:
+                    paper["bucket"] = ""
+                if decision in ("all", paper["decision"]):
+                    papers.append(paper)
+            collected = db.execute("SELECT 1 FROM checkpoint WHERE version=?", (active_version,)).fetchone()
+            if not collected:
+                collected = db.execute(
+                    """SELECT 1 FROM citation_run WHERE version=? AND state IN ('complete','partial')""",
+                    (active_version,),
+                ).fetchone()
+            return topic, counts, papers, runs, discoveries, collected is not None
+
+
+class _StagedRecord:
+    def __init__(self, row, source):
+        self.source = source
+        self.source_key = row["source_key"]
+        self.pmid = row["pmid"]
+        self.doi = row["doi"]
+        self.title = row["title"]
+        self.date = row["date"]
+        self.date_basis = row["date_basis"]
+        self.journal = row["journal"]
+        self.url = row["url"]
+        self.sort_date = row["date"] if len(row["date"]) == 10 else (row["date"] + "-00-00"
+                                                                    if len(row["date"]) == 4 else "")

@@ -1,0 +1,138 @@
+{
+  "archive": {
+    "candidates": 105,
+    "sources": {
+      "EPMC": 75,
+      "OA": 102
+    },
+    "directions": {
+      "back": 103,
+      "fwd": 2
+    }
+  },
+  "trial_run1": {
+    "candidates": 105,
+    "sources": {
+      "europepmc": 75,
+      "openalex": 102
+    },
+    "directions": {
+      "backward": 103,
+      "forward": 2
+    },
+    "paths_by_direction": {
+      "backward": 181,
+      "forward": 2
+    },
+    "buckets": {
+      "historical": 99,
+      "window": 3,
+      "unknown": 3
+    },
+    "unique_paths": 183,
+    "path_rows": 183
+  },
+  "comparison": {
+    "matched": 105,
+    "trial_only": 0,
+    "archive_only": 0
+  },
+  "queries": [
+    {
+      "seed": "42860401",
+      "source": "europepmc",
+      "direction": "backward",
+      "reported": 43,
+      "retrieved": 43,
+      "complete": "yes"
+    },
+    {
+      "seed": "42860401",
+      "source": "europepmc",
+      "direction": "forward",
+      "reported": 0,
+      "retrieved": 0,
+      "complete": "yes"
+    },
+    {
+      "seed": "42860401",
+      "source": "openalex",
+      "direction": "backward",
+      "reported": 43,
+      "retrieved": 43,
+      "complete": "yes"
+    },
+    {
+      "seed": "42860401",
+      "source": "openalex",
+      "direction": "forward",
+      "reported": 2,
+      "retrieved": 2,
+      "complete": "yes"
+    },
+    {
+      "seed": "43034047",
+      "source": "europepmc",
+      "direction": "backward",
+      "reported": 0,
+      "retrieved": 0,
+      "complete": "yes"
+    },
+    {
+      "seed": "43034047",
+      "source": "europepmc",
+      "direction": "forward",
+      "reported": 0,
+      "retrieved": 0,
+      "complete": "yes"
+    },
+    {
+      "seed": "43034047",
+      "source": "openalex",
+      "direction": "backward",
+      "reported": 30,
+      "retrieved": 30,
+      "complete": "yes"
+    },
+    {
+      "seed": "43034047",
+      "source": "openalex",
+      "direction": "forward",
+      "reported": 0,
+      "retrieved": 0,
+      "complete": "yes"
+    },
+    {
+      "seed": "43109530",
+      "source": "europepmc",
+      "direction": "backward",
+      "reported": 33,
+      "retrieved": 33,
+      "complete": "yes"
+    },
+    {
+      "seed": "43109530",
+      "source": "europepmc",
+      "direction": "forward",
+      "reported": 0,
+      "retrieved": 0,
+      "complete": "yes"
+    },
+    {
+      "seed": "43109530",
+      "source": "openalex",
+      "direction": "backward",
+      "reported": 32,
+      "retrieved": 32,
+      "complete": "yes"
+    },
+    {
+      "seed": "43109530",
+      "source": "openalex",
+      "direction": "forward",
+      "reported": 0,
+      "retrieved": 0,
+      "complete": "yes"
+    }
+  ]
+}

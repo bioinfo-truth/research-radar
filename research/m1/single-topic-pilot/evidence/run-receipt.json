@@ -1,0 +1,208 @@
+{
+  "config": {
+    "config_version": 1,
+    "fixture_sha256": "3510d6fffc43a528434438f33741926dcd3868c932a428e8dcd874259bd7294f",
+    "history_end": "2025-01-04",
+    "history_start": "2025-01-01",
+    "lookback_days": 1,
+    "page_size": 2,
+    "sources": [
+      "pubmed",
+      "europe_pmc"
+    ],
+    "tag": "park-bridges",
+    "timer_seconds": 1,
+    "topic": "Public park bridge catalogs"
+  },
+  "config_sha256": "8297c160e8691a2cd1cb21b61f025dfb16ff11b90239fc44499662af31a28d15",
+  "duplicate_workflow_rejected": true,
+  "expected_differences": [],
+  "expected_sha256": "0aabc6e14f96e16de1f0ad288913ae676017edf59422b819f46380a146a5c664",
+  "failure": {
+    "message": "europe_pmc ordinal 1 before commit",
+    "type": "FixturePageInterrupted"
+  },
+  "final_cursors": [
+    {
+      "covered_until": "2025-01-06",
+      "generation": 2,
+      "next_marker": null,
+      "next_page": 2,
+      "observations": 4,
+      "pages": [
+        0,
+        1
+      ],
+      "source": "europe_pmc",
+      "status": "complete"
+    },
+    {
+      "covered_until": "2025-01-06",
+      "generation": 2,
+      "next_marker": null,
+      "next_page": 2,
+      "observations": 3,
+      "pages": [
+        0,
+        1
+      ],
+      "source": "pubmed",
+      "status": "complete"
+    }
+  ],
+  "fixture_sha256": "3510d6fffc43a528434438f33741926dcd3868c932a428e8dcd874259bd7294f",
+  "guards": {
+    "immutable_configuration_sqlstate": "55000",
+    "readonly_export_sqlstate": "25006"
+  },
+  "history": {
+    "end": "2025-01-04",
+    "lane": "backfill",
+    "sources": {
+      "europe_pmc": {
+        "committed_pages": 2,
+        "duplicate_pages": 0,
+        "resumed_at": 0
+      },
+      "pubmed": {
+        "committed_pages": 2,
+        "duplicate_pages": 1,
+        "resumed_at": 0
+      }
+    },
+    "start": "2025-01-01"
+  },
+  "interrupted_cursors": [
+    {
+      "covered_until": "2025-01-05",
+      "generation": 1,
+      "next_marker": "p:2",
+      "next_page": 1,
+      "observations": 2,
+      "pages": [
+        0
+      ],
+      "source": "europe_pmc",
+      "status": "running"
+    },
+    {
+      "covered_until": "2025-01-06",
+      "generation": 2,
+      "next_marker": null,
+      "next_page": 2,
+      "observations": 3,
+      "pages": [
+        0,
+        1
+      ],
+      "source": "pubmed",
+      "status": "complete"
+    }
+  ],
+  "partial_window_export_unchanged": true,
+  "resume": {
+    "end": "2025-01-06",
+    "lane": "incremental",
+    "sources": {
+      "europe_pmc": {
+        "committed_pages": 1,
+        "duplicate_pages": 0,
+        "resumed_at": 1
+      },
+      "pubmed": {
+        "committed_pages": 0,
+        "duplicate_pages": 0,
+        "resumed_at": null
+      }
+    },
+    "start": "2025-01-04"
+  },
+  "resume_history": {
+    "activity_scheduled_event": [
+      5
+    ],
+    "status": "COMPLETED",
+    "timer_fired_event": [],
+    "timer_started_event": []
+  },
+  "schedule_1": {
+    "end": "2025-01-05",
+    "lane": "incremental",
+    "sources": {
+      "europe_pmc": {
+        "committed_pages": 2,
+        "duplicate_pages": 0,
+        "resumed_at": 0
+      },
+      "pubmed": {
+        "committed_pages": 2,
+        "duplicate_pages": 0,
+        "resumed_at": 0
+      }
+    },
+    "start": "2025-01-03"
+  },
+  "schedule_1_history": {
+    "activity_scheduled_event": [
+      10
+    ],
+    "status": "COMPLETED",
+    "timer_fired_event": [
+      6
+    ],
+    "timer_started_event": [
+      5
+    ]
+  },
+  "schedule_2_history": {
+    "activity_scheduled_event": [
+      10
+    ],
+    "status": "FAILED",
+    "timer_fired_event": [
+      6
+    ],
+    "timer_started_event": [
+      5
+    ]
+  },
+  "totals": {
+    "observations": 19,
+    "pages": 12,
+    "unique": 10
+  },
+  "unchanged_incremental_rerun": {
+    "end": "2025-01-05",
+    "lane": "incremental",
+    "sources": {
+      "europe_pmc": {
+        "committed_pages": 0,
+        "duplicate_pages": 0,
+        "resumed_at": null
+      },
+      "pubmed": {
+        "committed_pages": 0,
+        "duplicate_pages": 0,
+        "resumed_at": null
+      }
+    },
+    "start": "2025-01-03"
+  },
+  "unchanged_rerun": {
+    "end": "2025-01-04",
+    "lane": "backfill",
+    "sources": {
+      "europe_pmc": {
+        "committed_pages": 0,
+        "duplicate_pages": 0,
+        "resumed_at": null
+      },
+      "pubmed": {
+        "committed_pages": 0,
+        "duplicate_pages": 0,
+        "resumed_at": null
+      }
+    },
+    "start": "2025-01-01"
+  }
+}

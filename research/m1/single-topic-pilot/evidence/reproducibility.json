@@ -1,0 +1,11 @@
+{
+  "docker_compose": "2.40.3",
+  "docker_engine": "29.1.3",
+  "export_digest_encoding": "UTF-8 JSON, sorted keys, compact separators",
+  "export_sha256": "47d50d17bd43e36cbb668fd35de885e584cdb8451ee14f711348376c743dd8f7",
+  "identical_export_on_two_fresh_projects": true,
+  "observed_successful_verifications": 2,
+  "postgresql": "17.5",
+  "temporal_python": "1.15.0",
+  "temporal_server": "1.29.7"
+}

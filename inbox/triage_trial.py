@@ -54,7 +54,7 @@ def import_search(store, search):
             record = SimpleNamespace(source="pubmed", source_key=None, pmid=ids["pmid"], doi=ids.get("doi"),
                                      title=paper["title"], date=paper["date"], date_basis=paper["date_basis"],
                                      sort_date=paper["sort_date"], journal=paper["journal"], url=paper["url"])
-            linked, _ = store._resolve(target, record)
+            linked, _, _ = store._resolve(target, record)
             work = store._find_work(target, "pmid", record.pmid)
             if work is None or len(linked) != 1:
                 raise ValueError("离线回放发现跨快照标识冲突，需核对输入。")

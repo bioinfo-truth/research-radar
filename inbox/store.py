@@ -27,7 +27,7 @@ PUBMED_URL = "https://pubmed.ncbi.nlm.nih.gov/{}/"
 TASK_STATES = ("queued", "running", "complete", "empty", "incomplete", "truncated", "failed")
 TRACKING_INTERVAL = 24 * 60 * 60
 CLASSIFICATION_RULE_SCHEMA = 17
-SCHEMA_VERSION = 25
+SCHEMA_VERSION = 26
 TOPIC_IDS = (1, 2)
 DOI_PATTERN = re.compile(r"10\.\d{4,9}/\S+")
 TRIAGE_RECENCY = "r.created_at, r.rowid"
@@ -295,13 +295,14 @@ SCHEMA = (
     """CREATE INDEX IF NOT EXISTS topic_work_by_work ON topic_work (work_id, decision)""",
 ) + MONITOR_SCHEMA
 
-CURRENT_WORKS = """SELECT work_id FROM discovery JOIN run ON run.id=discovery.run_id
+WORKS_IN_VERSION = """SELECT work_id FROM discovery JOIN run ON run.id=discovery.run_id
                    WHERE run.version=?
                    UNION
-                   SELECT work_id FROM citation_path JOIN citation_run ON citation_run.id=citation_path.run_id
+                   SELECT path.work_id FROM {paths} path JOIN citation_run ON citation_run.id=path.run_id
                    WHERE citation_run.version=?
                    UNION
                    SELECT work_id FROM topic_selection WHERE topic_id=tw.topic_id"""
+CURRENT_WORKS = WORKS_IN_VERSION.format(paths="citation_path")
 
 OBSERVATION_FROM_PATHS = """(
     SELECT CASE WHEN count(*)=count(observed) THEN min(observed) END FROM (
@@ -318,7 +319,7 @@ OBSERVATION_FROM_PATHS = """(
     )
 )"""
 
-TOPIC_OBSERVATIONS = """
+OBSERVATIONS_BY_TOPIC = """
     SELECT topic_id,work_id,CASE WHEN count(*)=count(observed) THEN min(observed) END AS observed
     FROM (
         SELECT topic.topic_id, discovery.work_id,
@@ -328,12 +329,68 @@ TOPIC_OBSERVATIONS = """
         UNION ALL
         SELECT topic.topic_id, path.work_id,
                CASE WHEN length(task.finished_at)>=19 THEN datetime(task.finished_at) END
-        FROM citation_path path JOIN citation_run ON citation_run.id=path.run_id JOIN topic USING(version)
+        FROM {paths} path JOIN citation_run ON citation_run.id=path.run_id JOIN topic USING(version)
         LEFT JOIN citation_task task ON (task.run_id, task.seed_id, task.source, task.direction)
                                      = (path.run_id, path.seed_id, path.source, path.direction)
         UNION ALL
         SELECT topic_id,work_id,selected_at FROM topic_selection
     ) GROUP BY topic_id,work_id
+"""
+TOPIC_OBSERVATIONS = OBSERVATIONS_BY_TOPIC.format(paths="citation_path")
+
+READER_VIEWS = (
+    """CREATE VIEW IF NOT EXISTS reader_citation_path AS
+       SELECT path.* FROM citation_path path JOIN citation_run run ON run.id=path.run_id
+       JOIN topic USING(version) JOIN topic_work tw ON (tw.topic_id,tw.work_id)=(topic.topic_id,path.work_id)
+       WHERE path.confirmed""",
+    # Preserve older memberships with no disputed path, including offline imports.
+    """CREATE VIEW IF NOT EXISTS reader_topic_work AS
+       SELECT tw.* FROM topic_work tw
+       WHERE NOT EXISTS (
+           SELECT 1 FROM citation_path path JOIN citation_run run ON run.id=path.run_id JOIN topic USING(version)
+           WHERE (topic.topic_id,path.work_id)=(tw.topic_id,tw.work_id) AND NOT path.confirmed
+       ) OR EXISTS (
+           SELECT 1 FROM discovery JOIN run ON run.id=discovery.run_id JOIN topic USING(version)
+           WHERE (topic.topic_id,discovery.work_id)=(tw.topic_id,tw.work_id) AND run.state='complete'
+       ) OR EXISTS (
+           SELECT 1 FROM reader_citation_path path JOIN citation_run run ON run.id=path.run_id JOIN topic USING(version)
+           WHERE (topic.topic_id,path.work_id)=(tw.topic_id,tw.work_id)
+       ) OR EXISTS (
+           SELECT 1 FROM topic_selection selected WHERE (selected.topic_id,selected.work_id)=(tw.topic_id,tw.work_id)
+       )""",
+)
+
+# Old paths combined all resolutions within each task. Use the original staged
+# identifiers to recover confirmed hits and identify subsequent source-only replays.
+MARK_LEGACY_UNCONFIRMED_PATHS = """
+    UPDATE citation_path AS path SET confirmed=0
+    WHERE (EXISTS (
+        SELECT 1 FROM identity_conflict conflict WHERE conflict.run_id=path.run_id
+        AND path.work_id IN (conflict.work_a,conflict.work_b)
+    ) OR EXISTS (
+        SELECT 1 FROM citation_staging s JOIN identifier source
+          ON source.kind='source' AND source.value=s.source||':'||s.source_key AND source.work_id=path.work_id
+        JOIN identity_conflict conflict ON path.work_id IN (conflict.work_a,conflict.work_b)
+        WHERE (s.run_id,s.seed_id,s.source,s.direction)=(path.run_id,path.seed_id,path.source,path.direction)
+          AND s.pmid IS NULL AND s.doi IS NULL
+          AND NOT EXISTS (
+              SELECT 1 FROM citation_task earlier JOIN citation_task later
+                ON later.run_id=conflict.run_id
+              WHERE (earlier.run_id,earlier.seed_id,earlier.source,earlier.direction)
+                    =(path.run_id,path.seed_id,path.source,path.direction)
+              GROUP BY earlier.finished_order,earlier.finished_at
+              HAVING earlier.finished_order<min(later.finished_order)
+                  OR (min(later.finished_order) IS NULL AND datetime(earlier.finished_at)<min(datetime(later.finished_at)))
+          )
+    )) AND NOT EXISTS (
+        SELECT 1 FROM citation_staging s JOIN identifier source
+          ON source.kind='source' AND source.value=s.source||':'||s.source_key AND source.work_id=path.work_id
+        LEFT JOIN identifier pmid ON pmid.kind='pmid' AND pmid.work_id=path.work_id
+        LEFT JOIN identifier doi ON doi.kind='doi' AND doi.work_id=path.work_id
+        WHERE (s.run_id,s.seed_id,s.source,s.direction)=(path.run_id,path.seed_id,path.source,path.direction)
+          AND (s.pmid IS NOT NULL OR s.doi IS NOT NULL)
+          AND (s.pmid IS NULL OR s.pmid=pmid.value) AND (s.doi IS NULL OR s.doi=doi.value)
+    )
 """
 
 LEGACY_MEMBERSHIP_COLUMNS = (
@@ -404,6 +461,8 @@ class Store:
         self.path = path
         self.topic_id = 1
         self.read_only = read_only
+        self._memberships = "reader_topic_work" if read_only else "topic_work"
+        self._citation_paths = "reader_citation_path" if read_only else "citation_path"
         if read_only:
             self._read_uri = Path(path).resolve().as_uri() + "?mode=ro"
             with self.connection() as db:
@@ -479,6 +538,7 @@ class Store:
                 "reading_event": {"topic_id": "INTEGER NOT NULL DEFAULT 1 CHECK (topic_id IN (1, 2))"},
                 "citation_run": {"scheduled_at": "TEXT", "started_at": "TEXT"},
                 "citation_task": {"tracking_reason": "TEXT NOT NULL DEFAULT ''", "finished_order": "INTEGER"},
+                "citation_path": {"confirmed": "INTEGER NOT NULL DEFAULT 1 CHECK (confirmed IN (0,1))"},
                 "topic_work": {"first_manual_citation_run": "INTEGER REFERENCES citation_run", "intake_order": "INTEGER"},
             } | MONITOR_ADDITIONS
             for table, columns in additions.items():
@@ -508,6 +568,10 @@ class Store:
                 restore_first_matches(db, keep_captured_origin=version >= 23)
             if version < 23:
                 restore_observation_links(db)
+            if version < 26:
+                db.execute(MARK_LEGACY_UNCONFIRMED_PATHS)
+            for statement in READER_VIEWS:
+                db.execute(statement)
             db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
 
     @staticmethod
@@ -905,9 +969,13 @@ class Store:
         db.execute("UPDATE work_alias SET work_id=? WHERE work_id=?", (target_id, other_id))
         db.execute("INSERT INTO work_alias VALUES (?,?)", (other_id, target_id))
         db.execute("UPDATE identifier SET work_id=? WHERE work_id=?", (target_id, other_id))
-        for table in ("discovery", "citation_path"):
-            db.execute(f"UPDATE OR IGNORE {table} SET work_id=? WHERE work_id=?", (target_id, other_id))
-            db.execute(f"DELETE FROM {table} WHERE work_id=?", (other_id,))
+        db.execute("UPDATE OR IGNORE discovery SET work_id=? WHERE work_id=?", (target_id, other_id))
+        db.execute("DELETE FROM discovery WHERE work_id=?", (other_id,))
+        db.execute("""INSERT INTO citation_path(run_id,work_id,seed_id,source,direction,confirmed)
+                      SELECT run_id,?,seed_id,source,direction,confirmed FROM citation_path WHERE work_id=?
+                      ON CONFLICT(run_id,work_id,seed_id,source,direction) DO UPDATE
+                      SET confirmed=max(citation_path.confirmed,excluded.confirmed)""", (target_id, other_id))
+        db.execute("DELETE FROM citation_path WHERE work_id=?", (other_id,))
         date_value, date_basis, sort_date = target["date"], target["date_basis"], target["sort_date"]
         if Store._prefer_date(date_value, date_basis, other["date"], other["date_basis"]):
             date_value, date_basis = other["date"], other["date_basis"]
@@ -934,7 +1002,7 @@ class Store:
         db.execute("DELETE FROM work WHERE id=?", (other_id,))
 
     def _resolve(self, db, record, run_id=None, *, publication_types="[]", subscription_history=None):
-        """Return the work IDs reached by this record and whether a work was created."""
+        """Return the linked work IDs, creation status, and confidence in the link."""
         source_value = self._source_value(record)
         candidates = []
         for kind, value in (("pmid", record.pmid), ("doi", record.doi), ("source", source_value)):
@@ -949,6 +1017,7 @@ class Store:
                 pmids.add(ids["pmid"])
             if ids.get("doi"):
                 dois.add(ids["doi"])
+        stable_match = record.pmid in pmids or record.doi in dois
         if record.pmid:
             pmids.add(record.pmid)
         if record.doi:
@@ -961,7 +1030,7 @@ class Store:
             # Subscription observations stay in their original source history
             # when their identifiers cannot establish one compatible work.
             if subscription_history is not None:
-                return [], False
+                return [], False, False
             by_source = self._find_work(db, "source", source_value) if source_value else None
             by_pmid = self._find_work(db, "pmid", record.pmid) if record.pmid else None
             by_doi = self._find_work(db, "doi", record.doi) if record.doi else None
@@ -986,11 +1055,20 @@ class Store:
                               (source_value,)).fetchone():
                 db.execute("INSERT INTO identifier(kind,value,work_id) VALUES ('source',?,?)",
                            (source_value, target["id"]))
-            return candidate_ids, False
+            return candidate_ids, False, False
+
+        # Conflict handling can retain a source identifier for owner review.
+        # That identifier alone cannot independently confirm a later sighting.
+        if run_id is not None and candidates and not stable_match:
+            source_match, = candidates
+            if source_match["identity"] == "review" or db.execute(
+                "SELECT 1 FROM identity_conflict WHERE ? IN (work_a,work_b) LIMIT 1", (source_match["id"],)
+            ).fetchone():
+                return [source_match["id"]], False, False
 
         if not candidates:
             work_id = self._new_work(db, record, publication_types=publication_types)
-            return [work_id], True
+            return [work_id], True, True
 
         target_id = min(candidate["id"] for candidate in candidates)
         for candidate in candidates:
@@ -1008,7 +1086,7 @@ class Store:
             link_work_observations(db, target_id)
         if record.source != "pubmed":
             self._merge_metadata(db, db.execute("SELECT * FROM work WHERE id=?", (target_id,)).fetchone(), record)
-        return [target_id], False
+        return [target_id], False, True
 
     def complete(self, run_id):
         with self.connection(write=True) as db:
@@ -1031,7 +1109,7 @@ class Store:
                 record = SimpleNamespace(**{**dict(row), "source": "pubmed", "source_key": None,
                                             "date_basis": basis, "url": PUBMED_URL.format(row["pmid"])})
                 types = row["publication_types"]
-                linked, _ = self._resolve(db, record, publication_types=types)
+                linked, _, _ = self._resolve(db, record, publication_types=types)
                 work = self._find_work(db, "pmid", row["pmid"])
                 if work is None:
                     # The DOI pointed to a work with another PMID. Preserve the
@@ -1104,7 +1182,8 @@ class Store:
 
     @staticmethod
     def is_included(db, work_id, *, resolved=False, topic_id=None):
-        return db.execute("""SELECT 1 FROM topic_work WHERE work_id=? AND decision='included'
+        memberships = "topic_work" if topic_id is None else "reader_topic_work"
+        return db.execute(f"""SELECT 1 FROM {memberships} WHERE work_id=? AND decision='included'
                              AND (NOT ? OR NOT reading_conflict) AND (? IS NULL OR topic_id=?)""",
                           (work_id, resolved, topic_id, topic_id)).fetchone() is not None
 
@@ -1390,7 +1469,7 @@ class Store:
             new_count = 0
             for row in rows:
                 record = _StagedRecord(row, source)
-                linked, created = self._resolve(db, record, run_id)
+                linked, created, confirmed = self._resolve(db, record, run_id)
                 if created and not task["scheduled_at"]:
                     new_count += 1
                 for linked_id in linked:
@@ -1400,8 +1479,10 @@ class Store:
                     if task["topic_id"] == 1:
                         self._sync_legacy_a(db, linked_id)
                     db.execute(
-                        """INSERT OR IGNORE INTO citation_path(run_id,work_id,seed_id,source,direction)
-                           VALUES (?,?,?,?,?)""", (run_id, linked_id, seed_id, source, direction),
+                        """INSERT INTO citation_path(run_id,work_id,seed_id,source,direction,confirmed)
+                           VALUES (?,?,?,?,?,?) ON CONFLICT(run_id,work_id,seed_id,source,direction) DO UPDATE
+                           SET confirmed=max(citation_path.confirmed,excluded.confirmed)""",
+                        (run_id, linked_id, seed_id, source, direction, confirmed),
                     )
             if state == "complete" and not rows:
                 state = "empty"
@@ -1492,7 +1573,8 @@ class Store:
 
     def citation_runs(self, limit=8, *, run_id=None):
         with self.connection() as db:
-            return self._citation_receipts(db, CitationHistory(db, self.topic_id), limit, run_id=run_id)
+            citation = CitationHistory(db, self.topic_id, read_only=self.read_only)
+            return self._citation_receipts(db, citation, limit, run_id=run_id)
 
     def _citation_receipts(self, db, citation, limit, *, run_id=None, detail_run=None):
         rows = db.execute(
@@ -1502,14 +1584,15 @@ class Store:
         ).fetchall()
         if not rows:
             return []
+        observations = OBSERVATIONS_BY_TOPIC.format(paths=self._citation_paths)
         works = {row["id"]: dict(row) for row in db.execute(
-            f"""WITH observed AS ({TOPIC_OBSERVATIONS})
+            f"""WITH observed AS ({observations})
                 SELECT work.id,work.title,work.date,work.date_basis,
                        tw.first_tracking_run,tw.first_manual_citation_run,
                        CASE WHEN NOT tw.observation_unknown THEN observed.observed END AS first_observed_at
-                FROM topic_work tw JOIN work ON work.id=tw.work_id
+                FROM {self._memberships} tw JOIN work ON work.id=tw.work_id
                 LEFT JOIN observed ON (observed.topic_id,observed.work_id)=(tw.topic_id,tw.work_id)
-                WHERE tw.topic_id=? AND EXISTS (SELECT 1 FROM citation_path WHERE work_id=work.id)""",
+                WHERE tw.topic_id=? AND EXISTS (SELECT 1 FROM {self._citation_paths} WHERE work_id=work.id)""",
             (self.topic_id,),
         )}
         runs = []
@@ -1527,6 +1610,8 @@ class Store:
                 # Older manual receipts did not record which citations created topic memberships.
                 if first_citation == run["id"]:
                     intake = "first"
+                elif self.read_only and first_citation and work_id not in citation.by_run.get(first_citation, {}):
+                    intake = "unknown"
                 elif run["scheduled_at"] or all(relation["recorded"] for relation in relations):
                     intake = "existing"
                 else:
@@ -1537,8 +1622,13 @@ class Store:
             entry["unknown_intakes"] = sum(work["intake"] == "unknown" for work in members)
             if detail_run == run["id"]:
                 entry["works"] = sorted(members, key=lambda work: work["id"], reverse=True)
+            if self.read_only:
+                entry["candidates"] = entry["observed_works"]
+                entry["new_count"] = entry["first_intakes"]
+                entry["conflict_count"] = None
             if run["scheduled_at"]:
-                if run["candidates"] is not None and run["state"] in ("complete", "partial", "failed"):
+                if not self.read_only and run["candidates"] is not None and run["state"] in (
+                        "complete", "partial", "failed"):
                     counts = (len(members), entry["first_intakes"])
                     if counts != (run["candidates"], run["new_count"]):
                         entry["finished_counts"] = {"candidates": run["candidates"], "new_count": run["new_count"]}
@@ -1678,15 +1768,16 @@ class Store:
 
     def overview(self, *, day=None, topic_id=None):
         day = day or datetime.now(UTC).date()
+        observations = OBSERVATIONS_BY_TOPIC.format(paths=self._citation_paths)
         with self.connection() as db:
             totals = {row["topic_id"]: dict(row) for row in db.execute(
-                f"""WITH observed AS ({TOPIC_OBSERVATIONS})
+                f"""WITH observed AS ({observations})
                     SELECT tw.topic_id, count(*) AS total,
                            sum(tw.decision='pending') AS pending, sum(tw.decision='included') AS included,
                            sum(tw.decision='skipped') AS skipped,
                            sum(CASE WHEN NOT tw.observation_unknown AND date(observed.observed)=?
                                     THEN 1 ELSE 0 END) AS new_count
-                    FROM topic_work tw LEFT JOIN observed USING(topic_id,work_id)
+                    FROM {self._memberships} tw LEFT JOIN observed USING(topic_id,work_id)
                     WHERE (? IS NULL OR tw.topic_id=?)
                     GROUP BY tw.topic_id""", (str(day), topic_id, topic_id))}
             topics = []
@@ -1713,7 +1804,7 @@ class Store:
             rows = db.execute(f"""SELECT work.id,title,topic_id,{CLASSIFICATION_FIELDS},
                                         (SELECT value FROM identifier WHERE work_id=work.id AND kind='pmid') AS pmid,
                                         (SELECT value FROM identifier WHERE work_id=work.id AND kind='doi') AS doi
-                                 FROM work LEFT JOIN topic_work ON work.id=topic_work.work_id
+                                 FROM work LEFT JOIN {self._memberships} tw ON work.id=tw.work_id
                                  {CLASSIFICATION_JOIN}
                                  WHERE (? IS NULL OR topic_id=?)
                                  ORDER BY work.id DESC,topic_id""", (topic_id, topic_id)).fetchall()
@@ -1732,7 +1823,7 @@ class Store:
                 work = self._work(db, work_id)
             else:
                 # Historical aliases lack topic provenance. Scoped URLs use canonical IDs.
-                work = db.execute("""SELECT work.* FROM work JOIN topic_work tw ON work.id=tw.work_id
+                work = db.execute("""SELECT work.* FROM work JOIN reader_topic_work tw ON work.id=tw.work_id
                                      WHERE work.id=? AND tw.topic_id=? AND tw.decision='included'
                                        AND NOT tw.reading_conflict""", (work_id, topic_id)).fetchone()
                 if not work:
@@ -1796,9 +1887,11 @@ class Store:
             topic = self.topic(db)
             active_version = topic["version"] if topic else None
             version = None if history else active_version
-            citation = CitationHistory(db, self.topic_id) if with_citations else None
+            citation = CitationHistory(db, self.topic_id, read_only=self.read_only) if with_citations else None
+            observations = OBSERVATIONS_BY_TOPIC.format(paths=self._citation_paths)
+            current_works = WORKS_IN_VERSION.format(paths=self._citation_paths)
             rows = db.execute(
-                f"""WITH observed AS ({TOPIC_OBSERVATIONS})
+                f"""WITH observed AS ({observations})
                    SELECT tw.decision, tw.reading_conflict, tw.first_topic_run, tw.first_tracking_run,
                           work.id,work.title,work.date,work.date_basis,work.sort_date,work.journal,work.url,
                           work.identity,work.identity_note,work.created_at,
@@ -1811,21 +1904,23 @@ class Store:
                           first_topic.version AS first_topic_version,
                           first_tracking.version AS first_tracking_version,
                           CASE WHEN NOT tw.observation_unknown THEN observed.observed END AS first_observed_at,
-                          EXISTS (SELECT 1 FROM topic_work included WHERE included.work_id=work.id
+                          EXISTS (SELECT 1 FROM {self._memberships} included WHERE included.work_id=work.id
                                   AND (NOT ? OR included.topic_id=tw.topic_id)
                                   AND included.decision='included' AND NOT included.reading_conflict) AS shared_included
-                   FROM topic_work tw JOIN work ON work.id=tw.work_id
+                   FROM {self._memberships} tw JOIN work ON work.id=tw.work_id
                    {CLASSIFICATION_JOIN}
                    LEFT JOIN observed ON observed.topic_id=tw.topic_id AND observed.work_id=tw.work_id
                    LEFT JOIN run first_topic ON first_topic.id=tw.first_topic_run
                    LEFT JOIN citation_run first_tracking ON first_tracking.id=tw.first_tracking_run
-                   WHERE tw.topic_id=? AND (? IS NULL OR work.id IN ({CURRENT_WORKS}))
+                   AND (NOT ? OR EXISTS (SELECT 1 FROM {self._citation_paths} path
+                                        WHERE path.work_id=tw.work_id AND path.run_id=first_tracking.id))
+                   WHERE tw.topic_id=? AND (? IS NULL OR work.id IN ({current_works}))
                    ORDER BY work.sort_date DESC, work.id DESC""",
-                (self.read_only, self.topic_id, version, version, version),
+                (self.read_only, self.read_only, self.topic_id, version, version, version),
             ).fetchall()
-            zotero = {row["work_id"]: dict(row) for row in db.execute("""
+            zotero = {row["work_id"]: dict(row) for row in db.execute(f"""
                 SELECT * FROM zotero_sync WHERE library=? AND (NOT ? OR EXISTS (
-                    SELECT 1 FROM topic_work WHERE work_id=zotero_sync.work_id
+                    SELECT 1 FROM {self._memberships} WHERE work_id=zotero_sync.work_id
                     AND topic_id=? AND decision='included' AND NOT reading_conflict))
             """, (zotero_library, self.read_only, self.topic_id))} if zotero_library else {}
             counts = Counter()
@@ -1844,17 +1939,17 @@ class Store:
                 (self.topic_id, version, version),
             ).fetchall()
             citation_paths = db.execute(
-                """SELECT citation_path.work_id, citation_run.version, citation_run.start, citation_run.end,
-                          citation_path.seed_id, citation_path.source, citation_path.direction,
+                f"""SELECT path.work_id, citation_run.version, citation_run.start, citation_run.end,
+                          path.seed_id, path.source, path.direction,
                           (citation_run.scheduled_at IS NOT NULL) AS scheduled,
                           max(citation_run.id) AS run_id, group_concat(citation_run.id) AS run_ids,
                           seed.pmid AS seed_pmid, seed.doi AS seed_doi, seed.title AS seed_title
-                   FROM citation_path JOIN citation_run ON citation_run.id=citation_path.run_id
+                   FROM {self._citation_paths} path JOIN citation_run ON citation_run.id=path.run_id
                    JOIN topic ON topic.version=citation_run.version
-                   JOIN seed ON seed.id=citation_path.seed_id
+                   JOIN seed ON seed.id=path.seed_id
                    WHERE topic_id=? AND (? IS NULL OR citation_run.version=?)
-                   GROUP BY citation_path.work_id, citation_run.version, citation_run.start, citation_run.end,
-                            citation_path.seed_id, citation_path.source, citation_path.direction, scheduled
+                   GROUP BY path.work_id, citation_run.version, citation_run.start, citation_run.end,
+                            path.seed_id, path.source, path.direction, scheduled
                    ORDER BY run_id DESC""",
                 (self.topic_id, version, version),
             ).fetchall()

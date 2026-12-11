@@ -18,7 +18,7 @@ def seed_direction(row):
 
 
 class CitationHistory:
-    def __init__(self, db, topic_id):
+    def __init__(self, db, topic_id, *, read_only=False):
         self.tasks = {}
         self.first_complete = {}
         self.uncertain = set()
@@ -57,9 +57,10 @@ class CitationHistory:
                     self.uncertain_sources.add((*scope, task["source"]))
 
         paths = defaultdict(list)
+        path_table = "reader_citation_path" if read_only else "citation_path"
         for row in db.execute(
-            """SELECT path.*, seed.pmid AS seed_pmid, seed.doi AS seed_doi, work.identity
-               FROM citation_path path JOIN citation_run run ON run.id=path.run_id
+            f"""SELECT path.*, seed.pmid AS seed_pmid, seed.doi AS seed_doi, work.identity
+               FROM {path_table} path JOIN citation_run run ON run.id=path.run_id
                JOIN topic USING(version) JOIN seed ON seed.id=path.seed_id
                JOIN work ON work.id=path.work_id WHERE topic.topic_id=?""",
             (topic_id,),

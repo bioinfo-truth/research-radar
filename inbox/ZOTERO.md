@@ -6,7 +6,7 @@ Zotero 保存正式书目和 PDF。收件箱保存文献的发现路径、主题
 
 在获准的服务进程环境中提供 `ZOTERO_LIBRARY_ID`、`ZOTERO_API_KEY`，团队文库设置 `ZOTERO_LIBRARY_TYPE=group`，个人文库使用默认值 `user`。API 密钥通过原有安全配置注入。核验已有附件时需具备相应的文库与文件读取权限。启用功能需要 PATH 上的 Poppler `pdfinfo`。未指定 `--zotero` 时该功能关闭，`--offline` 保持离线。
 
-先对获准的副本确认没有待恢复的采集任务，再使用只读模式检查指定文献。下面的两个周期参数用于试用。
+先对获准的副本确认没有待恢复的采集任务，再从负责人入口检查指定文献。`--zotero read` 限制对 Zotero 的访问方式。单课题读者还需要 `--read-only-topic 1` 或 `--read-only-topic 2` 固定课题权限。负责人可凭任一主题的有效收录打开已核验的共享 PDF。单课题读者须有本课题的有效收录并通过相同的附件复核。 [单课题只读入口](README.md#单课题只读入口)
 
 ```bash
 python3 -m inbox --db /path/to/authorized-inbox-copy.sqlite3 --port 18765 \

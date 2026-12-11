@@ -281,7 +281,7 @@ class Monitor:
                 history["doi"].add(old_doi)
             if old_pmid:
                 history["pmid"].add(old_pmid)
-        ids, _ = self.store._resolve(db, entry, subscription_history=history)
+        ids, _, _ = self.store._resolve(db, entry, subscription_history=history)
         return ids[0] if len(ids) == 1 else None
 
     def run_source(self, id, *, until=None, wechat_root=None, fetch=None, today=None):

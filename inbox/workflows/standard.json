@@ -1,0 +1,49 @@
+{
+  "id": "RadarStandard087",
+  "name": "Research Radar · Publisher directory check",
+  "active": false,
+  "nodes": [
+    {
+      "id": "254a1908-467c-4def-a069-b6a9aedab0b8",
+      "name": "Manual check",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        240,
+        200
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "a265d618-d5b0-40d3-9d07-276ffb63eb7b",
+      "name": "Check publisher directory",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [
+        540,
+        200
+      ],
+      "parameters": {
+        "command": "cd \"$RR_MONITOR_ROOT\" && exec python3 -m inbox.monitor_cli --db \"${RR_MONITOR_DB:?Set RR_MONITOR_DB}\" standard-check --source gb-t-41910-2022",
+        "executeOnce": true
+      }
+    }
+  ],
+  "connections": {
+    "Manual check": {
+      "main": [
+        [
+          {
+            "node": "Check publisher directory",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "timezone": "UTC",
+    "executionOrder": "v1"
+  }
+}

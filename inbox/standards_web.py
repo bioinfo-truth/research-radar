@@ -176,7 +176,7 @@ def standard_fields(record):
         field("发布说明", record.publication_note) if record.publication_note else "",
         field("等同采用", record.adoption) if record.adoption else "",
         field("适用范围", record.scope),
-        date_field("核对日期", CHECKED),
+        date_field("正式目录核对日期" if record.path == DETAIL_PATH else "核对日期", CHECKED),
         source_field("正式版依据" if record.publication == "published" else "文件依据",
                      record.official, record.official_label),
         source_field("关联计划（非草案）", record.plan_source, record.plan) if record.plan else "",
@@ -241,7 +241,67 @@ def matches_version(paper):
     ))
 
 
-def standards_page(path, *, catalog=DEFAULT_CATALOG, status="all", return_url=None):
+def directory_review(record, review):
+    if record.path != DETAIL_PATH or record.official != OFFICIAL:
+        return ""
+    from .standards_review import FIELDS
+
+    labels = {"running": "检查中（若中断可重新检查）", "baseline": "成功 · 建立基线",
+              "unchanged": "成功 · 与正式记录一致", "changed": "成功 · 发现待复核差异",
+              "read_failed": "读取失败", "missing_fields": "缺失或无效关键字段",
+              "superseded": "已被后续检查取代"}
+
+    def show_attempt(row):
+        if not row:
+            return "暂无"
+        result = escape(labels[row["state"]])
+        mode = "隔离回放（测试输入）" if row["mode"] == "replay" else "直接读取"
+        result += f" · {mode} · 开始 {escape(row['started_at'])}"
+        if row["finished_at"]:
+            result += f" · 完成 {escape(row['finished_at'])}"
+        if row["error"]:
+            result += f" · {escape(row['error'])}"
+        if row["raw_sha256"]:
+            result += f"<br>输入 SHA-256：<code>{escape(row['raw_sha256'])}</code>"
+        return result
+
+    latest = review["latest_attempt"] if review else None
+    success = review["last_success"] if review else None
+    match = review["last_match"] if review else None
+    changes = review["changes"] if review else []
+    evidence = f'<a href="{escape(OFFICIAL)}">发布方公开目录</a>'
+    warning = ('<p><strong>隔离回放（测试输入）</strong>：以下回执不代表实时官方状态。</p>'
+               if latest and latest["mode"] == "replay" else "")
+    observed = ""
+    if success:
+        fields = "".join(f"<dt>{label}</dt><dd>{escape(success['observed'][key])}</dd>"
+                         for key, label in FIELDS.items())
+        observed = f'<h3>最近成功观察的元数据（非正式目录修订）</h3><dl class="standard-fields">{fields}</dl>'
+    items = []
+    for change in changes:
+        differences = "".join(f"<li>{label}：前值 {escape(change['previous'][key])} → "
+                              f"观察值 {escape(change['observed'][key])}</li>"
+                              for key, label in FIELDS.items() if change["previous"][key] != change["observed"][key])
+        active = success and success["change_id"] == change["id"]
+        items.append(f"<li><strong>待复核 #{change['id']}</strong>"
+                     f" · {'最近成功仍观察到此差异' if active else '历史观察差异'}"
+                     f" · 首次回执 #{change['first_check_id']} · {escape(change['first_observed_at'])} · {evidence}"
+                     f"<br>输入 SHA-256：<code>{escape(change['first_sha256'])}</code>"
+                     f"<ul>{differences}</ul></li>")
+    pending = "<ul>" + "".join(items) + "</ul>" if items else "<p>暂无待复核差异。</p>"
+    return f"""<section class="panel standard-review">
+      <h2>发布方目录复查</h2>{warning}
+      <p>依据：{evidence}。下列观察不自动修改上方正式目录或版本关系。</p>
+      <dl class="standard-fields">
+        <dt>本次检查</dt><dd>{show_attempt(latest) if latest else '未检查'}</dd>
+        <dt>最近成功检查</dt><dd>{show_attempt(success)}</dd>
+        <dt>最近与正式记录一致</dt><dd>{show_attempt(match)}</dd>
+      </dl>{observed}
+      <h3>待复核差异</h3>{pending}
+    </section>"""
+
+
+def standards_page(path, *, catalog=DEFAULT_CATALOG, status="all", return_url=None, review=None):
     def link(target):
         return directory_url(target, status, return_url)
 
@@ -257,7 +317,7 @@ def standards_page(path, *, catalog=DEFAULT_CATALOG, status="all", return_url=No
         title = record.name
         parents = (f'<a href="{link(STANDARDS_PATH)}">标准</a>'
                    f'<a href="{link(record.direction)}">{directions[record.direction]}</a>')
-        body = standard_fields(record) + related_versions(catalog, record, link)
+        body = standard_fields(record) + directory_review(record, review) + related_versions(catalog, record, link)
     back = (f'<a href="{escape(return_url)}">返回原课题</a>' if return_url
             else '<a href="/">返回收件箱</a>')
     return f"""<!doctype html>

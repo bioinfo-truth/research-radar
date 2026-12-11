@@ -1,0 +1,1396 @@
+{
+  "source": "https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=FE0C66561094B162C613B00CC233FB94",
+  "python": "3.14.4",
+  "sqlite": "3.46.1",
+  "live": {
+    "runs": [
+      {
+        "id": 1,
+        "source_id": "gb-t-41910-2022",
+        "source_url": "https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=FE0C66561094B162C613B00CC233FB94",
+        "mode": "live",
+        "state": "baseline",
+        "started_at": "2026-12-11T16:31:33.318538+00:00",
+        "finished_at": "2026-12-11T16:31:33.720325+00:00",
+        "raw_sha256": "892d6f24853ad91261c6ec7dde525f973fef0876585abff400206e02a57a0988",
+        "observed": {
+          "effective": "2022-10-12",
+          "name": "洗涤粪菌质量控制和粪菌样本分级",
+          "number": "GB/T 41910-2022",
+          "published": "2022-10-12",
+          "publisher": "国家市场监督管理总局、国家标准化管理委员会",
+          "status": "现行"
+        },
+        "error": null,
+        "change_id": null,
+        "last_success": {
+          "id": 1,
+          "source_id": "gb-t-41910-2022",
+          "source_url": "https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=FE0C66561094B162C613B00CC233FB94",
+          "mode": "live",
+          "state": "baseline",
+          "started_at": "2026-12-11T16:31:33.318538+00:00",
+          "finished_at": "2026-12-11T16:31:33.720325+00:00",
+          "raw_sha256": "892d6f24853ad91261c6ec7dde525f973fef0876585abff400206e02a57a0988",
+          "observed": {
+            "effective": "2022-10-12",
+            "name": "洗涤粪菌质量控制和粪菌样本分级",
+            "number": "GB/T 41910-2022",
+            "published": "2022-10-12",
+            "publisher": "国家市场监督管理总局、国家标准化管理委员会",
+            "status": "现行"
+          },
+          "error": null,
+          "change_id": null
+        },
+        "last_match": {
+          "id": 1,
+          "source_id": "gb-t-41910-2022",
+          "source_url": "https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=FE0C66561094B162C613B00CC233FB94",
+          "mode": "live",
+          "state": "baseline",
+          "started_at": "2026-12-11T16:31:33.318538+00:00",
+          "finished_at": "2026-12-11T16:31:33.720325+00:00",
+          "raw_sha256": "892d6f24853ad91261c6ec7dde525f973fef0876585abff400206e02a57a0988",
+          "observed": {
+            "effective": "2022-10-12",
+            "name": "洗涤粪菌质量控制和粪菌样本分级",
+            "number": "GB/T 41910-2022",
+            "published": "2022-10-12",
+            "publisher": "国家市场监督管理总局、国家标准化管理委员会",
+            "status": "现行"
+          },
+          "error": null,
+          "change_id": null
+        }
+      },
+      {
+        "id": 2,
+        "source_id": "gb-t-41910-2022",
+        "source_url": "https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=FE0C66561094B162C613B00CC233FB94",
+        "mode": "live",
+        "state": "unchanged",
+        "started_at": "2026-12-11T16:32:43.015705+00:00",
+        "finished_at": "2026-12-11T16:32:43.376331+00:00",
+        "raw_sha256": "892d6f24853ad91261c6ec7dde525f973fef0876585abff400206e02a57a0988",
+        "observed": {
+          "effective": "2022-10-12",
+          "name": "洗涤粪菌质量控制和粪菌样本分级",
+          "number": "GB/T 41910-2022",
+          "published": "2022-10-12",
+          "publisher": "国家市场监督管理总局、国家标准化管理委员会",
+          "status": "现行"
+        },
+        "error": null,
+        "change_id": null,
+        "last_success": {
+          "id": 2,
+          "source_id": "gb-t-41910-2022",
+          "source_url": "https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=FE0C66561094B162C613B00CC233FB94",
+          "mode": "live",
+          "state": "unchanged",
+          "started_at": "2026-12-11T16:32:43.015705+00:00",
+          "finished_at": "2026-12-11T16:32:43.376331+00:00",
+          "raw_sha256": "892d6f24853ad91261c6ec7dde525f973fef0876585abff400206e02a57a0988",
+          "observed": {
+            "effective": "2022-10-12",
+            "name": "洗涤粪菌质量控制和粪菌样本分级",
+            "number": "GB/T 41910-2022",
+            "published": "2022-10-12",
+            "publisher": "国家市场监督管理总局、国家标准化管理委员会",
+            "status": "现行"
+          },
+          "error": null,
+          "change_id": null
+        },
+        "last_match": {
+          "id": 2,
+          "source_id": "gb-t-41910-2022",
+          "source_url": "https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=FE0C66561094B162C613B00CC233FB94",
+          "mode": "live",
+          "state": "unchanged",
+          "started_at": "2026-12-11T16:32:43.015705+00:00",
+          "finished_at": "2026-12-11T16:32:43.376331+00:00",
+          "raw_sha256": "892d6f24853ad91261c6ec7dde525f973fef0876585abff400206e02a57a0988",
+          "observed": {
+            "effective": "2022-10-12",
+            "name": "洗涤粪菌质量控制和粪菌样本分级",
+            "number": "GB/T 41910-2022",
+            "published": "2022-10-12",
+            "publisher": "国家市场监督管理总局、国家标准化管理委员会",
+            "status": "现行"
+          },
+          "error": null,
+          "change_id": null
+        }
+      },
+      {
+        "id": 3,
+        "source_id": "gb-t-41910-2022",
+        "source_url": "https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=FE0C66561094B162C613B00CC233FB94",
+        "mode": "live",
+        "state": "unchanged",
+        "started_at": "2026-12-11T16:34:58.581632+00:00",
+        "finished_at": "2026-12-11T16:34:58.886649+00:00",
+        "raw_sha256": "892d6f24853ad91261c6ec7dde525f973fef0876585abff400206e02a57a0988",
+        "observed": {
+          "effective": "2022-10-12",
+          "name": "洗涤粪菌质量控制和粪菌样本分级",
+          "number": "GB/T 41910-2022",
+          "published": "2022-10-12",
+          "publisher": "国家市场监督管理总局、国家标准化管理委员会",
+          "status": "现行"
+        },
+        "error": null,
+        "change_id": null,
+        "last_success": {
+          "id": 3,
+          "source_id": "gb-t-41910-2022",
+          "source_url": "https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=FE0C66561094B162C613B00CC233FB94",
+          "mode": "live",
+          "state": "unchanged",
+          "started_at": "2026-12-11T16:34:58.581632+00:00",
+          "finished_at": "2026-12-11T16:34:58.886649+00:00",
+          "raw_sha256": "892d6f24853ad91261c6ec7dde525f973fef0876585abff400206e02a57a0988",
+          "observed": {
+            "effective": "2022-10-12",
+            "name": "洗涤粪菌质量控制和粪菌样本分级",
+            "number": "GB/T 41910-2022",
+            "published": "2022-10-12",
+            "publisher": "国家市场监督管理总局、国家标准化管理委员会",
+            "status": "现行"
+          },
+          "error": null,
+          "change_id": null
+        },
+        "last_match": {
+          "id": 3,
+          "source_id": "gb-t-41910-2022",
+          "source_url": "https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=FE0C66561094B162C613B00CC233FB94",
+          "mode": "live",
+          "state": "unchanged",
+          "started_at": "2026-12-11T16:34:58.581632+00:00",
+          "finished_at": "2026-12-11T16:34:58.886649+00:00",
+          "raw_sha256": "892d6f24853ad91261c6ec7dde525f973fef0876585abff400206e02a57a0988",
+          "observed": {
+            "effective": "2022-10-12",
+            "name": "洗涤粪菌质量控制和粪菌样本分级",
+            "number": "GB/T 41910-2022",
+            "published": "2022-10-12",
+            "publisher": "国家市场监督管理总局、国家标准化管理委员会",
+            "status": "现行"
+          },
+          "error": null,
+          "change_id": null
+        }
+      }
+    ],
+    "after": {
+      "source_id": "gb-t-41910-2022",
+      "source_url": "https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=FE0C66561094B162C613B00CC233FB94",
+      "detail_path": "/standards/fecal-transplant/gb-t-41910-2022",
+      "formal": {
+        "number": "GB/T 41910-2022",
+        "name": "洗涤粪菌质量控制和粪菌样本分级",
+        "status": "现行",
+        "published": "2022-10-12",
+        "effective": "2022-10-12",
+        "publisher": "国家市场监督管理总局、国家标准化管理委员会"
+      },
+      "formal_checked": "2026-12-11",
+      "latest_attempt": {
+        "id": 3,
+        "source_id": "gb-t-41910-2022",
+        "source_url": "https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=FE0C66561094B162C613B00CC233FB94",
+        "mode": "live",
+        "state": "unchanged",
+        "started_at": "2026-12-11T16:34:58.581632+00:00",
+        "finished_at": "2026-12-11T16:34:58.886649+00:00",
+        "raw_sha256": "892d6f24853ad91261c6ec7dde525f973fef0876585abff400206e02a57a0988",
+        "observed": {
+          "effective": "2022-10-12",
+          "name": "洗涤粪菌质量控制和粪菌样本分级",
+          "number": "GB/T 41910-2022",
+          "published": "2022-10-12",
+          "publisher": "国家市场监督管理总局、国家标准化管理委员会",
+          "status": "现行"
+        },
+        "error": null,
+        "change_id": null
+      },
+      "last_success": {
+        "id": 3,
+        "source_id": "gb-t-41910-2022",
+        "source_url": "https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=FE0C66561094B162C613B00CC233FB94",
+        "mode": "live",
+        "state": "unchanged",
+        "started_at": "2026-12-11T16:34:58.581632+00:00",
+        "finished_at": "2026-12-11T16:34:58.886649+00:00",
+        "raw_sha256": "892d6f24853ad91261c6ec7dde525f973fef0876585abff400206e02a57a0988",
+        "observed": {
+          "effective": "2022-10-12",
+          "name": "洗涤粪菌质量控制和粪菌样本分级",
+          "number": "GB/T 41910-2022",
+          "published": "2022-10-12",
+          "publisher": "国家市场监督管理总局、国家标准化管理委员会",
+          "status": "现行"
+        },
+        "error": null,
+        "change_id": null
+      },
+      "last_match": {
+        "id": 3,
+        "source_id": "gb-t-41910-2022",
+        "source_url": "https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=FE0C66561094B162C613B00CC233FB94",
+        "mode": "live",
+        "state": "unchanged",
+        "started_at": "2026-12-11T16:34:58.581632+00:00",
+        "finished_at": "2026-12-11T16:34:58.886649+00:00",
+        "raw_sha256": "892d6f24853ad91261c6ec7dde525f973fef0876585abff400206e02a57a0988",
+        "observed": {
+          "effective": "2022-10-12",
+          "name": "洗涤粪菌质量控制和粪菌样本分级",
+          "number": "GB/T 41910-2022",
+          "published": "2022-10-12",
+          "publisher": "国家市场监督管理总局、国家标准化管理委员会",
+          "status": "现行"
+        },
+        "error": null,
+        "change_id": null
+      },
+      "changes": []
+    }
+  },
+  "replay": {
+    "before": {
+      "source_id": "gb-t-41910-2022",
+      "source_url": "https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=FE0C66561094B162C613B00CC233FB94",
+      "detail_path": "/standards/fecal-transplant/gb-t-41910-2022",
+      "formal": {
+        "number": "GB/T 41910-2022",
+        "name": "洗涤粪菌质量控制和粪菌样本分级",
+        "status": "现行",
+        "published": "2022-10-12",
+        "effective": "2022-10-12",
+        "publisher": "国家市场监督管理总局、国家标准化管理委员会"
+      },
+      "formal_checked": "2026-12-11",
+      "latest_attempt": null,
+      "last_success": null,
+      "last_match": null,
+      "changes": []
+    },
+    "runs": [
+      {
+        "case": "baseline",
+        "receipt": {
+          "id": 1,
+          "source_id": "gb-t-41910-2022",
+          "source_url": "https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=FE0C66561094B162C613B00CC233FB94",
+          "mode": "replay",
+          "state": "baseline",
+          "started_at": "2026-12-11T16:32:59.310256+00:00",
+          "finished_at": "2026-12-11T16:32:59.313109+00:00",
+          "raw_sha256": "3612c45dad05ae20b995eb0c8d2f9f2e89461ec39fc504a7a94ad472f8980a86",
+          "observed": {
+            "effective": "2022-10-12",
+            "name": "洗涤粪菌质量控制和粪菌样本分级",
+            "number": "GB/T 41910-2022",
+            "published": "2022-10-12",
+            "publisher": "国家市场监督管理总局、国家标准化管理委员会",
+            "status": "现行"
+          },
+          "error": null,
+          "change_id": null,
+          "last_success": {
+            "id": 1,
+            "source_id": "gb-t-41910-2022",
+            "source_url": "https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=FE0C66561094B162C613B00CC233FB94",
+            "mode": "replay",
+            "state": "baseline",
+            "started_at": "2026-12-11T16:32:59.310256+00:00",
+            "finished_at": "2026-12-11T16:32:59.313109+00:00",
+            "raw_sha256": "3612c45dad05ae20b995eb0c8d2f9f2e89461ec39fc504a7a94ad472f8980a86",
+            "observed": {
+              "effective": "2022-10-12",
+              "name": "洗涤粪菌质量控制和粪菌样本分级",
+              "number": "GB/T 41910-2022",
+              "published": "2022-10-12",
+              "publisher": "国家市场监督管理总局、国家标准化管理委员会",
+              "status": "现行"
+            },
+            "error": null,
+            "change_id": null
+          },
+          "last_match": {
+            "id": 1,
+            "source_id": "gb-t-41910-2022",
+            "source_url": "https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=FE0C66561094B162C613B00CC233FB94",
+            "mode": "replay",
+            "state": "baseline",
+            "started_at": "2026-12-11T16:32:59.310256+00:00",
+            "finished_at": "2026-12-11T16:32:59.313109+00:00",
+            "raw_sha256": "3612c45dad05ae20b995eb0c8d2f9f2e89461ec39fc504a7a94ad472f8980a86",
+            "observed": {
+              "effective": "2022-10-12",
+              "name": "洗涤粪菌质量控制和粪菌样本分级",
+              "number": "GB/T 41910-2022",
+              "published": "2022-10-12",
+              "publisher": "国家市场监督管理总局、国家标准化管理委员会",
+              "status": "现行"
+            },
+            "error": null,
+            "change_id": null
+          }
+        }
+      },
+      {
+        "case": "same",
+        "receipt": {
+          "id": 2,
+          "source_id": "gb-t-41910-2022",
+          "source_url": "https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=FE0C66561094B162C613B00CC233FB94",
+          "mode": "replay",
+          "state": "unchanged",
+          "started_at": "2026-12-11T16:32:59.315670+00:00",
+          "finished_at": "2026-12-11T16:32:59.317903+00:00",
+          "raw_sha256": "3612c45dad05ae20b995eb0c8d2f9f2e89461ec39fc504a7a94ad472f8980a86",
+          "observed": {
+            "effective": "2022-10-12",
+            "name": "洗涤粪菌质量控制和粪菌样本分级",
+            "number": "GB/T 41910-2022",
+            "published": "2022-10-12",
+            "publisher": "国家市场监督管理总局、国家标准化管理委员会",
+            "status": "现行"
+          },
+          "error": null,
+          "change_id": null,
+          "last_success": {
+            "id": 2,
+            "source_id": "gb-t-41910-2022",
+            "source_url": "https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=FE0C66561094B162C613B00CC233FB94",
+            "mode": "replay",
+            "state": "unchanged",
+            "started_at": "2026-12-11T16:32:59.315670+00:00",
+            "finished_at": "2026-12-11T16:32:59.317903+00:00",
+            "raw_sha256": "3612c45dad05ae20b995eb0c8d2f9f2e89461ec39fc504a7a94ad472f8980a86",
+            "observed": {
+              "effective": "2022-10-12",
+              "name": "洗涤粪菌质量控制和粪菌样本分级",
+              "number": "GB/T 41910-2022",
+              "published": "2022-10-12",
+              "publisher": "国家市场监督管理总局、国家标准化管理委员会",
+              "status": "现行"
+            },
+            "error": null,
+            "change_id": null
+          },
+          "last_match": {
+            "id": 2,
+            "source_id": "gb-t-41910-2022",
+            "source_url": "https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=FE0C66561094B162C613B00CC233FB94",
+            "mode": "replay",
+            "state": "unchanged",
+            "started_at": "2026-12-11T16:32:59.315670+00:00",
+            "finished_at": "2026-12-11T16:32:59.317903+00:00",
+            "raw_sha256": "3612c45dad05ae20b995eb0c8d2f9f2e89461ec39fc504a7a94ad472f8980a86",
+            "observed": {
+              "effective": "2022-10-12",
+              "name": "洗涤粪菌质量控制和粪菌样本分级",
+              "number": "GB/T 41910-2022",
+              "published": "2022-10-12",
+              "publisher": "国家市场监督管理总局、国家标准化管理委员会",
+              "status": "现行"
+            },
+            "error": null,
+            "change_id": null
+          }
+        }
+      },
+      {
+        "case": "decoration",
+        "receipt": {
+          "id": 3,
+          "source_id": "gb-t-41910-2022",
+          "source_url": "https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=FE0C66561094B162C613B00CC233FB94",
+          "mode": "replay",
+          "state": "unchanged",
+          "started_at": "2026-12-11T16:32:59.320124+00:00",
+          "finished_at": "2026-12-11T16:32:59.322282+00:00",
+          "raw_sha256": "a3a59e95700e2bacd92128976c1400df9edf262d03eb3e73d1031e128b59058c",
+          "observed": {
+            "effective": "2022-10-12",
+            "name": "洗涤粪菌质量控制和粪菌样本分级",
+            "number": "GB/T 41910-2022",
+            "published": "2022-10-12",
+            "publisher": "国家市场监督管理总局、国家标准化管理委员会",
+            "status": "现行"
+          },
+          "error": null,
+          "change_id": null,
+          "last_success": {
+            "id": 3,
+            "source_id": "gb-t-41910-2022",
+            "source_url": "https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=FE0C66561094B162C613B00CC233FB94",
+            "mode": "replay",
+            "state": "unchanged",
+            "started_at": "2026-12-11T16:32:59.320124+00:00",
+            "finished_at": "2026-12-11T16:32:59.322282+00:00",
+            "raw_sha256": "a3a59e95700e2bacd92128976c1400df9edf262d03eb3e73d1031e128b59058c",
+            "observed": {
+              "effective": "2022-10-12",
+              "name": "洗涤粪菌质量控制和粪菌样本分级",
+              "number": "GB/T 41910-2022",
+              "published": "2022-10-12",
+              "publisher": "国家市场监督管理总局、国家标准化管理委员会",
+              "status": "现行"
+            },
+            "error": null,
+            "change_id": null
+          },
+          "last_match": {
+            "id": 3,
+            "source_id": "gb-t-41910-2022",
+            "source_url": "https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=FE0C66561094B162C613B00CC233FB94",
+            "mode": "replay",
+            "state": "unchanged",
+            "started_at": "2026-12-11T16:32:59.320124+00:00",
+            "finished_at": "2026-12-11T16:32:59.322282+00:00",
+            "raw_sha256": "a3a59e95700e2bacd92128976c1400df9edf262d03eb3e73d1031e128b59058c",
+            "observed": {
+              "effective": "2022-10-12",
+              "name": "洗涤粪菌质量控制和粪菌样本分级",
+              "number": "GB/T 41910-2022",
+              "published": "2022-10-12",
+              "publisher": "国家市场监督管理总局、国家标准化管理委员会",
+              "status": "现行"
+            },
+            "error": null,
+            "change_id": null
+          }
+        }
+      },
+      {
+        "case": "state_change_simulated",
+        "receipt": {
+          "id": 4,
+          "source_id": "gb-t-41910-2022",
+          "source_url": "https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=FE0C66561094B162C613B00CC233FB94",
+          "mode": "replay",
+          "state": "changed",
+          "started_at": "2026-12-11T16:32:59.324589+00:00",
+          "finished_at": "2026-12-11T16:32:59.326884+00:00",
+          "raw_sha256": "e26a0484e3eed90e23867ab9ddea5728781eb612dd59a8d4f806b48c8e757d62",
+          "observed": {
+            "effective": "2022-10-12",
+            "name": "洗涤粪菌质量控制和粪菌样本分级",
+            "number": "GB/T 41910-2022",
+            "published": "2022-10-12",
+            "publisher": "国家市场监督管理总局、国家标准化管理委员会",
+            "status": "废止"
+          },
+          "error": null,
+          "change_id": 1,
+          "last_success": {
+            "id": 4,
+            "source_id": "gb-t-41910-2022",
+            "source_url": "https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=FE0C66561094B162C613B00CC233FB94",
+            "mode": "replay",
+            "state": "changed",
+            "started_at": "2026-12-11T16:32:59.324589+00:00",
+            "finished_at": "2026-12-11T16:32:59.326884+00:00",
+            "raw_sha256": "e26a0484e3eed90e23867ab9ddea5728781eb612dd59a8d4f806b48c8e757d62",
+            "observed": {
+              "effective": "2022-10-12",
+              "name": "洗涤粪菌质量控制和粪菌样本分级",
+              "number": "GB/T 41910-2022",
+              "published": "2022-10-12",
+              "publisher": "国家市场监督管理总局、国家标准化管理委员会",
+              "status": "废止"
+            },
+            "error": null,
+            "change_id": 1
+          },
+          "last_match": {
+            "id": 3,
+            "source_id": "gb-t-41910-2022",
+            "source_url": "https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=FE0C66561094B162C613B00CC233FB94",
+            "mode": "replay",
+            "state": "unchanged",
+            "started_at": "2026-12-11T16:32:59.320124+00:00",
+            "finished_at": "2026-12-11T16:32:59.322282+00:00",
+            "raw_sha256": "a3a59e95700e2bacd92128976c1400df9edf262d03eb3e73d1031e128b59058c",
+            "observed": {
+              "effective": "2022-10-12",
+              "name": "洗涤粪菌质量控制和粪菌样本分级",
+              "number": "GB/T 41910-2022",
+              "published": "2022-10-12",
+              "publisher": "国家市场监督管理总局、国家标准化管理委员会",
+              "status": "现行"
+            },
+            "error": null,
+            "change_id": null
+          }
+        }
+      },
+      {
+        "case": "state_repeat_simulated",
+        "receipt": {
+          "id": 5,
+          "source_id": "gb-t-41910-2022",
+          "source_url": "https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=FE0C66561094B162C613B00CC233FB94",
+          "mode": "replay",
+          "state": "changed",
+          "started_at": "2026-12-11T16:32:59.329254+00:00",
+          "finished_at": "2026-12-11T16:32:59.331487+00:00",
+          "raw_sha256": "e26a0484e3eed90e23867ab9ddea5728781eb612dd59a8d4f806b48c8e757d62",
+          "observed": {
+            "effective": "2022-10-12",
+            "name": "洗涤粪菌质量控制和粪菌样本分级",
+            "number": "GB/T 41910-2022",
+            "published": "2022-10-12",
+            "publisher": "国家市场监督管理总局、国家标准化管理委员会",
+            "status": "废止"
+          },
+          "error": null,
+          "change_id": 1,
+          "last_success": {
+            "id": 5,
+            "source_id": "gb-t-41910-2022",
+            "source_url": "https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=FE0C66561094B162C613B00CC233FB94",
+            "mode": "replay",
+            "state": "changed",
+            "started_at": "2026-12-11T16:32:59.329254+00:00",
+            "finished_at": "2026-12-11T16:32:59.331487+00:00",
+            "raw_sha256": "e26a0484e3eed90e23867ab9ddea5728781eb612dd59a8d4f806b48c8e757d62",
+            "observed": {
+              "effective": "2022-10-12",
+              "name": "洗涤粪菌质量控制和粪菌样本分级",
+              "number": "GB/T 41910-2022",
+              "published": "2022-10-12",
+              "publisher": "国家市场监督管理总局、国家标准化管理委员会",
+              "status": "废止"
+            },
+            "error": null,
+            "change_id": 1
+          },
+          "last_match": {
+            "id": 3,
+            "source_id": "gb-t-41910-2022",
+            "source_url": "https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=FE0C66561094B162C613B00CC233FB94",
+            "mode": "replay",
+            "state": "unchanged",
+            "started_at": "2026-12-11T16:32:59.320124+00:00",
+            "finished_at": "2026-12-11T16:32:59.322282+00:00",
+            "raw_sha256": "a3a59e95700e2bacd92128976c1400df9edf262d03eb3e73d1031e128b59058c",
+            "observed": {
+              "effective": "2022-10-12",
+              "name": "洗涤粪菌质量控制和粪菌样本分级",
+              "number": "GB/T 41910-2022",
+              "published": "2022-10-12",
+              "publisher": "国家市场监督管理总局、国家标准化管理委员会",
+              "status": "现行"
+            },
+            "error": null,
+            "change_id": null
+          }
+        }
+      },
+      {
+        "case": "version_change_simulated",
+        "receipt": {
+          "id": 6,
+          "source_id": "gb-t-41910-2022",
+          "source_url": "https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=FE0C66561094B162C613B00CC233FB94",
+          "mode": "replay",
+          "state": "changed",
+          "started_at": "2026-12-11T16:32:59.333575+00:00",
+          "finished_at": "2026-12-11T16:32:59.335791+00:00",
+          "raw_sha256": "8f641bbff7fe405b16bac3e35077d7d341a16cc80632abeadabd68699acaf27d",
+          "observed": {
+            "effective": "2022-10-12",
+            "name": "洗涤粪菌质量控制和粪菌样本分级",
+            "number": "GB/T 41910-2025",
+            "published": "2022-10-12",
+            "publisher": "国家市场监督管理总局、国家标准化管理委员会",
+            "status": "现行"
+          },
+          "error": null,
+          "change_id": 2,
+          "last_success": {
+            "id": 6,
+            "source_id": "gb-t-41910-2022",
+            "source_url": "https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=FE0C66561094B162C613B00CC233FB94",
+            "mode": "replay",
+            "state": "changed",
+            "started_at": "2026-12-11T16:32:59.333575+00:00",
+            "finished_at": "2026-12-11T16:32:59.335791+00:00",
+            "raw_sha256": "8f641bbff7fe405b16bac3e35077d7d341a16cc80632abeadabd68699acaf27d",
+            "observed": {
+              "effective": "2022-10-12",
+              "name": "洗涤粪菌质量控制和粪菌样本分级",
+              "number": "GB/T 41910-2025",
+              "published": "2022-10-12",
+              "publisher": "国家市场监督管理总局、国家标准化管理委员会",
+              "status": "现行"
+            },
+            "error": null,
+            "change_id": 2
+          },
+          "last_match": {
+            "id": 3,
+            "source_id": "gb-t-41910-2022",
+            "source_url": "https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=FE0C66561094B162C613B00CC233FB94",
+            "mode": "replay",
+            "state": "unchanged",
+            "started_at": "2026-12-11T16:32:59.320124+00:00",
+            "finished_at": "2026-12-11T16:32:59.322282+00:00",
+            "raw_sha256": "a3a59e95700e2bacd92128976c1400df9edf262d03eb3e73d1031e128b59058c",
+            "observed": {
+              "effective": "2022-10-12",
+              "name": "洗涤粪菌质量控制和粪菌样本分级",
+              "number": "GB/T 41910-2022",
+              "published": "2022-10-12",
+              "publisher": "国家市场监督管理总局、国家标准化管理委员会",
+              "status": "现行"
+            },
+            "error": null,
+            "change_id": null
+          }
+        }
+      },
+      {
+        "case": "version_repeat_simulated",
+        "receipt": {
+          "id": 7,
+          "source_id": "gb-t-41910-2022",
+          "source_url": "https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=FE0C66561094B162C613B00CC233FB94",
+          "mode": "replay",
+          "state": "changed",
+          "started_at": "2026-12-11T16:32:59.338393+00:00",
+          "finished_at": "2026-12-11T16:32:59.340658+00:00",
+          "raw_sha256": "8f641bbff7fe405b16bac3e35077d7d341a16cc80632abeadabd68699acaf27d",
+          "observed": {
+            "effective": "2022-10-12",
+            "name": "洗涤粪菌质量控制和粪菌样本分级",
+            "number": "GB/T 41910-2025",
+            "published": "2022-10-12",
+            "publisher": "国家市场监督管理总局、国家标准化管理委员会",
+            "status": "现行"
+          },
+          "error": null,
+          "change_id": 2,
+          "last_success": {
+            "id": 7,
+            "source_id": "gb-t-41910-2022",
+            "source_url": "https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=FE0C66561094B162C613B00CC233FB94",
+            "mode": "replay",
+            "state": "changed",
+            "started_at": "2026-12-11T16:32:59.338393+00:00",
+            "finished_at": "2026-12-11T16:32:59.340658+00:00",
+            "raw_sha256": "8f641bbff7fe405b16bac3e35077d7d341a16cc80632abeadabd68699acaf27d",
+            "observed": {
+              "effective": "2022-10-12",
+              "name": "洗涤粪菌质量控制和粪菌样本分级",
+              "number": "GB/T 41910-2025",
+              "published": "2022-10-12",
+              "publisher": "国家市场监督管理总局、国家标准化管理委员会",
+              "status": "现行"
+            },
+            "error": null,
+            "change_id": 2
+          },
+          "last_match": {
+            "id": 3,
+            "source_id": "gb-t-41910-2022",
+            "source_url": "https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=FE0C66561094B162C613B00CC233FB94",
+            "mode": "replay",
+            "state": "unchanged",
+            "started_at": "2026-12-11T16:32:59.320124+00:00",
+            "finished_at": "2026-12-11T16:32:59.322282+00:00",
+            "raw_sha256": "a3a59e95700e2bacd92128976c1400df9edf262d03eb3e73d1031e128b59058c",
+            "observed": {
+              "effective": "2022-10-12",
+              "name": "洗涤粪菌质量控制和粪菌样本分级",
+              "number": "GB/T 41910-2022",
+              "published": "2022-10-12",
+              "publisher": "国家市场监督管理总局、国家标准化管理委员会",
+              "status": "现行"
+            },
+            "error": null,
+            "change_id": null
+          }
+        }
+      },
+      {
+        "case": "read_failure_simulated",
+        "receipt": {
+          "id": 8,
+          "source_id": "gb-t-41910-2022",
+          "source_url": "https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=FE0C66561094B162C613B00CC233FB94",
+          "mode": "replay",
+          "state": "read_failed",
+          "started_at": "2026-12-11T16:32:59.342918+00:00",
+          "finished_at": "2026-12-11T16:32:59.344933+00:00",
+          "raw_sha256": null,
+          "observed": null,
+          "error": "TimeoutError",
+          "change_id": null,
+          "last_success": {
+            "id": 7,
+            "source_id": "gb-t-41910-2022",
+            "source_url": "https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=FE0C66561094B162C613B00CC233FB94",
+            "mode": "replay",
+            "state": "changed",
+            "started_at": "2026-12-11T16:32:59.338393+00:00",
+            "finished_at": "2026-12-11T16:32:59.340658+00:00",
+            "raw_sha256": "8f641bbff7fe405b16bac3e35077d7d341a16cc80632abeadabd68699acaf27d",
+            "observed": {
+              "effective": "2022-10-12",
+              "name": "洗涤粪菌质量控制和粪菌样本分级",
+              "number": "GB/T 41910-2025",
+              "published": "2022-10-12",
+              "publisher": "国家市场监督管理总局、国家标准化管理委员会",
+              "status": "现行"
+            },
+            "error": null,
+            "change_id": 2
+          },
+          "last_match": {
+            "id": 3,
+            "source_id": "gb-t-41910-2022",
+            "source_url": "https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=FE0C66561094B162C613B00CC233FB94",
+            "mode": "replay",
+            "state": "unchanged",
+            "started_at": "2026-12-11T16:32:59.320124+00:00",
+            "finished_at": "2026-12-11T16:32:59.322282+00:00",
+            "raw_sha256": "a3a59e95700e2bacd92128976c1400df9edf262d03eb3e73d1031e128b59058c",
+            "observed": {
+              "effective": "2022-10-12",
+              "name": "洗涤粪菌质量控制和粪菌样本分级",
+              "number": "GB/T 41910-2022",
+              "published": "2022-10-12",
+              "publisher": "国家市场监督管理总局、国家标准化管理委员会",
+              "status": "现行"
+            },
+            "error": null,
+            "change_id": null
+          }
+        }
+      },
+      {
+        "case": "missing_fields_simulated",
+        "receipt": {
+          "id": 9,
+          "source_id": "gb-t-41910-2022",
+          "source_url": "https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=FE0C66561094B162C613B00CC233FB94",
+          "mode": "replay",
+          "state": "missing_fields",
+          "started_at": "2026-12-11T16:32:59.347065+00:00",
+          "finished_at": "2026-12-11T16:32:59.349343+00:00",
+          "raw_sha256": "fb197e192ef5025e5a2f151fccc28fe272c9036e6f1e723d4a678363f239e311",
+          "observed": null,
+          "error": "缺少或无法唯一确定字段：发布单位",
+          "change_id": null,
+          "last_success": {
+            "id": 7,
+            "source_id": "gb-t-41910-2022",
+            "source_url": "https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=FE0C66561094B162C613B00CC233FB94",
+            "mode": "replay",
+            "state": "changed",
+            "started_at": "2026-12-11T16:32:59.338393+00:00",
+            "finished_at": "2026-12-11T16:32:59.340658+00:00",
+            "raw_sha256": "8f641bbff7fe405b16bac3e35077d7d341a16cc80632abeadabd68699acaf27d",
+            "observed": {
+              "effective": "2022-10-12",
+              "name": "洗涤粪菌质量控制和粪菌样本分级",
+              "number": "GB/T 41910-2025",
+              "published": "2022-10-12",
+              "publisher": "国家市场监督管理总局、国家标准化管理委员会",
+              "status": "现行"
+            },
+            "error": null,
+            "change_id": 2
+          },
+          "last_match": {
+            "id": 3,
+            "source_id": "gb-t-41910-2022",
+            "source_url": "https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=FE0C66561094B162C613B00CC233FB94",
+            "mode": "replay",
+            "state": "unchanged",
+            "started_at": "2026-12-11T16:32:59.320124+00:00",
+            "finished_at": "2026-12-11T16:32:59.322282+00:00",
+            "raw_sha256": "a3a59e95700e2bacd92128976c1400df9edf262d03eb3e73d1031e128b59058c",
+            "observed": {
+              "effective": "2022-10-12",
+              "name": "洗涤粪菌质量控制和粪菌样本分级",
+              "number": "GB/T 41910-2022",
+              "published": "2022-10-12",
+              "publisher": "国家市场监督管理总局、国家标准化管理委员会",
+              "status": "现行"
+            },
+            "error": null,
+            "change_id": null
+          }
+        }
+      }
+    ],
+    "after": {
+      "source_id": "gb-t-41910-2022",
+      "source_url": "https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=FE0C66561094B162C613B00CC233FB94",
+      "detail_path": "/standards/fecal-transplant/gb-t-41910-2022",
+      "formal": {
+        "number": "GB/T 41910-2022",
+        "name": "洗涤粪菌质量控制和粪菌样本分级",
+        "status": "现行",
+        "published": "2022-10-12",
+        "effective": "2022-10-12",
+        "publisher": "国家市场监督管理总局、国家标准化管理委员会"
+      },
+      "formal_checked": "2026-12-11",
+      "latest_attempt": {
+        "id": 9,
+        "source_id": "gb-t-41910-2022",
+        "source_url": "https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=FE0C66561094B162C613B00CC233FB94",
+        "mode": "replay",
+        "state": "missing_fields",
+        "started_at": "2026-12-11T16:32:59.347065+00:00",
+        "finished_at": "2026-12-11T16:32:59.349343+00:00",
+        "raw_sha256": "fb197e192ef5025e5a2f151fccc28fe272c9036e6f1e723d4a678363f239e311",
+        "observed": null,
+        "error": "缺少或无法唯一确定字段：发布单位",
+        "change_id": null
+      },
+      "last_success": {
+        "id": 7,
+        "source_id": "gb-t-41910-2022",
+        "source_url": "https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=FE0C66561094B162C613B00CC233FB94",
+        "mode": "replay",
+        "state": "changed",
+        "started_at": "2026-12-11T16:32:59.338393+00:00",
+        "finished_at": "2026-12-11T16:32:59.340658+00:00",
+        "raw_sha256": "8f641bbff7fe405b16bac3e35077d7d341a16cc80632abeadabd68699acaf27d",
+        "observed": {
+          "effective": "2022-10-12",
+          "name": "洗涤粪菌质量控制和粪菌样本分级",
+          "number": "GB/T 41910-2025",
+          "published": "2022-10-12",
+          "publisher": "国家市场监督管理总局、国家标准化管理委员会",
+          "status": "现行"
+        },
+        "error": null,
+        "change_id": 2
+      },
+      "last_match": {
+        "id": 3,
+        "source_id": "gb-t-41910-2022",
+        "source_url": "https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=FE0C66561094B162C613B00CC233FB94",
+        "mode": "replay",
+        "state": "unchanged",
+        "started_at": "2026-12-11T16:32:59.320124+00:00",
+        "finished_at": "2026-12-11T16:32:59.322282+00:00",
+        "raw_sha256": "a3a59e95700e2bacd92128976c1400df9edf262d03eb3e73d1031e128b59058c",
+        "observed": {
+          "effective": "2022-10-12",
+          "name": "洗涤粪菌质量控制和粪菌样本分级",
+          "number": "GB/T 41910-2022",
+          "published": "2022-10-12",
+          "publisher": "国家市场监督管理总局、国家标准化管理委员会",
+          "status": "现行"
+        },
+        "error": null,
+        "change_id": null
+      },
+      "changes": [
+        {
+          "id": 2,
+          "source_id": "gb-t-41910-2022",
+          "previous": {
+            "effective": "2022-10-12",
+            "name": "洗涤粪菌质量控制和粪菌样本分级",
+            "number": "GB/T 41910-2022",
+            "published": "2022-10-12",
+            "publisher": "国家市场监督管理总局、国家标准化管理委员会",
+            "status": "现行"
+          },
+          "observed": {
+            "effective": "2022-10-12",
+            "name": "洗涤粪菌质量控制和粪菌样本分级",
+            "number": "GB/T 41910-2025",
+            "published": "2022-10-12",
+            "publisher": "国家市场监督管理总局、国家标准化管理委员会",
+            "status": "现行"
+          },
+          "first_check_id": 6,
+          "first_observed_at": "2026-12-11T16:32:59.335791+00:00",
+          "first_sha256": "8f641bbff7fe405b16bac3e35077d7d341a16cc80632abeadabd68699acaf27d",
+          "source_url": "https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=FE0C66561094B162C613B00CC233FB94"
+        },
+        {
+          "id": 1,
+          "source_id": "gb-t-41910-2022",
+          "previous": {
+            "effective": "2022-10-12",
+            "name": "洗涤粪菌质量控制和粪菌样本分级",
+            "number": "GB/T 41910-2022",
+            "published": "2022-10-12",
+            "publisher": "国家市场监督管理总局、国家标准化管理委员会",
+            "status": "现行"
+          },
+          "observed": {
+            "effective": "2022-10-12",
+            "name": "洗涤粪菌质量控制和粪菌样本分级",
+            "number": "GB/T 41910-2022",
+            "published": "2022-10-12",
+            "publisher": "国家市场监督管理总局、国家标准化管理委员会",
+            "status": "废止"
+          },
+          "first_check_id": 4,
+          "first_observed_at": "2026-12-11T16:32:59.326884+00:00",
+          "first_sha256": "e26a0484e3eed90e23867ab9ddea5728781eb612dd59a8d4f806b48c8e757d62",
+          "source_url": "https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=FE0C66561094B162C613B00CC233FB94"
+        }
+      ]
+    }
+  },
+  "upgrade": {
+    "matches": true,
+    "schema_matches": true,
+    "schema_changes": [],
+    "before_layout": "integrated",
+    "after_layout": "integrated",
+    "before_user_version": 30,
+    "after_user_version": 31,
+    "triage_coverage": {
+      "required": true,
+      "available": true,
+      "topic_version": 1,
+      "rule_version": "title-concepts-1",
+      "expected": 0,
+      "missing": 0
+    },
+    "model_selection_changes": 0,
+    "tables": {
+      "analysis_delivery": {
+        "before": 0,
+        "after": 0,
+        "removed": 0,
+        "added": 0,
+        "derived_added": 0
+      },
+      "analysis_group_member": {
+        "before": 0,
+        "after": 0,
+        "removed": 0,
+        "added": 0,
+        "derived_added": 0
+      },
+      "analysis_input": {
+        "before": 0,
+        "after": 0,
+        "removed": 0,
+        "added": 0,
+        "derived_added": 0
+      },
+      "analysis_notification": {
+        "before": 0,
+        "after": 0,
+        "removed": 0,
+        "added": 0,
+        "derived_added": 0
+      },
+      "batch": {
+        "before": 0,
+        "after": 0,
+        "removed": 0,
+        "added": 0,
+        "derived_added": 0
+      },
+      "checkpoint": {
+        "before": 0,
+        "after": 0,
+        "removed": 0,
+        "added": 0,
+        "derived_added": 0
+      },
+      "citation_identifier_evidence": {
+        "before": 0,
+        "after": 0,
+        "removed": 0,
+        "added": 0,
+        "derived_added": 0
+      },
+      "citation_path": {
+        "before": 0,
+        "after": 0,
+        "removed": 0,
+        "added": 0,
+        "derived_added": 0
+      },
+      "citation_run": {
+        "before": 0,
+        "after": 0,
+        "removed": 0,
+        "added": 0,
+        "derived_added": 0
+      },
+      "citation_schedule": {
+        "before": 0,
+        "after": 0,
+        "removed": 0,
+        "added": 0,
+        "derived_added": 0
+      },
+      "citation_staging": {
+        "before": 0,
+        "after": 0,
+        "removed": 0,
+        "added": 0,
+        "derived_added": 0
+      },
+      "citation_task": {
+        "before": 0,
+        "after": 0,
+        "removed": 0,
+        "added": 0,
+        "derived_added": 0
+      },
+      "classification_revision": {
+        "before": 0,
+        "after": 0,
+        "removed": 0,
+        "added": 0,
+        "derived_added": 0
+      },
+      "discovery": {
+        "before": 0,
+        "after": 0,
+        "removed": 0,
+        "added": 0,
+        "derived_added": 0
+      },
+      "discovery_action": {
+        "before": 0,
+        "after": 0,
+        "removed": 0,
+        "added": 0,
+        "derived_added": 0
+      },
+      "discovery_recommendation": {
+        "before": 0,
+        "after": 0,
+        "removed": 0,
+        "added": 0,
+        "derived_added": 0
+      },
+      "identifier": {
+        "before": 0,
+        "after": 0,
+        "removed": 0,
+        "added": 0,
+        "derived_added": 0
+      },
+      "identity_conflict": {
+        "before": 0,
+        "after": 0,
+        "removed": 0,
+        "added": 0,
+        "derived_added": 0
+      },
+      "monitor_assessment": {
+        "before": 0,
+        "after": 0,
+        "removed": 0,
+        "added": 0,
+        "derived_added": 0
+      },
+      "monitor_assessment_snapshot": {
+        "before": 0,
+        "after": 0,
+        "removed": 0,
+        "added": 0,
+        "derived_added": 0
+      },
+      "monitor_item": {
+        "before": 0,
+        "after": 0,
+        "removed": 0,
+        "added": 0,
+        "derived_added": 0
+      },
+      "monitor_run": {
+        "before": 0,
+        "after": 0,
+        "removed": 0,
+        "added": 0,
+        "derived_added": 0
+      },
+      "monitor_run_item": {
+        "before": 0,
+        "after": 0,
+        "removed": 0,
+        "added": 0,
+        "derived_added": 0
+      },
+      "monitor_source": {
+        "before": 0,
+        "after": 0,
+        "removed": 0,
+        "added": 0,
+        "derived_added": 0
+      },
+      "reading_event": {
+        "before": 0,
+        "after": 0,
+        "removed": 0,
+        "added": 0,
+        "derived_added": 0
+      },
+      "research_profile": {
+        "before": 0,
+        "after": 0,
+        "removed": 0,
+        "added": 0,
+        "derived_added": 0
+      },
+      "run": {
+        "before": 0,
+        "after": 0,
+        "removed": 0,
+        "added": 0,
+        "derived_added": 0
+      },
+      "seed": {
+        "before": 0,
+        "after": 0,
+        "removed": 0,
+        "added": 0,
+        "derived_added": 0
+      },
+      "staging": {
+        "before": 0,
+        "after": 0,
+        "removed": 0,
+        "added": 0,
+        "derived_added": 0
+      },
+      "standard_change": {
+        "before": 0,
+        "after": 0,
+        "removed": 0,
+        "added": 0,
+        "derived_added": 0
+      },
+      "standard_check": {
+        "before": 0,
+        "after": 0,
+        "removed": 0,
+        "added": 0,
+        "derived_added": 0
+      },
+      "topic": {
+        "before": 1,
+        "after": 1,
+        "removed": 0,
+        "added": 0,
+        "derived_added": 0
+      },
+      "topic_identity": {
+        "before": 2,
+        "after": 2,
+        "removed": 0,
+        "added": 0,
+        "derived_added": 0
+      },
+      "topic_registration": {
+        "before": 0,
+        "after": 0,
+        "removed": 0,
+        "added": 0,
+        "derived_added": 0
+      },
+      "topic_selection": {
+        "before": 0,
+        "after": 0,
+        "removed": 0,
+        "added": 0,
+        "derived_added": 0
+      },
+      "topic_work": {
+        "before": 0,
+        "after": 0,
+        "removed": 0,
+        "added": 0,
+        "derived_added": 0
+      },
+      "triage_result": {
+        "before": 0,
+        "after": 0,
+        "removed": 0,
+        "added": 0,
+        "derived_added": 0
+      },
+      "triage_revision": {
+        "before": 0,
+        "after": 0,
+        "removed": 0,
+        "added": 0,
+        "derived_added": 0
+      },
+      "work": {
+        "before": 0,
+        "after": 0,
+        "removed": 0,
+        "added": 0,
+        "derived_added": 0
+      },
+      "work_alias": {
+        "before": 0,
+        "after": 0,
+        "removed": 0,
+        "added": 0,
+        "derived_added": 0
+      },
+      "zotero_sync": {
+        "before": 0,
+        "after": 0,
+        "removed": 0,
+        "added": 0,
+        "derived_added": 0
+      }
+    },
+    "integrity": "ok",
+    "rule_version": "title-concepts-1"
+  },
+  "workflow_command_only": {
+    "n8n_executed": false,
+    "runs": [
+      {
+        "exit": 0,
+        "receipt": {
+          "id": 1,
+          "source_id": "gb-t-41910-2022",
+          "source_url": "https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=FE0C66561094B162C613B00CC233FB94",
+          "mode": "live",
+          "state": "baseline",
+          "started_at": "2026-12-11T16:36:55.438212+00:00",
+          "finished_at": "2026-12-11T16:36:55.743802+00:00",
+          "raw_sha256": "892d6f24853ad91261c6ec7dde525f973fef0876585abff400206e02a57a0988",
+          "observed": {
+            "effective": "2022-10-12",
+            "name": "洗涤粪菌质量控制和粪菌样本分级",
+            "number": "GB/T 41910-2022",
+            "published": "2022-10-12",
+            "publisher": "国家市场监督管理总局、国家标准化管理委员会",
+            "status": "现行"
+          },
+          "error": null,
+          "change_id": null,
+          "last_success": {
+            "id": 1,
+            "source_id": "gb-t-41910-2022",
+            "source_url": "https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=FE0C66561094B162C613B00CC233FB94",
+            "mode": "live",
+            "state": "baseline",
+            "started_at": "2026-12-11T16:36:55.438212+00:00",
+            "finished_at": "2026-12-11T16:36:55.743802+00:00",
+            "raw_sha256": "892d6f24853ad91261c6ec7dde525f973fef0876585abff400206e02a57a0988",
+            "observed": {
+              "effective": "2022-10-12",
+              "name": "洗涤粪菌质量控制和粪菌样本分级",
+              "number": "GB/T 41910-2022",
+              "published": "2022-10-12",
+              "publisher": "国家市场监督管理总局、国家标准化管理委员会",
+              "status": "现行"
+            },
+            "error": null,
+            "change_id": null
+          },
+          "last_match": {
+            "id": 1,
+            "source_id": "gb-t-41910-2022",
+            "source_url": "https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=FE0C66561094B162C613B00CC233FB94",
+            "mode": "live",
+            "state": "baseline",
+            "started_at": "2026-12-11T16:36:55.438212+00:00",
+            "finished_at": "2026-12-11T16:36:55.743802+00:00",
+            "raw_sha256": "892d6f24853ad91261c6ec7dde525f973fef0876585abff400206e02a57a0988",
+            "observed": {
+              "effective": "2022-10-12",
+              "name": "洗涤粪菌质量控制和粪菌样本分级",
+              "number": "GB/T 41910-2022",
+              "published": "2022-10-12",
+              "publisher": "国家市场监督管理总局、国家标准化管理委员会",
+              "status": "现行"
+            },
+            "error": null,
+            "change_id": null
+          }
+        }
+      },
+      {
+        "exit": 0,
+        "receipt": {
+          "id": 2,
+          "source_id": "gb-t-41910-2022",
+          "source_url": "https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=FE0C66561094B162C613B00CC233FB94",
+          "mode": "live",
+          "state": "unchanged",
+          "started_at": "2026-12-11T16:36:55.820086+00:00",
+          "finished_at": "2026-12-11T16:36:56.156354+00:00",
+          "raw_sha256": "892d6f24853ad91261c6ec7dde525f973fef0876585abff400206e02a57a0988",
+          "observed": {
+            "effective": "2022-10-12",
+            "name": "洗涤粪菌质量控制和粪菌样本分级",
+            "number": "GB/T 41910-2022",
+            "published": "2022-10-12",
+            "publisher": "国家市场监督管理总局、国家标准化管理委员会",
+            "status": "现行"
+          },
+          "error": null,
+          "change_id": null,
+          "last_success": {
+            "id": 2,
+            "source_id": "gb-t-41910-2022",
+            "source_url": "https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=FE0C66561094B162C613B00CC233FB94",
+            "mode": "live",
+            "state": "unchanged",
+            "started_at": "2026-12-11T16:36:55.820086+00:00",
+            "finished_at": "2026-12-11T16:36:56.156354+00:00",
+            "raw_sha256": "892d6f24853ad91261c6ec7dde525f973fef0876585abff400206e02a57a0988",
+            "observed": {
+              "effective": "2022-10-12",
+              "name": "洗涤粪菌质量控制和粪菌样本分级",
+              "number": "GB/T 41910-2022",
+              "published": "2022-10-12",
+              "publisher": "国家市场监督管理总局、国家标准化管理委员会",
+              "status": "现行"
+            },
+            "error": null,
+            "change_id": null
+          },
+          "last_match": {
+            "id": 2,
+            "source_id": "gb-t-41910-2022",
+            "source_url": "https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=FE0C66561094B162C613B00CC233FB94",
+            "mode": "live",
+            "state": "unchanged",
+            "started_at": "2026-12-11T16:36:55.820086+00:00",
+            "finished_at": "2026-12-11T16:36:56.156354+00:00",
+            "raw_sha256": "892d6f24853ad91261c6ec7dde525f973fef0876585abff400206e02a57a0988",
+            "observed": {
+              "effective": "2022-10-12",
+              "name": "洗涤粪菌质量控制和粪菌样本分级",
+              "number": "GB/T 41910-2022",
+              "published": "2022-10-12",
+              "publisher": "国家市场监督管理总局、国家标准化管理委员会",
+              "status": "现行"
+            },
+            "error": null,
+            "change_id": null
+          }
+        }
+      }
+    ]
+  }
+}

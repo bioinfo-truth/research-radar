@@ -8,6 +8,7 @@ from pathlib import Path
 
 from .monitor import INTERESTS, KINDS, Monitor
 from .store import FIELDS, Store
+from .standards_review import SOURCE_ID
 
 PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 STRING = {"type": "string"}
@@ -135,6 +136,8 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("mcp")
     commands.add_parser("status")
+    standard = commands.add_parser("standard-check", help="check a registered publisher directory snapshot")
+    standard.add_argument("--source", required=True, choices=(SOURCE_ID,))
     run = commands.add_parser("check")
     selection = run.add_mutually_exclusive_group(required=True)
     selection.add_argument("--source")
@@ -152,6 +155,13 @@ def main():
     if options.command == "status":
         print(json.dumps(monitor.status(), ensure_ascii=False))
         return 0
+    if options.command == "standard-check":
+        try:
+            receipt = monitor.run_standard(options.source)
+        except ValueError as error:
+            parser.error(str(error))
+        print(json.dumps(receipt, ensure_ascii=False))
+        return int(receipt["state"] not in ("baseline", "unchanged", "changed"))
     if options.until and not options.source:
         parser.error("--until requires --source")
     try:

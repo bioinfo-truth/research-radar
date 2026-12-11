@@ -18,7 +18,8 @@ from .demo import DEMO
 from .monitor import Monitor
 from .monitor_web import monitoring_page, recommendations_page, zotero_page
 from .pubmed import PubMed
-from .standards_web import DEFAULT_CATALOG, FILTER_STATES, standards_page
+from .standards_web import DEFAULT_CATALOG, DETAIL_PATH, FILTER_STATES, standards_page
+from .standards_review import review_status
 from .store import CitationRunUnavailable, Store, TRACKING_INTERVAL
 from .triage_model import LocalModel
 from .web import ARRIVALS, FILTERS, catalog, catalog_url, inbox_url, page
@@ -210,8 +211,12 @@ class Handler(BaseHTTPRequestHandler):
                                        history=params.get("scope") == ["history"],
                                        arrival=arrival_filter(params.get("arrival", ["all"])[0]),
                                        **classification)
+            review = None
+            if url.path == DETAIL_PATH:
+                with self.server.store.connection() as db:
+                    review = review_status(db)
             self.send_content(standards_page(url.path, catalog=self.server.standards_catalog,
-                                             status=status[0], return_url=return_url).encode(),
+                                             status=status[0], return_url=return_url, review=review).encode(),
                               "text/html; charset=utf-8")
         elif url.path in ("/", "/catalog"):
             try:

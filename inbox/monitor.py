@@ -13,6 +13,7 @@ from .monitor_schema import identifier_disagreement, link_work_observations, pro
 from .monitor_sources import ISSN, SOURCE_ID, journal_window, text_field, utc_day, wechat_window
 from .read_scope import NEXT_PUBLICATION_ORDER
 from .store import topic_ids, normalize_doi
+from .standards_review import check as check_standard, review_status
 
 KINDS = ("journal", "wechat")
 DAY = timedelta(days=1)
@@ -406,6 +407,9 @@ class Monitor:
                 results.append({"source_id": id, "state": "not_checked", "error": str(error)})
         return results
 
+    def run_standard(self, id, *, replay_fetch=None):
+        return check_standard(self.store, id, replay_fetch=replay_fetch)
+
     def status(self):
         with self.store.connection() as db:
             return self._status(db)
@@ -417,7 +421,8 @@ class Monitor:
             runs = [self._receipt(db, row) for row in db.execute(
                 "SELECT * FROM monitor_run WHERE source_id=? ORDER BY id DESC LIMIT 12", (source["id"],))]
             sources.append(dict(source, runs=runs))
-        return {"profile": profiles[0] if profiles else None, "profile_history": profiles[1:], "sources": sources}
+        return {"profile": profiles[0] if profiles else None, "profile_history": profiles[1:], "sources": sources,
+                "standard_sources": [review_status(db)]}
 
     def assessments(self, *, version=None, before_id=None, excluded_only=False):
         for value in (version, before_id):

@@ -1199,7 +1199,8 @@ Monitor(Store(sys.argv[1])).run_source("journal", today=date(2026,5,5), fetch=la
         self.assertNotIn(1, outputs)
         self.assertEqual({tool["name"] for tool in outputs[2]["tools"]},
                          {"monitor_status", "monitor_save_source", "monitor_save_profile", "monitor_assessments",
-                          "topic_register", "topic_read", "topic_revise"})
+                          "topic_register", "topic_read", "topic_revise",
+                          "topic_seed_register", "topic_seed_read", "topic_seed_set_tracking"})
         self.assertFalse(outputs[3]["isError"])
         self.assertTrue(outputs[4]["isError"])
         status = json.loads(outputs[5]["content"][0]["text"])

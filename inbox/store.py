@@ -28,7 +28,7 @@ PUBMED_URL = "https://pubmed.ncbi.nlm.nih.gov/{}/"
 TASK_STATES = ("queued", "running", "complete", "empty", "incomplete", "truncated", "failed")
 TRACKING_INTERVAL = 24 * 60 * 60
 CLASSIFICATION_RULE_SCHEMA = 17
-SCHEMA_VERSION = 31
+SCHEMA_VERSION = 32
 LEGACY_TOPIC_IDS = (1, 2)
 DOI_PATTERN = re.compile(r"10\.\d{4,9}/\S+")
 TRIAGE_RECENCY = "r.created_at, r.rowid"
@@ -159,6 +159,13 @@ SCHEMA = (
         WHERE pmid IS NOT NULL""",
     """CREATE UNIQUE INDEX IF NOT EXISTS seed_doi ON seed (version, doi)
         WHERE doi IS NOT NULL""",
+    """CREATE TABLE IF NOT EXISTS seed_request (
+        topic_id INTEGER NOT NULL REFERENCES topic_identity(id),
+        request_key TEXT NOT NULL,
+        payload TEXT NOT NULL,
+        seed_id INTEGER NOT NULL REFERENCES seed(id),
+        PRIMARY KEY (topic_id, request_key)
+    )""",
     """CREATE TABLE IF NOT EXISTS citation_run (
         id INTEGER PRIMARY KEY,
         version INTEGER NOT NULL REFERENCES topic,
@@ -713,8 +720,8 @@ class Store:
                 result.append({"topic_id": identity, "current": history[0] if history else None, "history": history})
             return result
 
-    def add_seed(self, fields, *, expected_version=None):
-        """Save a seed under the active topic revision."""
+    @staticmethod
+    def _seed_values(fields):
         pmid = (fields.get("pmid") or "").strip()
         raw_doi = (fields.get("doi") or "").strip()
         doi = normalize_doi(raw_doi)
@@ -742,22 +749,96 @@ class Store:
             raise ValueError("来源链接必须是 http 或 https 地址。")
         if not url:
             url = PUBMED_URL.format(pmid) if pmid else f"https://doi.org/{doi}"
+        return pmid or None, doi, title, direction, reason, url, int(tracking), tracking_reason
+
+    @staticmethod
+    def _insert_seed(db, version, values):
+        try:
+            return db.execute(
+                """INSERT INTO seed(version,pmid,doi,title,direction,reason,url,tracking,tracking_reason)
+                   VALUES (?,?,?,?,?,?,?,?,?)""", (version, *values),
+            ).lastrowid
+        except sqlite3.IntegrityError:
+            raise ValueError("该种子已在当前主题版本中。") from None
+
+    def add_seed(self, fields, *, expected_version=None):
+        """Save a seed under the active topic revision (web form)."""
+        values = self._seed_values(fields)
         with self.connection(write=True) as db:
             topic = self.topic(db)
             if not topic:
                 raise ValueError("请先保存主题。")
             if expected_version is not None and topic["version"] != expected_version:
                 raise ValueError("主题版本已更新，请重新打开后添加种子。")
-            try:
-                seed_id = db.execute(
-                    """INSERT INTO seed(version,pmid,doi,title,direction,reason,url,tracking,tracking_reason)
-                       VALUES (?,?,?,?,?,?,?,?,?)""",
-                    (topic["version"], pmid or None, doi, title, direction, reason, url,
-                     int(tracking), tracking_reason),
-                ).lastrowid
-            except sqlite3.IntegrityError:
-                raise ValueError("该种子已在当前主题版本中。") from None
-            return seed_id
+            return self._insert_seed(db, topic["version"], values)
+
+    def _require_seed_owner(self):
+        if self.read_only:
+            raise ValueError("课题种子 MCP 仅供负责人使用。")
+
+    def read_topic_seeds(self):
+        """Read the selected topic's active revision and seeds in one snapshot."""
+        self._require_seed_owner()
+        with self.connection() as db:
+            topic = self.topic(db)
+            version = topic["version"] if topic else None
+            seeds = [dict(row, tracking=bool(row["tracking"])) for row in
+                     db.execute("SELECT * FROM seed WHERE version=? ORDER BY id", (version,))]
+            return {"topic_id": self.topic_id, "version": version, "seeds": seeds}
+
+    def _apply_seed_request(self, request_key, expected_version, operation, values, apply):
+        """Serialize version validation, replay/conflict detection, and the mutation."""
+        self._require_seed_owner()
+        if not isinstance(request_key, str) or not request_key.strip() or len(request_key.encode()) > 240:
+            raise ValueError("请求键必须为 1 至 240 字节的非空文本。")
+        if type(expected_version) is not int or expected_version < 1:
+            raise ValueError("请提供当前配置版本。")
+        payload = json.dumps([operation, expected_version, values], separators=(",", ":"))
+        with self.connection(write=True) as db:
+            topic = self.topic(db)
+            if not topic or topic["version"] != expected_version:
+                raise ValueError("主题版本已更新或尚未保存，请先回读当前版本。")
+            request = db.execute(
+                "SELECT payload,seed_id FROM seed_request WHERE topic_id=? AND request_key=?",
+                (self.topic_id, request_key),
+            ).fetchone()
+            if request:
+                if request["payload"] != payload:
+                    raise ValueError("请求键已用于不同的种子操作。")
+                seed_id = request["seed_id"]
+            else:
+                seed_id = apply(db)
+                db.execute("INSERT INTO seed_request(topic_id,request_key,payload,seed_id) VALUES (?,?,?,?)",
+                           (self.topic_id, request_key, payload, seed_id))
+            return {"topic_id": self.topic_id, "version": expected_version, "seed_id": seed_id}
+
+    def register_seed(self, request_key, expected_version, *, title, direction, reason, pmid="", doi="", url=""):
+        """Register an initially untracked seed, without updating any existing seed."""
+        if any(not isinstance(field, str) for field in (title, direction, reason, pmid, doi, url)):
+            raise ValueError("种子字段必须为文本。")
+        if pmid.strip() and not re.fullmatch(r"[1-9][0-9]*", pmid.strip()):
+            raise ValueError("PMID 必须为正整数的十进制文本。")
+        values = self._seed_values(dict(title=title, direction=direction, reason=reason, pmid=pmid, doi=doi, url=url))
+        return self._apply_seed_request(
+            request_key, expected_version, "register", values,
+            lambda db: self._insert_seed(db, expected_version, values),
+        )
+
+    def change_seed_tracking(self, request_key, expected_version, *, seed_id, tracking, tracking_reason=""):
+        """Set the marker once per request; late retries must not overwrite newer decisions."""
+        if type(seed_id) is not int or not 1 <= seed_id <= 2**63 - 1:
+            raise ValueError("请提供有效的种子 ID。")
+        if type(tracking) is not bool or not isinstance(tracking_reason, str):
+            raise ValueError("跟踪状态必须为布尔值，跟踪理由必须为文本。")
+        reason = tracking_reason.strip()
+        if tracking and not 1 <= len(reason.encode()) <= 2000:
+            raise ValueError("长期跟踪需要显式填写 1 至 2000 字节的跟踪理由。")
+        if not tracking and reason:
+            raise ValueError("取消长期跟踪请省略跟踪理由；保留上次理由。")
+        return self._apply_seed_request(
+            request_key, expected_version, "tracking", (seed_id, tracking, reason),
+            lambda db: self._update_seed_tracking(db, seed_id, expected_version, tracking, reason),
+        )
 
     def work_id(self, pmid):
         with self.connection() as db:
@@ -780,17 +861,22 @@ class Store:
             topic = self.topic(db)
             if not topic or topic["version"] != version:
                 raise ValueError("主题版本已更新，请重新打开后设置跟踪。")
-            seed = db.execute("SELECT * FROM seed WHERE id=? AND version=?", (seed_id, version)).fetchone()
-            if seed is None:
-                raise ValueError("找不到当前版本中的课题种子。")
-            if enabled:
-                reason = reason or seed["tracking_reason"]
-                if not reason or len(reason.encode()) > 2000:
-                    raise ValueError("长期跟踪需要 1 至 2000 字节的跟踪理由。")
-            else:
-                reason = seed["tracking_reason"]
-            db.execute("UPDATE seed SET tracking=?,tracking_reason=? WHERE id=?",
-                       (int(enabled), reason, seed_id))
+            self._update_seed_tracking(db, seed_id, version, enabled, reason)
+
+    @staticmethod
+    def _update_seed_tracking(db, seed_id, version, enabled, reason):
+        seed = db.execute("SELECT * FROM seed WHERE id=? AND version=?", (seed_id, version)).fetchone()
+        if seed is None:
+            raise ValueError("找不到当前版本中的课题种子。")
+        if enabled:
+            reason = reason or seed["tracking_reason"]
+            if not reason or len(reason.encode()) > 2000:
+                raise ValueError("长期跟踪需要 1 至 2000 字节的跟踪理由。")
+        else:
+            reason = seed["tracking_reason"]
+        db.execute("UPDATE seed SET tracking=?,tracking_reason=? WHERE id=?",
+                   (int(enabled), reason, seed_id))
+        return seed_id
 
     def _active_run(self, db):
         return db.execute("""SELECT 1 FROM run JOIN topic USING(version)

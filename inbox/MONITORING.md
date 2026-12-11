@@ -39,6 +39,15 @@ python3 -m inbox --db "$RR_MONITOR_DB" --offline --tracking-interval-seconds 0 -
 
 同一负责人 MCP 进程提供 `topic_register`、`topic_read`、`topic_revise`，登记的是 PubMed 课题而非订阅画像；沿用收件箱配置、版本与既有调度。详见 [登记与修订试用](evidence/issue68-topic-registration.md)。MCP 不对读者监听器开放，只有负责人授权的本地进程可访问私有数据库。
 
+## 登记关键文献与管理跟踪标记
+
+- `topic_seed_read` 必须传 `topic_id`，返回该课题当前 `version` 和 `seeds`，每条包含 `id`、书目标识、入选理由、布尔值 `tracking` 及 `tracking_reason`。未保存配置的课题返回 `version: null` 和空列表；先保存配置再登记。网页登记的种子也在同一列表。
+- `topic_seed_register` 必须传 `topic_id`、当前 `expected_version`、稳定的 `request_key`、`title`、`direction`（研究方向）和 `reason`（入选理由），并至少提供 `pmid`（正整数的十进制字符串）或 `doi`。可带 `url`；省略时使用 PubMed 或 DOI 链接。不联网补齐元数据；新种子初始不跟踪。同版本已有相同 PMID 或 DOI 时拒绝新登记，请回读并使用已有种子。
+- `topic_seed_set_tracking` 使用同样的课题、版本和请求键参数，另传当前列表中的 `seed_id` 和显式布尔值 `tracking`。开启必须提供非空 `tracking_reason`，取消时省略；取消只改标记，保留最后一次跟踪理由、种子、既有引文路径和文献决定。理由是否保留不能代替读取标记。
+- 两种写入都返回 `{topic_id, version, seed_id}`，不是当前状态。版本仍有效时，同课题同键同规范化请求返回原回执，不重做写入；即使后来网页或 MCP 已改变标记也不覆盖。同键改变操作或参数会拒绝，新的决定使用新键。配置换版后旧版本请求（含重放）均拒绝；先回读，确认实际状态并选用新版本的种子 ID，再决定是否提交新操作。
+
+登记、开启、取消都**不启动采集、不写采集队列、不改变定时设置**。如果负责人已另行启用定时前向引文，原调度器仍在到期时读取当前标记；已入队的轮次沿用冻结的名单。最小 stdio 调用、[原网页](evidence/issue91-seed-mcp.md#原网页核对路径)及逐项验收见 [#91 隔离试用](evidence/issue91-seed-mcp.md)。
+
 ## 数据范围、窗口和重试
 
 - 期刊通过 [Crossref 的期刊接口](https://www.crossref.org/documentation/retrieve-metadata/rest-api/)按索引时间枚举 `journal-article`。卷号、期号、在线发表日期和卷期出版日期分别按源记录更新，同 DOI 归并。仅提供卷号和在线日期时，继续显示在线日期与卷号，等待明确的卷期出版日期。保留日期原有精度。索引窗可命中旧论文的元数据更新。业务窗口是左闭右开的 UTC 日，服务端包含终点时会在本地剔除终点记录。每页核对总数、长度、重复 DOI 和时间边界。索引是动态的，索引变更而条数未变时，单次扫描无法证明源端为事务快照。

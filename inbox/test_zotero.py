@@ -25,6 +25,7 @@ from urllib.request import ProxyHandler, Request, build_opener
 from .__main__ import InboxServer
 from .demo import DEMO
 from .maintenance import copy_database, reconcile
+from .monitor import Monitor
 from .store import Store
 from .test_citations import FakeCitations, record
 from .test_classification import form_snapshot
@@ -434,6 +435,155 @@ class ZoteroTest(unittest.TestCase):
         body = urlencode({"csrf": server.token, "work": work_id or self.work_id}).encode()
         with self.browser.open(Request(base + endpoint, data=body), timeout=3) as response:
             self.assertEqual(response.status, 200)
+
+    def test_monitoring_zotero_lists_each_shared_work_and_opens_its_recorded_pdf(self):
+        journals = (("Gastroenterology", "0016-5085"), ("Gut", "0017-5749"), ("Microbiome", "2049-2618"))
+        for name, issn in journals:
+            Monitor(self.store).save_source(id=name.lower(), kind="journal", name=name, locator=issn,
+                                            start="2026-12-09", expected_revision=0)
+        b = self.store.for_topic(2)
+        b.save(dict(DEMO, name="Synthetic <B>", query="fixture-b"))
+        provider = Provider(2)
+        b.enqueue("backfill")
+        collect(self.store, provider, self.store.claim())
+        second_pmid = provider.ids[1]
+        second_id = b.work_id(second_pmid)
+        self.library.parent()
+        self.library.attachment()
+        second_item = self.library.parent(key="SECND222", doi=None, pmid=second_pmid)
+        self.select()
+        b.decide(self.work_id, "included", zotero_library=LIBRARY)
+        b.decide(second_id, "included", zotero_library=LIBRARY)
+        self.assertTrue(self.sync.step())
+        self.assertTrue(self.sync.step())
+        self.store.save(dict(DEMO, query="revised synthetic topic"))
+        server = InboxServer(0, self.store, Worker(self.store, None, 0), zotero=self.sync)
+        self.addCleanup(run_server(server))
+        base = f"http://127.0.0.1:{server.server_port}"
+
+        def get(path):
+            with self.browser.open(base + path, timeout=3) as response:
+                return response.read().decode()
+
+        def snapshot():
+            with self.store.connection() as db:
+                return tuple(db.iterdump())
+
+        self.assertIn('href="/monitoring"', get("/"))
+        database, calls = snapshot(), self.library.calls[:]
+        with patch.object(Store, "refresh_triage", side_effect=AssertionError("GET ran triage")):
+            monitoring = get("/monitoring")
+            self.assertIn('href="/monitoring/zotero"', monitoring)
+            for name, issn in journals:
+                self.assertIn(f"<h3>{name}</h3>", monitoring)
+                self.assertIn(issn, monitoring)
+            html = get("/monitoring/zotero")
+            self.assertEqual(get("/monitoring/zotero"), html)
+        self.assertEqual(snapshot(), database)
+        self.assertEqual(self.library.calls, calls)
+        self.assertEqual(self.free.fetches, [])
+        self.assertFalse(self.sync.wake.is_set())
+        self.assertEqual(html.count('<li class="paper">'), 2)
+        self.assertIn(f"{DEMO['name']}、Synthetic &lt;B&gt;", html)
+        item_url = self.state()["item_url"]
+        pdf_link = f"/fulltext/{self.work_id}"
+        self.assertEqual(html.count(f'href="{item_url}"'), 1)
+        self.assertEqual(html.count(f'href="{pdf_link}"'), 1)
+        self.assertIn(f'href="{second_item["links"]["alternate"]["href"]}"', html)
+        self.assertNotIn(f"/fulltext/{second_id}", html)
+        self.assertIn("全文缺失", html)
+        self.assertIn("已有 PDF 附件记录，打开时核验", html)
+        for private in ("<form", "/zotero-sync", "/zotero-fetch", "PDF 已核验", server.token, ATTACHMENT):
+            self.assertNotIn(private, html)
+
+        # Resolve the emitted item path against the loopback Web API fixture.
+        item_request = Request(self.library.base + urlsplit(item_url).path,
+                               headers={"Zotero-API-Key": "fixture-key"})
+        with self.browser.open(item_request, timeout=3) as response:
+            self.assertEqual(json.load(response)["key"], MAIN)
+        with self.browser.open(base + pdf_link, timeout=3) as response:
+            self.assertEqual(response.headers.get_content_type(), "application/pdf")
+            self.assertEqual(response.read(), PDF)
+        self.assertEqual(snapshot(), database)
+        self.assertTrue(all(method == "GET" for method, _ in self.library.calls))
+
+        inbox = get("/?topic=2&filter=included")
+        self.assertIn(f'href="{pdf_link}"', inbox)
+        self.assertIn('action="/zotero-sync"', inbox)
+        self.assertIn('action="/zotero-fetch"', inbox)
+        self.assertIn("PDF 已核验", inbox)
+
+        with self.store.connection(write=True) as db:
+            db.execute("UPDATE topic_work SET reading_conflict=1 WHERE work_id=? AND topic_id=2", (self.work_id,))
+        conflicted = get("/monitoring/zotero")
+        self.assertIn(f"{DEMO['name']}、Synthetic &lt;B&gt;（决定待核）", conflicted)
+        self.assertEqual(conflicted.count(f'href="{pdf_link}"'), 1)
+        with self.browser.open(base + pdf_link, timeout=3) as response:
+            self.assertEqual(response.read(), PDF)
+        del self.library.files[ATTACHMENT]
+        self.assertIn(f'href="{pdf_link}"', get("/monitoring/zotero"))
+        self.assert_fulltext_unavailable(base + pdf_link, detail="PDF 文件缺失")
+        self.assertNotIn(f'href="{pdf_link}"', get("/monitoring/zotero"))
+
+    def test_monitoring_zotero_and_direct_open_respect_binding_and_inclusion_scope(self):
+        b = self.store.for_topic(2)
+        b.save(dict(DEMO, name="Synthetic B", query="fixture-b"))
+        provider = Provider(10)
+        b.enqueue("backfill")
+        collect(self.store, provider, self.store.claim())
+        cases = ("unbound", "other-library", "decision-conflict", "identity-conflict", "stale",
+                 "pending", "skipped", "unseen", "binding-conflict", "unsafe-url")
+        ids = dict(zip(cases, (b.work_id(pmid) for pmid in provider.ids), strict=True))
+        for case, work_id in ids.items():
+            if case == "skipped":
+                b.decide(work_id, "skipped")
+            elif case not in ("pending", "unseen"):
+                b.decide(work_id, "included")
+        with self.store.connection(write=True) as db:
+            db.execute("DELETE FROM topic_work WHERE work_id=?", (ids["unseen"],))
+            db.execute("UPDATE topic_work SET reading_conflict=1 WHERE work_id=?", (ids["decision-conflict"],))
+            db.execute("UPDATE work SET identity='review' WHERE id=?", (ids["identity-conflict"],))
+            db.executemany("UPDATE work SET title=? WHERE id=?", ids.items())
+            for (case, work_id), pmid in zip(ids.items(), provider.ids, strict=True):
+                if case == "unbound":
+                    continue
+                library = "groups/88" if case == "other-library" else LIBRARY
+                state = {"binding-conflict": "review", "unsafe-url": "missing"}.get(case, "ready")
+                item_url = f"https://www.zotero.org/{library}/items/{MAIN}"
+                if case == "unsafe-url":
+                    item_url += "?token=private-marker"
+                db.execute("""INSERT INTO zotero_sync(work_id,library,state,item_key,item_url,attachment_key,
+                                                      conflicting_key,pmid,detail)
+                              VALUES (?,?,?,?,?,?,?,?,?)""",
+                           (work_id, library, state, MAIN, item_url, ATTACHMENT if state == "ready" else None,
+                            "DUPLIC22" if state == "review" else None, "999999999" if case == "stale" else pmid,
+                            "/fixture/private-marker credential=fixture-key"))
+        server = InboxServer(0, self.store, Worker(self.store, None, 0), zotero=self.sync)
+        self.addCleanup(run_server(server))
+        base = f"http://127.0.0.1:{server.server_port}"
+        with self.browser.open(base + "/monitoring/zotero", timeout=3) as response:
+            html = response.read().decode()
+        for case, work_id in ids.items():
+            with self.subTest(case=case):
+                if case in ("pending", "skipped", "unseen"):
+                    self.assertNotIn(f"<h3>{case}</h3>", html)
+                else:
+                    self.assertIn(f"<h3>{case}</h3>", html)
+                self.assert_fulltext_unavailable(base + f"/fulltext/{work_id}")
+        self.assertEqual(html.count("当前库尚无可用绑定记录"), 3)
+        self.assertEqual(html.count("请先核对文献身份和阅读决定"), 2)
+        self.assertIn("Zotero · 待核对", html)
+        for private in ("/fulltext/", "zotero.org/", "private-marker", "groups/88", "fixture-key", ATTACHMENT):
+            self.assertNotIn(private, html)
+        self.assertEqual(self.library.calls, [])
+        self.assertEqual(self.free.fetches, [])
+
+        server.zotero = None
+        with self.browser.open(base + "/monitoring/zotero", timeout=3) as response:
+            html = response.read().decode()
+        self.assertIn("Zotero 当前未配置", html)
+        self.assertNotIn("/fulltext/", html)
+        self.assert_fulltext_unavailable(base + f"/fulltext/{ids['other-library']}")
 
     def test_topic_decisions_and_retriage_share_the_same_read_only_binding(self):
         self.library.parent()

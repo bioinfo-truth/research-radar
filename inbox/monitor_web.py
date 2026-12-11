@@ -1,9 +1,9 @@
-"""Separate recommendation and subscription views for the local inbox."""
+"""Recommendation, subscription and Zotero views for the local inbox."""
 
 from html import escape
 
 from .monitor import Monitor
-from .web import LABELS, hidden, inbox_url
+from .web import LABELS, hidden, inbox_url, zotero_recorded_status
 
 SOURCE_KIND = {"journal": "期刊", "wechat": "公众号"}
 RUN_STATE = {"running": "待完成，可重试", "failed": "失败", "superseded": "已失效", "succeeded": "成功"}
@@ -219,5 +219,20 @@ def recommendations_page(store, csrf, message="", error=False):
 
 
 def monitoring_page(store):
-    body = f'<section class="panel"><h2>期刊列表</h2>{_sources(Monitor(store).status()["sources"], "journal")}</section>'
+    body = f"""
+<nav class="scope-nav" aria-label="监测与配置入口">
+<a href="#journals">期刊列表</a><a href="/monitoring/zotero">Zotero 后台</a></nav>
+<section id="journals" class="panel"><h2>期刊列表</h2>{_sources(Monitor(store).status()["sources"], "journal")}</section>"""
     return _page("监测与配置", body, "", False)
+
+
+def zotero_page(store, library):
+    entries = []
+    for paper in store.zotero_inclusions(library):
+        topics = "、".join(escape(name) + ("（决定待核）" if conflict else "")
+                           for name, conflict in paper["topics"])
+        entries.append(f"""<li class="paper"><div class="paper-copy">
+<h3>{escape(paper["title"] or "未提供题名")}</h3>
+<p class="metadata">收录课题 · {topics}</p>{zotero_recorded_status(paper, library)}</div></li>""")
+    listing = f'<ul class="paper-list">{"".join(entries)}</ul>' if entries else "<p>暂无收录论文。</p>"
+    return _page("Zotero 后台", f'<section class="panel"><h2>已收录论文</h2>{listing}</section>', "", False)

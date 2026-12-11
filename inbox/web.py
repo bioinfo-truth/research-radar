@@ -1,6 +1,7 @@
 """HTML for the local, single-user inbox."""
 
 import json
+import re
 from collections import Counter
 from datetime import UTC, date, datetime
 from html import escape
@@ -11,6 +12,7 @@ from .pubmed import ONE_DAY
 from .standards_web import STANDARDS_PATH
 from .store import TRACKING_INTERVAL
 from .triage import CATEGORIES, RELEVANCE, TIERS, VERSION
+from .zotero_api import ITEM_KEY
 
 LABELS = {"pending": "待筛", "included": "收录", "skipped": "略过"}
 FILTERS = {"all": "全部", **TIERS, **LABELS}
@@ -28,6 +30,7 @@ BUCKETS = {"historical": "历史补充", "window": "窗内发表", "after": "晚
 FULLTEXT = {"queued": "等待核对", "paused": "待核对", "ready": "PDF 已核验",
             "missing": "全文缺失", "unreadable": "已有 PDF 附件，当前无法核验",
             "not_found": "文库未匹配到条目", "review": "待核对", "failed": "同步未完成"}
+ZOTERO_REVIEW = '<p class="conflict">Zotero 待核：请先核对文献身份和阅读决定。</p>'
 BASES = {"pubmed:pubdate": "PubMed 发表日期", "subscription:online": "期刊在线发表",
          "subscription:print": "期刊卷期出版", "subscription:issue": "期刊订阅记录日期",
          "subscription:reported": "期刊来源日期",
@@ -467,23 +470,79 @@ def recommendation(paper, token, view_fields, version):
       </div>"""
 
 
-def zotero_status(paper, token, view_fields, zotero):
-    if not zotero or (paper["decision"] != "included" and not paper["shared_included"]):
-        return ""
-    if paper["identity"] == "review" or (paper["reading_conflict"] and not paper["shared_included"]):
-        return '<p class="conflict">Zotero 待核：请先核对文献身份和阅读决定。</p>'
+def _zotero_needs_review(paper):
+    return paper["identity"] == "review" or (paper["reading_conflict"] and not paper["shared_included"])
+
+
+def _zotero_record(paper):
     sync = paper.get("zotero")
     state = sync["state"] if sync else "paused"
     if (sync and state not in ("queued", "paused") and not (sync["conflicting_key"] and state == "review")
             and any(sync[key] != paper[key] for key in ("pmid", "doi"))):
-        sync, state = None, "paused"
+        return None, "paused"
+    return sync, state
+
+
+def _zotero_links(work_id, item_url, pdf):
+    actions = []
+    if item_url:
+        actions.append(f'<a href="{escape(item_url)}">Zotero 条目</a>')
+    if pdf:
+        actions.append(f'<a href="/fulltext/{work_id}">打开 PDF</a>')
+    return actions
+
+
+def _recorded_zotero_item(sync, library):
+    # Keep the saved Web Library item URL and exclude attachment URLs and signed parameters.
+    key, url = sync["item_key"], sync["item_url"]
+    if not key or not ITEM_KEY.fullmatch(key) or not url:
+        return None
+    prefix = re.escape(library)
+    if library.startswith("groups/"):
+        prefix += r"(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*)?"
+    else:
+        username = r"(?![0-9]+/)[A-Za-z0-9_][A-Za-z0-9_.-]*"
+        prefix = rf"(?:{prefix}|(?:users/)?{username})"
+    if re.fullmatch(rf"https://(?:www\.)?zotero\.org/{prefix}/items/{key}/?", url):
+        return url
+    return None
+
+
+def zotero_recorded_status(paper, library):
+    if _zotero_needs_review(paper):
+        return ZOTERO_REVIEW
+    if not library:
+        return '<p class="metadata">Zotero 当前未配置。</p>'
+    sync, state = _zotero_record(paper)
+    links = []
+    if not sync:
+        status = "当前库尚无可用绑定记录"
+    elif state in ("queued", "paused", "review", "not_found"):
+        status = FULLTEXT[state]
+    elif sync["conflicting_key"]:
+        status = FULLTEXT["review"]
+    else:
+        status = FULLTEXT[state]
+        item_url = _recorded_zotero_item(sync, library)
+        pdf = (state == "ready" and sync["item_key"] and ITEM_KEY.fullmatch(sync["item_key"])
+               and sync["attachment_key"] and ITEM_KEY.fullmatch(sync["attachment_key"]))
+        if state == "ready":
+            status = "已有 PDF 附件记录，打开时核验" if pdf else FULLTEXT["paused"]
+        links = _zotero_links(paper["id"], item_url, pdf)
+    return (f'<p class="metadata">Zotero · {status}</p>'
+            f'<div class="zotero-actions">{"".join(links)}</div>')
+
+
+def zotero_status(paper, token, view_fields, zotero):
+    if not zotero or (paper["decision"] != "included" and not paper["shared_included"]):
+        return ""
+    if _zotero_needs_review(paper):
+        return ZOTERO_REVIEW
+    sync, state = _zotero_record(paper)
     actions = []
     detail = ""
     if sync and state not in ("queued", "paused"):
-        if sync["item_url"] and state != "review":
-            actions.append(f'<a href="{escape(sync["item_url"])}">Zotero 条目</a>')
-        if state == "ready":
-            actions.append(f'<a href="/fulltext/{paper["id"]}">打开 PDF</a>')
+        actions = _zotero_links(paper["id"], sync["item_url"] if state != "review" else None, state == "ready")
         detail = f' · {escape(sync["checked_at"])} UTC' if sync["checked_at"] else ""
         if sync["detail"]:
             detail += f' · {escape(sync["detail"])}'

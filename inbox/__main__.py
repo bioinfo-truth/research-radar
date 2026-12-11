@@ -13,7 +13,7 @@ from urllib.parse import parse_qs, urlsplit
 from .classification import TYPES, validate_tags
 from .demo import DEMO
 from .monitor import Monitor
-from .monitor_web import monitoring_page, recommendations_page
+from .monitor_web import monitoring_page, recommendations_page, zotero_page
 from .pubmed import PubMed
 from .standards_web import STANDARDS_PAGES, standards_page
 from .store import Store, TRACKING_INTERVAL
@@ -105,6 +105,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send_content(body.encode(), "text/html; charset=utf-8")
         elif url.path == "/monitoring":
             self.send_content(monitoring_page(self.server.store).encode(), "text/html; charset=utf-8")
+        elif url.path == "/monitoring/zotero":
+            zotero = self.server.zotero
+            body = zotero_page(self.server.store, zotero.library if zotero else None)
+            self.send_content(body.encode(), "text/html; charset=utf-8")
         elif url.path in STANDARDS_PAGES:
             self.send_content(standards_page(url.path).encode(), "text/html; charset=utf-8")
         elif url.path in ("/", "/catalog"):

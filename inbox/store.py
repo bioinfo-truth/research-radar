@@ -1615,6 +1615,42 @@ class Store:
                     works[row["id"]]["topics"].append(row["topic_id"])
             return list(works.values())
 
+    def zotero_inclusions(self, library):
+        """Read all topic inclusions and their current-library records in one snapshot."""
+        with self.connection() as db:
+            topics = {topic_id: self.for_topic(topic_id).topic(db) for topic_id in TOPIC_IDS}
+            rows = db.execute("""
+                SELECT work.id,work.title,work.identity,tw.topic_id,tw.reading_conflict,
+                       pmid.value AS pmid,doi.value AS doi
+                FROM topic_work tw JOIN work ON work.id=tw.work_id
+                LEFT JOIN identifier pmid ON pmid.work_id=work.id AND pmid.kind='pmid'
+                LEFT JOIN identifier doi ON doi.work_id=work.id AND doi.kind='doi'
+                WHERE tw.decision='included'
+                ORDER BY work.sort_date DESC,work.id DESC,tw.topic_id
+            """)
+            papers = {}
+            for row in rows:
+                work_id = row["id"]
+                if work_id not in papers:
+                    papers[work_id] = {key: row[key] for key in ("id", "title", "identity", "pmid", "doi")}
+                    papers[work_id].update(topics=[], reading_conflict=False, shared_included=False)
+                paper = papers[work_id]
+                topic_id, conflict = row["topic_id"], bool(row["reading_conflict"])
+                topic = topics[topic_id]
+                name = topic["name"] if topic else ("主题 A" if topic_id == 1 else "主题 B")
+                paper["topics"].append((name, conflict))
+                paper["reading_conflict"] |= conflict
+                paper["shared_included"] |= not conflict
+            if library:
+                for row in db.execute("""
+                    SELECT work_id,state,item_key,item_url,attachment_key,conflicting_key,pmid,doi
+                    FROM zotero_sync WHERE library=? AND EXISTS (
+                        SELECT 1 FROM topic_work WHERE work_id=zotero_sync.work_id
+                        AND decision='included' AND NOT reading_conflict)
+                """, (library,)):
+                    papers[row["work_id"]]["zotero"] = row
+            return list(papers.values())
+
     def view(self, decision, *, history=False, model_version=None, zotero_library=None):
         self.refresh_triage(history=history)
         with self.connection() as db:

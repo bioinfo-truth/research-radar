@@ -58,3 +58,29 @@ test -f inbox/__main__.py && python3 -m unittest discover -v && python3 -m unitt
 | 三个 `inbox.test_maintenance.MaintenanceTest` 历史夹具 | 3 项通过。分别从 `183bb28561ffcdbf5dc770b58a7b138a97cd27a232eb5d666e4a7ef6507e0387`、`3c44ae42138cae202716ba8e4673147d442319f0dda6edc661495dac6b902605` 和 `0bad854e20c9fe4c0188bf55885d606ee377cf4ed446ae63c658bae01bedb39f` 导出夹具代码，使用本地合成数据。 |
 
 旧库在冲突轮次缺少足以核实路径的原始记录时，保留负责人审计记录。有其他可靠依据的课题归属仍可展示。若存量首次入题指向待核路径，读者只从可核实的路径计算观察时间，无法确认的首次入题途径显示为未知。无 `pdfinfo` 环境的条目测试直接连接合成 HTTP 服务。产品 CLI 的 Zotero 模式仍要求原有 `pdfinfo` 依赖。部署及真实文库的验收边界沿用上节。
+
+## v27 读者证据与首次入题复验
+
+本轮处理复审 `b539c5c9-2427-4301-bc94-0ae8ef937482`。基线和分支沿用上文，前审候选为 `334c1dbda004bdf3d2f1f6e43740e711a348288323b70c096271937a79c742c0`。上一轮独立验收保存在 `/tmp/rr60-final-independent.r7EGOAOf/`。本轮完整受测提交见交付回执。
+
+使用 Linux x86_64、Python 3.14.4、SQLite 3.46.1 和 Poppler `pdfinfo` 26.01.0。临时数据库使用合成 PubMed 与引文响应，由产品采集工作器发布。读者和负责人通过 `python -m inbox --offline` 的回环 HTTP 入口核对，Zotero 资源使用回环合成服务。
+
+| 入口 | 实测 |
+| --- | --- |
+| 首页、当前、历史、目录、收录与统计 | 从固定提交 `a90362718abd2b0bfe1486df9d19f3a492cfda800a7a2c39685b7301d2a8b6be` 导出 v25 代码。由 v25 先写冲突、再经待核标识补写新 DOI，并用第二个来源标识传播该 DOI。升级前，v25 与经原 v26 代码升级的副本均可在甲读者目录和旧回执见到乙私有文献。两个库分别升级到 v27 后，甲读者在当前、历史、目录、收录及总数中均排除这一关系。逐表核对负责人原始记录，检查 SQLite 完整性与外键。 |
+| 旧引文轮次与关联资源 | v27 隐藏旧冲突、DOI 重放及传播路径，负责人可查这四个原轮次和原收录。甲侧条目和全文返回统一 404，合成 Zotero 未收到请求，乙侧保留访问。新轮次使用另一个早前已核实的来源标识后，甲侧目录、历史、条目和合成 PDF 恢复，原重放轮次仍隐藏。 |
+| 来源标识与当前、历史及回执 | 课题换版后，同书目原有已核实标识的再次命中出现在本轮和当前列表。一个标识先待核、再由已有 PMID 独立核实，核实轮次和后续仅带该标识的命中可见，原冲突和核实前的重放仍只出现在负责人历史。该标识再次出现矛盾时，新的无标识佐证重放保持待核，既有核实轮次仍可查。共享书目全局唯一。 |
+| 引文覆盖与去重 | 比较仅有争议候选的完整轮次前后，同组更早的读者基线回执逐字一致。本轮 Europe PMC 前向查询显示完成、采回与可见去重为 `1 / 0`、上游报告 `1`。候选明细为空，负责人仍见 2 个原候选。 |
+| 首次入题与 PubMed 回执 | 待核引文先写负责人关系，随后 PubMed 首次独立确认，读者总览、本期新增和主题检索筛选相符，卡片以 PubMed 为首次途径，读者该轮新增 1，负责人原回执新增 0。真实首次手动引文与 PubMed 在同一秒时，以提交顺序确定首次途径。随后重复命中均未重复入题。去掉历史跨渠道顺序后，仍可确定日期，途径和受影响回执显示未知，并保留已确认数。 |
+
+复验命令如下。
+
+```bash
+python3 -m unittest -v inbox.test_read_scope inbox.test_citation_history inbox.test_maintenance.MaintenanceTest.test_current_version_requires_complete_structure_in_both_modes
+test -f inbox/__main__.py && python3 -m unittest discover -v && python3 -m unittest discover -s research/m0/collection -v && git diff --check
+git diff --check 210ab264a9901afaf80faf6ead2e6a022e284c467247b202019703ad9bc994ca HEAD
+```
+
+定向套件 18 项通过，包含 v25 与 v26 原代码生成的迁移夹具及四项业务回归。另加载前轮固定提交导出树，3 项历史维护夹具通过。初次全套预检的 schema 破坏夹具受新视图依赖影响，调整夹具后原维护断言和新增视图缺失用例均通过。最终固定提交的全套日志及基线差异检查保存在 `/tmp/rr60-read-evidence.49ET0kII/`，结果见交付回执。
+
+没有保留独立观测依据的旧引文关系由负责人核查。历史 PubMed 暂存未保留 DOI 入库时间，无法从最终标识恢复当时归属。同秒无可比顺序的旧记录保留首次途径不确定性。真实库、旧 SQLite 运行时、生产规模迁移、部署及认证边界未运行验收。

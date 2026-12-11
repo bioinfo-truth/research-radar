@@ -456,7 +456,10 @@ def run_history(runs, token, *, offline=False):
         count = len(json.loads(run["pmids"])) if run["pmids"] is not None else None
         receipt = ""
         if run["state"] == "complete":
-            receipt = f'命中 {count} · 新增 {run["new_count"]}'
+            added = str(run["new_count"])
+            if isinstance(run, dict) and run.get("new_count_uncertain"):
+                added = f"未知（已确认 {added}）"
+            receipt = f'命中 {count} · 新增 {added}'
             if token is not None:
                 receipt += f' · 书目更新 {run["changed_count"]}'
         elif count is not None:
@@ -667,9 +670,11 @@ def article(paper, paths, token, view_fields, version, zotero=None):
             text = "恢复待筛" if choice == "pending" else label
             buttons.append(f'<button class="quiet compact" name="decision" value="{choice}">{text}</button>')
     trail = []
-    if paper["arrival"] in ("topic", "tracking"):
-        kind, first_run = (("pubmed", paper["first_topic_run"]) if paper["arrival"] == "topic"
-                           else ("citation", paper["first_tracking_run"]))
+    arrival = paper["arrival"]
+    if arrival in ("topic", "tracking", "citation"):
+        kind = "pubmed" if arrival == "topic" else "citation"
+        first_run = (paper["reader_run"] if token is None else
+                     paper["first_topic_run"] if arrival == "topic" else paper["first_tracking_run"])
         paths = sorted(paths, key=lambda row: row["kind"] != kind or first_run not in row.get("run_ids", ()))
     for row in paths:
         if row["kind"] == "recommendation":
@@ -694,6 +699,7 @@ def article(paper, paths, token, view_fields, version, zotero=None):
         badges.append(f'<span class="badge {paper["bucket"]}">{BUCKETS[paper["bucket"]]}</span>')
     sources = sorted({SOURCES[row["source"]] for row in paths if row["kind"] == "citation"})
     citation_date = " · 引用建立日期未知" if sources else ""
+    intake_origin = " · 途径待核" if token is None and not paper.get("reader_arrival") else ""
     for source in sources:
         badges.append(f'<span class="badge source">{escape(source)}</span>')
     conflict = ""
@@ -728,7 +734,7 @@ def article(paper, paths, token, view_fields, version, zotero=None):
         <div class="paper-copy" id="work-{work_id}">
           <h3>{heading}</h3>
           <p class="metadata">发表日期 {date_text}{basis}{journal} · {identifiers}</p>
-          <p class="metadata">首次入题 {observed}{citation_date}</p>
+          <p class="metadata">首次入题 {observed}{intake_origin}{citation_date}</p>
           <p class="badges">{"".join(badges)}</p>
           {conflict}
           {classification_editor(paper, token, view_fields)}

@@ -199,6 +199,7 @@ class CitationHistoryTest(unittest.TestCase):
             db.execute("DROP INDEX topic_work_intake_order")
             db.execute("ALTER TABLE topic_work DROP COLUMN intake_order")
             db.execute("ALTER TABLE topic_work DROP COLUMN first_manual_citation_run")
+            db.execute("DROP VIEW reader_intake")
             db.execute("DROP INDEX citation_task_finished_order")
             db.execute("ALTER TABLE citation_task DROP COLUMN finished_order")
             db.execute("UPDATE citation_task SET finished_at='2026-01-05 01:02:03'")

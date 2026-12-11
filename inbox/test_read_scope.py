@@ -1,14 +1,17 @@
 """Exercise the single-topic reader and the owner with an isolated synthetic inbox."""
 
+import json
 import re
 import shutil
 import sqlite3
 import subprocess
 import sys
 import unittest
+import zipfile
 from contextlib import closing
-from datetime import date
+from datetime import UTC, date, datetime
 from http.client import HTTPConnection
+from io import BytesIO
 from pathlib import Path
 from select import select
 from tempfile import TemporaryDirectory
@@ -17,6 +20,7 @@ from urllib.parse import urlencode, urlsplit
 
 from .__main__ import InboxServer
 from .citations import CitationError
+from .maintenance import verify_migration_facts
 from .standards_web import STANDARDS_PAGES
 from .store import SCHEMA_VERSION, Store
 from .test_citations import FakeCitations, record
@@ -81,8 +85,8 @@ class ReadScopeTest(unittest.TestCase):
     def command(self, *options, path=None):
         return [sys.executable, "-m", "inbox", "--db", str(path or self.path), "--port", "0", *options]
 
-    def launch(self, *options):
-        process = subprocess.Popen(self.command(*options), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    def launch(self, *options, cwd=None):
+        process = subprocess.Popen(self.command(*options), cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
 
         def close():
             if process.poll() is None:
@@ -120,6 +124,33 @@ class ReadScopeTest(unittest.TestCase):
                 self.assertEqual(headers.get_content_type(), "text/plain")
                 self.assertIsNone(headers["Location"])
                 self.assertIsNone(headers["Retry-After"])
+
+    @staticmethod
+    def works(page):
+        return set(map(int, re.findall(r'id="work-(\d+)"', page)))
+
+    def receipt(self, port, run_id, *, citation=True):
+        path = f"/?citation_run={run_id}" if citation else "/?scope=history"
+        prefix = "citation-run" if citation else "run"
+        page = self.html(port, path)
+        return page.split(f'<li id="{prefix}-{run_id}">', 1)[1].split('\n          </li>', 1)[0]
+
+    @staticmethod
+    def publish(topic, *records, scheduled_at=None):
+        client = FakeCitations()
+        seed = f"91000000{topic.topic_id}"
+        for source in ("europepmc", "openalex"):
+            hits = [entry for entry in records if entry.source == source]
+            client.add(seed, source, "forward", [{"records": hits, "total": len(hits)}])
+        if scheduled_at:
+            with topic.connection(write=True) as db:
+                version = topic.topic(db)
+                seeds = db.execute("SELECT * FROM seed WHERE version=?", (version["version"],)).fetchall()
+                run_id = topic._enqueue_citation(db, version, seeds, scheduled_at=scheduled_at)
+        else:
+            run_id = topic.enqueue_citation()
+        collect_citations(topic, client, topic.claim_citation(topic_id=topic.topic_id))
+        return run_id
 
     def test_reader_scope_at_startup_and_missing_database(self):
         missing = self.path.parent / "missing" / "missing.sqlite3"
@@ -266,25 +297,9 @@ class ReadScopeTest(unittest.TestCase):
         a, b = self.store, self.store.for_topic(2)
         private_a, private_b = self.private[1], self.private[2]
 
-        def publish(topic, *records, scheduled_at=None):
-            client = FakeCitations()
-            seed = f"91000000{topic.topic_id}"
-            for source in ("europepmc", "openalex"):
-                hits = [entry for entry in records if entry.source == source]
-                client.add(seed, source, "forward", [{"records": hits, "total": len(hits)}])
-            if scheduled_at:
-                with topic.connection(write=True) as db:
-                    version = topic.topic(db)
-                    seeds = db.execute("SELECT * FROM seed WHERE version=?", (version["version"],)).fetchall()
-                    run_id = topic._enqueue_citation(db, version, seeds, scheduled_at=scheduled_at)
-            else:
-                run_id = topic.enqueue_citation()
-            collect_citations(topic, client, topic.claim_citation(topic_id=topic.topic_id))
-            return run_id
-
         peer = record("europepmc", "MED:" + PRIVATE[2], pmid=PRIVATE[2], doi=PEER_DOI,
                       title=f"Synthetic article {PRIVATE[2]}")
-        publish(b, peer)
+        self.publish(b, peer)
         with a.connection(write=True) as db:
             version = dict(a.topic(db))
             db.execute("DELETE FROM topic_selection WHERE topic_id=1 AND work_id=?", (private_a,))
@@ -292,7 +307,7 @@ class ReadScopeTest(unittest.TestCase):
 
         # The verified and conflicting hits for the shared work have the same
         # task key. Europe PMC reports three records while OpenAlex only has a conflict.
-        conflict_run = publish(
+        conflict_run = self.publish(
             a,
             record("europepmc", "MED:010", pmid=SHARED),
             record("europepmc", "MED:020", pmid=PRIVATE[1], doi=PEER_DOI),
@@ -300,7 +315,7 @@ class ReadScopeTest(unittest.TestCase):
             record("openalex", "W901", pmid=SHARED, doi=PEER_DOI),
             scheduled_at="2026-01-01T00:00:00+00:00",
         )
-        replay_run = publish(a, record("europepmc", "MED:020"))
+        replay_run = self.publish(a, record("europepmc", "MED:020"))
         a.decide(private_b, "included")  # Original owner decision on a candidate awaiting review.
         with a.connection(write=True) as db:
             db.executemany("UPDATE citation_task SET finished_at=? WHERE run_id=? AND source=?",
@@ -318,6 +333,7 @@ class ReadScopeTest(unittest.TestCase):
         with a.connection(write=True) as db:
             original = raw_facts(db)
             if upgrade:
+                db.execute("DROP VIEW reader_intake")
                 db.execute("DROP VIEW reader_topic_work")
                 db.execute("DROP VIEW reader_citation_path")
                 db.execute("ALTER TABLE citation_path DROP COLUMN confirmed")
@@ -339,35 +355,28 @@ class ReadScopeTest(unittest.TestCase):
         other_reader = self.launch("--offline", "--read-only-topic", "2")
         before = self.snapshot()
 
-        def works(page):
-            return set(map(int, re.findall(r'id="work-(\d+)"', page)))
-
-        def run_receipt(port, run_id):
-            page = self.html(port, f"/?citation_run={run_id}")
-            return re.search(fr'<li id="citation-run-{run_id}">(.*?)\n +</li>', page, re.DOTALL)[1]
-
         current = self.html(reader, "/")
-        self.assertEqual(works(current), {self.shared})
+        self.assertEqual(self.works(current), {self.shared})
         self.assertIn("课题唯一书目 2", current)
         self.assertIn("首次入题 2001-02-03 04:05:06 UTC", current)
         historic = self.html(reader, "/?scope=history")
         catalog = self.html(reader, "/catalog")
-        self.assertEqual(works(historic), {private_a, self.shared})
-        self.assertEqual(works(catalog), {private_a, self.shared})
+        self.assertEqual(self.works(historic), {private_a, self.shared})
+        self.assertEqual(self.works(catalog), {private_a, self.shared})
         for page in (current, historic, catalog):
             for marker in (PRIVATE[2], PEER_DOI, "2000-02-03 04:05:06"):
                 self.assertNotIn(marker, page)
         for count, query in zip(re.findall(r"<td><a [^>]+>(\d+)</a></td>", current),
                                 ("arrival=period", "filter=pending", "filter=included", "filter=skipped", "filter=all"),
                                 strict=True):
-            self.assertEqual(len(works(self.html(reader, f"/?scope=history&{query}"))), int(count))
-        self.assertEqual(works(self.html(reader, "/?scope=history&filter=included")), {self.shared})
-        self.assertEqual(works(self.html(other_reader, "/?filter=included")), {private_b})
-        self.assertEqual(works(self.html(other_reader, "/?filter=skipped")), {self.shared})
-        self.assertEqual(works(self.html(other_reader, "/catalog")), {private_b, self.shared})
+            self.assertEqual(len(self.works(self.html(reader, f"/?scope=history&{query}"))), int(count))
+        self.assertEqual(self.works(self.html(reader, "/?scope=history&filter=included")), {self.shared})
+        self.assertEqual(self.works(self.html(other_reader, "/?filter=included")), {private_b})
+        self.assertEqual(self.works(self.html(other_reader, "/?filter=skipped")), {self.shared})
+        self.assertEqual(self.works(self.html(other_reader, "/catalog")), {private_b, self.shared})
         self.unavailable(other_reader, f"/?citation_run={conflict_run}", f"/?citation_run={UNKNOWN}")
 
-        receipt = run_receipt(reader, conflict_run)
+        receipt = self.receipt(reader, conflict_run)
         self.assertIn("已观察去重候选 1 篇", receipt)
         self.assertIn("本轮候选明细（1 篇）", receipt)
         self.assertIn(f"#work-{self.shared}", receipt)
@@ -376,9 +385,9 @@ class ReadScopeTest(unittest.TestCase):
         self.assertNotIn("OpenAlex ·", current)
         for text in (f"#work-{private_b}", f"#work-{private_a}", PRIVATE[2], PEER_DOI, "身份冲突", "轮次结束时"):
             self.assertNotIn(text, receipt)
-        self.assertIn("已观察去重候选 0 篇", run_receipt(reader, replay_run))
+        self.assertIn("已观察去重候选 0 篇", self.receipt(reader, replay_run))
         self.assertEqual(self.snapshot(), before)
-        owner_receipt = run_receipt(owner, conflict_run)
+        owner_receipt = self.receipt(owner, conflict_run)
         self.assertIn("已观察去重候选 3 篇", owner_receipt)
         self.assertIn("身份冲突 2", owner_receipt)
         self.assertIn(f"#work-{private_b}", owner_receipt)
@@ -402,10 +411,252 @@ class ReadScopeTest(unittest.TestCase):
         self.assertEqual((status, headers["Location"]), (303, f"{library_url}/items/BPRIV222"))
         self.assertEqual(self.snapshot(), before)
 
-        verified_run = publish(self.store, peer)
-        self.assertEqual(works(self.html(reader, "/?filter=included")), {private_b, self.shared})
-        self.assertIn(f"#work-{private_b}", run_receipt(reader, verified_run))
-        self.assertNotIn(f"#work-{private_b}", run_receipt(reader, conflict_run))
+        verified_run = self.publish(self.store, peer)
+        self.assertEqual(self.works(self.html(reader, "/?filter=included")), {private_b, self.shared})
+        self.assertIn(f"#work-{private_b}", self.receipt(reader, verified_run))
+        self.assertNotIn(f"#work-{private_b}", self.receipt(reader, conflict_run))
+
+    def test_v25_and_v26_recover_evidence_without_promoting_replayed_identifiers(self):
+        v25 = "a90362718abd2b0bfe1486df9d19f3a492cfda800a7a2c39685b7301d2a8b6be"
+        v26 = "334c1dbda004bdf3d2f1f6e43740e711a348288323b70c096271937a79c742c0"
+        archives = {}
+        git = shutil.which("git")
+        root = Path(__file__).resolve().parents[1]
+        if not git or not (root / ".git").exists():
+            self.skipTest("Git history is required to run the historical implementations")
+        for number, revision in ((25, v25), (26, v26)):
+            result = subprocess.run([git, "archive", "--format=zip", revision, "inbox", "research/m0/collection"],
+                                    cwd=root, capture_output=True, timeout=10)
+            if result.returncode and b"not a valid object" in result.stderr:
+                self.skipTest(f"Historical commit {revision} is unavailable")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            archives[number] = root_path = self.path.parent / f"v{number}-code"
+            root_path.mkdir()
+            with zipfile.ZipFile(BytesIO(result.stdout)) as files:
+                files.extractall(root_path)
+
+        # Use the original writer and normal worker publication for every v25
+        # fact, including the DOI v25 mistakenly learnt through a disputed key.
+        v25_db = self.path.parent / "v25-built.sqlite3"
+        build = """
+import json
+import sqlite3
+import sys
+from inbox.test_read_scope import PRIVATE, ReadScopeTest
+from inbox.test_citations import FakeCitations, record
+from inbox.worker import collect_citations
+
+case = ReadScopeTest()
+case.setUp()
+try:
+    a, b = case.store, case.store.for_topic(2)
+
+    def publish(topic, *hits):
+        client = FakeCitations()
+        client.add(f"91000000{topic.topic_id}", hits[0].source, "forward",
+                   [{"records": hits, "total": len(hits)}])
+        run_id = topic.enqueue_citation()
+        collect_citations(topic, client, topic.claim_citation(topic_id=topic.topic_id))
+        return run_id
+
+    own_doi = "10.1000/fixture-own-a"
+    poison = "10.1000/fixture-poison"
+    publish(a, record("europepmc", "MED:OWN", pmid=PRIVATE[1], doi=own_doi))
+    publish(b, record("openalex", "W201", pmid=PRIVATE[2]))
+    conflict = publish(a, record("openalex", "W202", pmid=PRIVATE[2], doi=own_doi))
+    replay = publish(a, record("openalex", "W202", doi=poison))
+    propagated = publish(a, record("openalex", "W203", doi=poison))
+    source_only = publish(a, record("openalex", "W203"))
+    a.decide(case.private[2], "included")
+    with a.connection() as db, sqlite3.connect(sys.argv[1]) as output:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 25
+        assert db.execute("SELECT work_id FROM identifier WHERE kind='doi' AND value=?",
+                          (poison,)).fetchone()[0] == case.private[2]
+        db.backup(output)
+    print(json.dumps([conflict, replay, propagated, source_only]))
+finally:
+    case.doCleanups()
+"""
+        result = subprocess.run([sys.executable, "-c", build, str(v25_db)], cwd=archives[25],
+                                capture_output=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        unsafe_runs = json.loads(result.stdout)
+        v26_db = self.path.parent / "v26-from-v25.sqlite3"
+        shutil.copyfile(v25_db, v26_db)
+        result = subprocess.run(
+            [sys.executable, "-c", "from inbox.store import Store; import sys; Store(sys.argv[1])", str(v26_db)],
+            cwd=archives[26], capture_output=True, timeout=20,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        for number, original in ((25, v25_db), (26, v26_db)):
+            with self.subTest(source_version=number):
+                self.path = original
+                before_upgrade = self.launch("--offline", "--read-only-topic", "1", cwd=archives[number])
+                self.assertIn(PRIVATE[2], self.html(before_upgrade, "/catalog"))
+                self.assertIn(f"#work-{self.private[2]}", self.receipt(before_upgrade, unsafe_runs[1]))
+                self.path = self.path.parent / f"upgraded-from-{number}.sqlite3"
+                with closing(sqlite3.connect(original)) as source, closing(sqlite3.connect(self.path)) as target:
+                    source.row_factory = sqlite3.Row
+                    source.backup(target)
+                    self.store = Store(self.path)
+                    with self.store.connection() as upgraded:
+                        verify_migration_facts(source, upgraded)
+                        self.assertEqual(upgraded.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+                        self.assertEqual(upgraded.execute("PRAGMA foreign_key_check").fetchall(), [])
+                reader = self.launch("--offline", "--read-only-topic", "1")
+                owner = self.launch("--offline")
+                for path in ("/", "/?scope=history", "/?scope=history&filter=included", "/catalog"):
+                    self.assertNotIn(self.private[2], self.works(self.html(reader, path)))
+                self.assertIn("课题唯一书目 2", self.html(reader, "/"))
+                for run in unsafe_runs:
+                    self.assertNotIn(f"#work-{self.private[2]}", self.receipt(reader, run))
+                    self.assertIn(f"#work-{self.private[2]}", self.receipt(owner, run))
+                self.assertIn(self.private[2], self.works(self.html(owner, "/?filter=included")))
+
+                library, ports, library_url = self.zotero_fixture()
+                with self.store.connection(write=True) as db:
+                    db.execute("UPDATE work SET identity='resolved' WHERE id=?", (self.private[2],))
+                    db.execute("UPDATE zotero_sync SET doi=? WHERE work_id=?",
+                               ("10.1000/fixture-poison", self.private[2]))
+                with library.lock:
+                    library.items["BPRIV222"]["data"]["DOI"] = "10.1000/fixture-poison"
+                calls = library.calls[:]
+                self.unavailable(ports[1], *(f"/{route}/{work}" for route in ("fulltext", "zotero-item")
+                                             for work in (self.private[2], UNKNOWN)))
+                self.assertEqual(library.calls, calls)
+                self.assertEqual(self.request(ports[2], f"/zotero-item/{self.private[2]}")[1]["Location"],
+                                 f"{library_url}/items/BPRIV222")
+                again = self.publish(self.store, record("openalex", "W204", doi="10.1000/fixture-poison"))
+                self.assertIn("已观察去重候选 0 篇", self.receipt(reader, again))
+                verified = self.publish(self.store, record("openalex", "W201"))
+                self.assertIn(f"#work-{self.private[2]}", self.receipt(reader, verified))
+                self.assertIn(self.private[2], self.works(self.html(reader, "/catalog")))
+                self.assertIn(self.private[2], self.works(self.html(reader, "/?scope=history")))
+                self.assertNotIn(f"#work-{self.private[2]}", self.receipt(reader, unsafe_runs[1]))
+                self.assertEqual(self.request(ports[1], f"/zotero-item/{self.private[2]}")[0], 303)
+                if shutil.which("pdfinfo"):
+                    self.assertEqual(self.request(ports[1], f"/fulltext/{self.private[2]}")[2], PDF)
+
+    def test_verified_source_keys_survive_unrelated_conflicts_and_qualify_only_future_paths(self):
+        a, b = self.store, self.store.for_topic(2)
+        doi_a = "10.1000/fixture-own-a"
+        self.publish(a, record("europepmc", "MED:OWN", pmid=PRIVATE[1], doi=doi_a))
+        self.publish(b, record("openalex", "W301", pmid=PRIVATE[2]))
+        with a.connection() as db:
+            version = dict(a.topic(db))
+        a.save(dict(version, scope="fixture-revised-source"))
+        conflict = self.publish(a, record("openalex", "W302", pmid=PRIVATE[2], doi=doi_a))
+        pending = self.publish(a, record("openalex", "W302"))
+        reader = self.launch("--offline", "--read-only-topic", "1")
+        self.assertNotIn(self.private[2], self.works(self.html(reader, "/?scope=history")))
+        for run in (pending, conflict):
+            self.assertNotIn(f"#work-{self.private[2]}", self.receipt(reader, run))
+        independent = self.publish(a, record("openalex", "W301"))
+        self.assertIn(f"#work-{self.private[2]}", self.receipt(reader, independent))
+        self.assertIn(self.private[2], self.works(self.html(reader, "/")))
+        a.save(dict(version, scope="fixture-revised-confirmation"))
+        verified = self.publish(a, record("openalex", "W302", pmid=PRIVATE[2]))
+        replayed = self.publish(a, record("openalex", "W302"))
+        for run in (verified, replayed):
+            self.assertIn(f"#work-{self.private[2]}", self.receipt(reader, run))
+        for run in (pending, conflict):
+            self.assertNotIn(f"#work-{self.private[2]}", self.receipt(reader, run))
+        self.assertIn(self.private[2], self.works(self.html(reader, "/")))
+        self.assertIn(self.private[2], self.works(self.html(reader, "/?scope=history")))
+        self.publish(a, record("openalex", "W302", pmid=PRIVATE[2], doi=doi_a))
+        disputed_again = self.publish(a, record("openalex", "W302"))
+        self.assertNotIn(f"#work-{self.private[2]}", self.receipt(reader, disputed_again))
+        self.assertIn(f"#work-{self.private[2]}", self.receipt(reader, verified))
+        other = self.launch("--offline", "--read-only-topic", "2")
+        self.assertEqual(self.works(self.html(other, "/catalog")), {self.private[2], self.shared})
+        owner = self.launch("--offline")
+        self.assertIn(f"#work-{self.private[2]}", self.receipt(owner, conflict))
+        self.assertIn(f"#work-{self.private[2]}", self.receipt(owner, pending))
+        self.assertEqual(self.html(owner, "/catalog").count(f'id="work-{self.private[2]}"'), 1)
+
+    def test_complete_disputed_task_preserves_earlier_reader_baseline(self):
+        reader = self.launch("--offline", "--read-only-topic", "1")
+        baseline = self.citations[1]
+        before = self.receipt(reader, baseline)
+        self.assertIn("基线 1 条关系", before)
+        doi_a = "10.1000/fixture-own-a"
+        self.publish(self.store, record("openalex", "W309", pmid=PRIVATE[1], doi=doi_a))
+        disputed = self.publish(self.store, record("europepmc", "MED:DISPUTED", pmid=PRIVATE[2], doi=doi_a))
+        self.assertEqual(self.receipt(reader, baseline), before)
+        receipt = self.receipt(reader, disputed)
+        self.assertIn("已观察去重候选 0 篇", receipt)
+        self.assertIn(f"#citation-run-{baseline}", receipt)
+        self.assertRegex(receipt, r'(?s)Europe PMC</td>\s*<td>前向引用</td>.*?完成.*?1 / 0.*?<td>1</td>')
+        owner = self.launch("--offline")
+        self.assertIn("已观察去重候选 2 篇", self.receipt(owner, disputed))
+
+    def test_pubmed_receipt_and_reader_first_intake_use_same_verified_history(self):
+        a = self.store
+        doi_a = "10.1000/fixture-own-a"
+        self.publish(a, record("openalex", "W401", pmid=PRIVATE[1], doi=doi_a))
+        contested = self.publish(a, record("openalex", "W402", pmid=PRIVATE[2], doi=doi_a))
+        manual_pmid = "900000019"
+        manual = self.publish(a, record("openalex", "W403", pmid=manual_pmid))
+        manual_work = a.work_id(manual_pmid)
+        day = datetime.now(UTC).date()
+        stamp = f"{day} 04:05:06"
+        # Give the two verified sources the same timestamp. Committed publication
+        # order distinguishes the true first manual citation from its PubMed repeat.
+        with a.connection(write=True) as db:
+            db.execute("UPDATE citation_task SET finished_at=? WHERE run_id=?",
+                       ("2001-02-03 04:05:06", contested))
+            db.execute("UPDATE citation_task SET finished_at=? WHERE run_id=?", (stamp, manual))
+            db.execute("UPDATE run SET finished_at=? WHERE id=?", ("2001-02-01 04:05:06", self.runs[1]))
+
+        reader = self.launch("--offline", "--read-only-topic", "1")
+        owner = self.launch("--offline")
+        period = "/?scope=history&arrival=period"
+        topic_filter = "/?scope=history&arrival=topic"
+        self.assertIn(manual_work, self.works(self.html(reader, period)))
+        self.assertNotIn(self.private[2], self.works(self.html(reader, period)))
+
+        provider = Provider(2)
+        provider.ids = [PRIVATE[2], manual_pmid]
+        pubmed = a.enqueue("backfill")
+        collect(a, provider, a.claim())
+        with a.connection(write=True) as db:
+            db.execute("UPDATE run SET finished_at=? WHERE id=?", (stamp, pubmed))
+        again = a.enqueue("backfill")
+        collect(a, provider, a.claim())
+        with a.connection(write=True) as db:
+            db.execute("UPDATE run SET finished_at=? WHERE id=?", (stamp, again))
+            db.execute("UPDATE topic_selection SET selected_at=?", ("2001-02-02 04:05:06",))
+
+        self.assertEqual(self.works(self.html(reader, period)), {self.private[2], manual_work})
+        self.assertIn(self.private[2], self.works(self.html(reader, topic_filter)))
+        self.assertIn(self.private[2], self.works(self.html(reader, "/?arrival=topic")))
+        self.assertNotIn(manual_work, self.works(self.html(reader, topic_filter)))
+        current = self.html(reader, "/")
+        new_count = re.search(r'<td><a [^>]+arrival=period[^>]*>(\d+)</a></td>', current)
+        self.assertEqual(new_count[1], "2")
+        peer = current.split(f'id="work-{self.private[2]}"', 1)[1].split("</li>", 1)[0]
+        self.assertIn(f"首次入题 {stamp} UTC", peer)
+        self.assertIn('<p class="path">PubMed 检索', peer)
+        self.assertNotIn(f"轮次 {contested} ·", peer)
+        for port, expected in ((reader, 1), (owner, 0)):
+            self.assertIn(f"命中 2 · 新增 {expected}", self.receipt(port, pubmed, citation=False))
+            self.assertIn("命中 2 · 新增 0", self.receipt(port, again, citation=False))
+        self.assertIn("本轮首次入题", self.receipt(reader, manual))
+        self.assertNotIn(f"#work-{self.private[2]}", self.receipt(reader, contested))
+        repeat = self.publish(a, record("openalex", "W403"))
+        self.assertIn("原已在课题", self.receipt(reader, repeat))
+        self.assertIn("首次入题 0 篇", self.receipt(reader, repeat))
+
+        # A legacy same-second tie across channels has a known date with no
+        # recoverable first channel or receipt attribution.
+        with a.connection(write=True) as db:
+            db.execute("UPDATE citation_task SET publication_order=NULL WHERE run_id=?", (manual,))
+            db.execute("UPDATE run SET publication_order=NULL WHERE id IN (?,?)", (pubmed, again))
+        self.assertIn(manual_work, self.works(self.html(reader, period)))
+        self.assertNotIn(manual_work, self.works(self.html(reader, topic_filter)))
+        self.assertIn("本轮是否首次入题未知", self.receipt(reader, manual))
+        self.assertIn("新增 未知（已确认 1）", self.receipt(reader, pubmed, citation=False))
 
     def zotero_fixture(self):
         library = FixtureLibrary()

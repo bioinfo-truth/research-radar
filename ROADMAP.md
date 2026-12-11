@@ -6,6 +6,7 @@
 
 | 当前次序 | 研究者可以做什么 | 如何决定下一步 |
 | --- | --- | --- |
+| 本轮 · [单课题只读收件箱 #60](https://github.com/bioinfo-truth/research-radar/issues/60) | 受邀研究者只读自己获准的课题，负责人继续切换两个课题。 | 以两个课题、一篇共享论文、各一篇私有论文复验三种身份。核对列表、统计、筛选决定、运行记录和全文入口，确认只读身份不能修改决定。 |
 | 已合并、隔离验收通过 · [关键文献引文基线 #56](https://github.com/bioinfo-truth/research-radar/issues/56) | 从课题回执区分首次跟踪时已有的引用、后续首次观察到的引用和首次进入课题的论文。 | 克罗恩病试验的两个来源返回 28 条和 41 条，归并后共 41 篇，5 篇原已关联，36 篇首次进入隔离收件箱。同输入复查零新增；再增加两条引用关系，仅一篇首次入题，原有人工决定保留。[验收记录](https://github.com/bioinfo-truth/research-radar/issues/56#issuecomment-7617505093)。常驻版本尚未切换。常驻每日跟踪待启用确认。[真实基线](https://github.com/bioinfo-truth/research-radar/issues/13#issuecomment-7616694713) · [补检与原检索式的对照](https://github.com/bioinfo-truth/research-radar/issues/13#issuecomment-7616754860) |
 | 已上线 · [Zotero 后台 #49](https://github.com/bioinfo-truth/research-radar/issues/49) | 从「监测与配置」查看两个课题已收录的论文、条目和正文状态。 | 从列表打开已有的两份 PDF，核对共享条目及缺少正文时的提示。 |
 | 已上线 · [双课题初筛 #50](https://github.com/bioinfo-truth/research-radar/issues/50) | 一个课题有积压时，另一个课题也能及时获得初筛机会。 | 长短队列互换、空队列及暂停场景通过，人工决定保留。[独立复验](https://github.com/bioinfo-truth/research-radar/issues/50#issuecomment-7614852244) · [合并版本](https://github.com/bioinfo-truth/research-radar/pull/52) |

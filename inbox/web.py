@@ -13,7 +13,8 @@ from .triage import CATEGORIES, RELEVANCE, TIERS, VERSION
 
 LABELS = {"pending": "待筛", "included": "收录", "skipped": "略过"}
 FILTERS = {"all": "全部", **TIERS, **LABELS}
-ARRIVALS = {"all": "所有候选", "period": "本期新增", "topic": "主题检索新增", "tracking": "定期引文新增"}
+ARRIVALS = {"all": "所有候选", "period": "本期新增", "topic": "主题检索新增", "tracking": "定期引文新增",
+            "recommendation": "推荐选入"}
 STATES = {"queued": "排队", "running": "采集中", "complete": "完成", "failed": "失败"}
 TASK_STATES = {"queued": "排队", "running": "采集中", "complete": "完成", "empty": "空结果",
                "incomplete": "覆盖不足", "truncated": "截断", "failed": "失败"}
@@ -26,7 +27,9 @@ BUCKETS = {"historical": "历史补充", "window": "窗内发表", "after": "晚
 FULLTEXT = {"queued": "等待核对", "paused": "待核对", "ready": "PDF 已核验",
             "missing": "全文缺失", "unreadable": "已有 PDF 附件，当前无法核验",
             "not_found": "文库未匹配到条目", "review": "待核对", "failed": "同步未完成"}
-BASES = {"pubmed:pubdate": "PubMed 发表日期",
+BASES = {"pubmed:pubdate": "PubMed 发表日期", "subscription:online": "期刊在线发表",
+         "subscription:print": "期刊卷期出版", "subscription:issue": "期刊订阅记录日期",
+         "subscription:reported": "期刊来源日期",
          "europepmc:firstPublicationDate": "Europe PMC 首次发表日期",
          "openalex:publication_date": "OpenAlex 发表日期"}
 
@@ -87,7 +90,9 @@ def overview(store, day):
     return f"""
       <section class="panel overview" aria-labelledby="overview-title">
         <div class="panel-heading"><h2 id="overview-title">主题总览</h2>
-          <a href="/catalog">全局唯一书目 {unique}</a></div>
+          <nav class="overview-links" aria-label="收件箱入口"><a href="/catalog">全局唯一书目 {unique}</a>
+          <a href="/recommendations">相关推荐</a>
+          <a href="/monitoring">监测与配置</a></nav></div>
         <div class="overview-scroll"><table>
           <thead><tr><th scope="col">主题</th><th scope="col">最近成功检查</th>
           <th scope="col">当前水位（不含当日）</th><th scope="col">本期新增</th><th scope="col">待筛</th>
@@ -511,11 +516,14 @@ def article(paper, paths, token, view_fields, version, zotero=None):
             text = "恢复待筛" if choice == "pending" else label
             buttons.append(f'<button class="quiet compact" name="decision" value="{choice}">{text}</button>')
     trail = []
-    if paper["arrival"]:
+    if paper["arrival"] in ("topic", "tracking"):
         kind, first_run = (("pubmed", paper["first_topic_run"]) if paper["arrival"] == "topic"
                            else ("citation", paper["first_tracking_run"]))
-        paths = sorted(paths, key=lambda row: row["kind"] != kind or first_run not in row["run_ids"])
+        paths = sorted(paths, key=lambda row: row["kind"] != kind or first_run not in row.get("run_ids", ()))
     for row in paths:
+        if row["kind"] == "recommendation":
+            trail.append('<a href="/recommendations">相关推荐 · 人工选入</a>')
+            continue
         run_ids = "、".join(map(str, row["run_ids"]))
         if row["kind"] == "pubmed":
             trail.append(f'PubMed 检索 · {KINDS[row["run_kind"]]} · v{row["version"]} · {window(row)} · 轮次 {run_ids}')

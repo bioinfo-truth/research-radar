@@ -13,6 +13,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from .classification import normalize_publication_types
+from .monitor_schema import (
+    COMPATIBLE_OBSERVATION, SUPPORTED_OBSERVATION, match_origin, observation_identity,
+    recommendation_match_evidence, run_assessment_evidence,
+)
 from .store import (
     CLASSIFICATION_RULE_SCHEMA, LEGACY_MEMBERSHIPS, SCHEMA_VERSION, TOPIC_IDS, TRIAGE_RECENCY, Store, active_topic,
 )
@@ -118,6 +122,121 @@ def migrated_pmid_rows(db, work_columns):
             "additional_identifiers": Counter(map(tuple, db.execute(extra)))}
 
 
+def verify_monitor_history(original, migrated, version):
+    """Check recovered judgments against receipts and preserve already captured inputs."""
+    snapshot_fields = """item_id,profile_version,reason,exclusion_reason,title,summary,
+                         source_name,source_revision,evaluated_at"""
+    actual = {row[0]: tuple(row[1:]) for row in migrated.execute(
+        f"SELECT id,{snapshot_fields} FROM monitor_assessment_snapshot")}
+    saved, saved_pointers, saved_matches, saved_projections = {}, {}, {}, {}
+    if version >= 20:
+        saved = {row[0]: tuple(row[1:]) for row in original.execute(
+            f"SELECT id,{snapshot_fields} FROM monitor_assessment_snapshot")}
+        saved_pointers = {(row[0], row[1]): row[2] for row in original.execute(
+            "SELECT run_id,item_id,snapshot_id FROM monitor_run_item")}
+        match_columns = ("first_match_id,first_match_origin,first_match_run_id" if version >= 23
+                         else "first_match_id,NULL,NULL")
+        saved_matches = {row[0]: tuple(row[1:]) for row in original.execute(
+            f"SELECT id,{match_columns} FROM discovery_recommendation")}
+        saved_projections = {(row[0], row[1]): row[2] for row in original.execute(
+            "SELECT item_id,profile_version,snapshot_id FROM monitor_assessment")}
+
+    used = set()
+    latest = {}
+    for row, evidence in run_assessment_evidence(migrated):
+        key = (row["item_id"], row["profile_version"])
+        snapshot = row["snapshot_id"]
+        old_id = saved_pointers.get((row["run_id"], row["item_id"]))
+        expected = (*key, *evidence, None)
+        old = saved.get(old_id)
+        if old is not None and old[-1] is not None:
+            expected = old
+        if actual.get(snapshot) != expected or (old == expected and snapshot != old_id):
+            raise ValueError("The migration changed a subscription window judgment or invented historical inputs.")
+        used.add(snapshot)
+        latest[key] = (snapshot, old_id)
+
+    for row in migrated.execute("SELECT * FROM monitor_assessment"):
+        key = (row["item_id"], row["profile_version"])
+        prefix = (*key, row["reason"], row["exclusion_reason"])
+        snapshot = row["snapshot_id"]
+        old_id = saved_projections.get(key)
+        partial = (*prefix, None, None, None, None, None)
+        latest_id, old_latest_id = latest.get(key, (None, None))
+        if (latest_id is not None and actual[latest_id][:4] == prefix
+                and (old_id is None or saved[old_id] == partial or old_id == old_latest_id)):
+            expected = latest_id
+        elif old_id is not None and saved[old_id] != partial:
+            expected = old_id
+            if actual.get(snapshot) != saved[old_id]:
+                raise ValueError("The migration changed a saved subscription assessment.")
+        else:
+            expected = old_id if old_id is not None else snapshot
+            if actual.get(snapshot) != partial:
+                raise ValueError("The migration invented inputs for an assessment without a matching receipt.")
+        if snapshot != expected or actual.get(snapshot, ())[:4] != prefix:
+            raise ValueError("The migration changed the current subscription judgment.")
+        used.add(snapshot)
+
+    for rec in recommendation_match_evidence(migrated):
+        snapshot = rec["first_match_id"]
+        old_id, old_origin, old_run = saved_matches.get(rec["id"], (None, None, None))
+        captured = old_id is not None and saved[old_id][-1] is not None
+        # Derive provenance from the original captured pointer, never from a
+        # snapshot a migration has just supplied.
+        original_rec = dict(rec, first_match_id=old_id, first_match_origin=old_origin, first_match_run_id=old_run,
+                            evaluated_at=saved[old_id][-1] if captured else None)
+        evidence = match_origin(migrated, original_rec, keep_captured_origin=version >= 23)
+        origin, run_id, window_snapshot, profile_inputs = evidence or (None, None, None, None)
+        expected = old_id if captured else window_snapshot
+        if profile_inputs is not None and not captured:
+            if actual.get(snapshot) != (*profile_inputs, None):
+                raise ValueError("The migration changed the first subscription profile evaluation.")
+            expected = snapshot
+        if (snapshot != expected
+                or (rec["first_match_origin"], rec["first_match_run_id"]) != (origin, run_id)):
+            raise ValueError("The migration changed or misattributed the first subscription match.")
+        if snapshot is not None:
+            used.add(snapshot)
+    captured = {key for key, value in saved.items() if value[-1] is not None}
+    if any(actual.get(key) != saved[key] for key in captured) or set(actual) - captured - used:
+        raise ValueError("The migration changed or added unsupported subscription assessment evidence.")
+
+    if version < 20:
+        reception = {}
+        for item, run, ended in original.execute("""SELECT ri.item_id,r.id,r.finished_at FROM monitor_run_item ri
+                JOIN monitor_run r ON r.id=ri.run_id JOIN monitor_item i ON i.id=ri.item_id
+                WHERE r.source_id=i.source_id AND r.state='succeeded' AND r.finished_at IS NOT NULL
+                ORDER BY r.start,r.end,r.id"""):
+            reception.setdefault(item, (run, ended))
+        recovered = {item: (run, received) for item, run, received in migrated.execute(
+            "SELECT id,first_run_id,received_at FROM monitor_item WHERE first_run_id IS NOT NULL OR received_at IS NOT NULL")}
+        names = dict(original.execute("""SELECT r.id,s.name FROM monitor_run r LEFT JOIN monitor_source s
+                                          ON s.id=r.source_id AND s.revision=r.source_revision"""))
+        if recovered != reception or dict(migrated.execute("SELECT id,source_name FROM monitor_run")) != names:
+            raise ValueError("The migration changed subscription reception times or source revisions.")
+
+    if version >= 23:
+        return
+
+    originally_linked = dict(original.execute(
+        "SELECT id,recommendation_id FROM monitor_item WHERE recommendation_id IS NOT NULL"))
+    expected = dict(original.execute("""SELECT i.id,i.recommendation_id FROM monitor_item i
+        JOIN discovery_recommendation r ON r.id=i.recommendation_id WHERE r.work_id IS NULL"""))
+    identities = [observation_identity(migrated, work_id) for work_id, in migrated.execute(
+        "SELECT work_id FROM discovery_recommendation WHERE work_id IS NOT NULL ORDER BY id")]
+    for identity in identities:
+        for item, in migrated.execute(f"SELECT i.id FROM monitor_item i WHERE {SUPPORTED_OBSERVATION}", identity):
+            if originally_linked.get(item) == identity["rec"]:
+                expected[item] = identity["rec"]
+    for identity in identities:
+        for item, in migrated.execute(f"SELECT i.id FROM monitor_item i WHERE {COMPATIBLE_OBSERVATION}", identity):
+            expected.setdefault(item, identity["rec"])
+    actual_links = dict(migrated.execute("SELECT id,recommendation_id FROM monitor_item WHERE recommendation_id IS NOT NULL"))
+    if actual_links != expected:
+        raise ValueError("The migration changed a subscription observation's established identity.")
+
+
 def verify_migration_facts(original, migrated):
     """Keep the original business records authoritative for preserved fields."""
     layout, version, original_tables = schema(original)
@@ -138,8 +257,19 @@ def verify_migration_facts(original, migrated):
         original_tables -= {"paper", "discovery"}
         migrated_tables -= {"work", "identifier", "discovery"}
 
+    monitor_upgrade = version < 24 and "monitor_assessment" in original_tables
+    derived_monitor_columns = {
+        "monitor_item": ("recommendation_id",) if version < 23 else (),
+        "monitor_run_item": ("snapshot_id",),
+        "monitor_assessment": ("snapshot_id",),
+        "discovery_recommendation": ("first_match_id", "first_match_origin", "first_match_run_id"),
+    }
     for name in sorted(original_tables):
+        if monitor_upgrade and name == "monitor_assessment_snapshot":
+            continue
         columns = table_columns(original, name)
+        if monitor_upgrade and name in derived_monitor_columns:
+            columns = [column for column in columns if column not in derived_monitor_columns[name]]
         if name == "work" and reclassified:
             columns = [column for column in columns if column not in ("automatic_type", "automatic_tags")]
         if (not set(columns) <= set(table_columns(migrated, name))
@@ -152,8 +282,12 @@ def verify_migration_facts(original, migrated):
             if actual != expected:
                 raise ValueError("The migration changed the original topic's memberships or decisions.")
             continue
+        if name == "monitor_assessment_snapshot" and monitor_upgrade:
+            continue
         if migrated.execute(f"SELECT 1 FROM {identifier(name)} LIMIT 1").fetchone() is not None:
             raise ValueError(f"The migration added unexpected records: {name}")
+    if monitor_upgrade:
+        verify_monitor_history(original, migrated, version)
     if "triage_result" in original_tables and saved_model_choices(original) != saved_model_choices(migrated):
         raise ValueError("The migration changed the selected saved model judgments.")
 

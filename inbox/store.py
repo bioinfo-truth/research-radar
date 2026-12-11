@@ -10,6 +10,11 @@ from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 
 from .classification import TYPES, classification_snapshot, infer, validate_tags
+from .monitor_schema import ADDITIONS as MONITOR_ADDITIONS, SCHEMA as MONITOR_SCHEMA
+from .monitor_schema import (
+    link_work_observations, merge_work_recommendations, migrate_observation_history,
+    restore_first_matches, restore_observation_links, restore_run_assessments,
+)
 from .pubmed import BATCH_SIZE, ONE_DAY
 from .triage import TIERS, VERSION, rule_triage, screen, triage_payload
 from .triage_model import InvalidJudgment, ModelUnavailable
@@ -22,7 +27,7 @@ TASK_STATES = ("queued", "running", "complete", "empty", "incomplete", "truncate
 FINISHED_TASKS = ("complete", "empty", "incomplete", "truncated")
 TRACKING_INTERVAL = 24 * 60 * 60
 CLASSIFICATION_RULE_SCHEMA = 17
-SCHEMA_VERSION = CLASSIFICATION_RULE_SCHEMA
+SCHEMA_VERSION = 24
 TOPIC_IDS = (1, 2)
 DOI_PATTERN = re.compile(r"10\.\d{4,9}/\S+")
 TRIAGE_RECENCY = "r.created_at, r.rowid"
@@ -268,13 +273,15 @@ SCHEMA = (
         PRIMARY KEY (topic_id, work_id)
     )""",
     """CREATE INDEX IF NOT EXISTS topic_work_by_work ON topic_work (work_id, decision)""",
-)
+) + MONITOR_SCHEMA
 
 CURRENT_WORKS = """SELECT work_id FROM discovery JOIN run ON run.id=discovery.run_id
                    WHERE run.version=?
                    UNION
                    SELECT work_id FROM citation_path JOIN citation_run ON citation_run.id=citation_path.run_id
-                   WHERE citation_run.version=?"""
+                   WHERE citation_run.version=?
+                   UNION
+                   SELECT work_id FROM topic_selection WHERE topic_id=tw.topic_id"""
 
 OBSERVATION_FROM_PATHS = """(
     SELECT CASE WHEN count(*)=count(observed) THEN min(observed) END FROM (
@@ -304,6 +311,8 @@ TOPIC_OBSERVATIONS = """
         FROM citation_path path JOIN citation_run ON citation_run.id=path.run_id JOIN topic USING(version)
         LEFT JOIN citation_task task ON (task.run_id, task.seed_id, task.source, task.direction)
                                      = (path.run_id, path.seed_id, path.source, path.direction)
+        UNION ALL
+        SELECT topic_id,work_id,selected_at FROM topic_selection
     ) GROUP BY topic_id,work_id
 """
 
@@ -439,7 +448,7 @@ class Store:
                 "reading_event": {"topic_id": "INTEGER NOT NULL DEFAULT 1 CHECK (topic_id IN (1, 2))"},
                 "citation_run": {"scheduled_at": "TEXT", "started_at": "TEXT"},
                 "citation_task": {"tracking_reason": "TEXT NOT NULL DEFAULT ''"},
-            }
+            } | MONITOR_ADDITIONS
             for table, columns in additions.items():
                 existing = {row["name"] for row in db.execute(f"PRAGMA table_info({table})")}
                 for column, definition in columns.items():
@@ -457,6 +466,13 @@ class Store:
                     for work_id, title, identity, types in db.execute(
                         "SELECT id,title,identity,publication_types FROM work")
                 ))
+            if version < 20:
+                migrate_observation_history(db)
+            if version < 24:
+                restore_run_assessments(db)
+                restore_first_matches(db, keep_captured_origin=version >= 23)
+            if version < 23:
+                restore_observation_links(db)
             db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
 
     @staticmethod
@@ -717,9 +733,11 @@ class Store:
     @staticmethod
     def _merge_metadata(db, work, record):
         date_value, basis = work["date"], work["date_basis"]
-        if record.date and (not date_value or (len(record.date) == 10 and len(date_value) != 10)):
-            date_value, basis = record.date, record.date_basis
         sort_date = work["sort_date"]
+        if Store._prefer_date(date_value, basis, record.date, record.date_basis):
+            date_value, basis = record.date, record.date_basis
+            if basis == "subscription:print":
+                sort_date = record.sort_date or date_value
         if len(date_value) == 10:
             sort_date = date_value
         title = work["title"] or record.title
@@ -730,6 +748,16 @@ class Store:
             (title, date_value, basis, sort_date, work["journal"] or record.journal,
              work["url"] or record.url, *classification, work["id"]),
         )
+
+    @staticmethod
+    def _prefer_date(current, basis, proposed, proposed_basis):
+        if not proposed or not current:
+            return bool(proposed)
+        if basis.startswith("subscription:") and proposed_basis.startswith("subscription:"):
+            if basis == "subscription:print" or proposed_basis == "subscription:print":
+                return proposed_basis == "subscription:print" and (
+                    basis != proposed_basis or len(proposed) > len(current))
+        return len(proposed) == 10 and len(current) != 10
 
     @staticmethod
     def _classification_values(title, identity, publication_types="[]"):
@@ -815,6 +843,13 @@ class Store:
         target = db.execute("SELECT * FROM work WHERE id=?", (target_id,)).fetchone()
         other = db.execute("SELECT * FROM work WHERE id=?", (other_id,)).fetchone()
         Store._merge_memberships(db, target_id, other_id)
+        db.execute("""INSERT INTO topic_selection(topic_id,work_id,selected_at)
+                      SELECT topic_id,?,selected_at FROM topic_selection WHERE work_id=?
+                      ON CONFLICT(topic_id,work_id) DO UPDATE SET
+                        selected_at=min(topic_selection.selected_at,excluded.selected_at)""",
+                   (target_id, other_id))
+        db.execute("DELETE FROM topic_selection WHERE work_id=?", (other_id,))
+        merge_work_recommendations(db, target_id, other_id)
         for table in ("reading_event", "triage_revision", "triage_result"):
             db.execute(f"UPDATE OR IGNORE {table} SET work_id=? WHERE work_id=?", (target_id, other_id))
             db.execute(f"DELETE FROM {table} WHERE work_id=?", (other_id,))
@@ -827,7 +862,7 @@ class Store:
             db.execute(f"UPDATE OR IGNORE {table} SET work_id=? WHERE work_id=?", (target_id, other_id))
             db.execute(f"DELETE FROM {table} WHERE work_id=?", (other_id,))
         date_value, date_basis, sort_date = target["date"], target["date_basis"], target["sort_date"]
-        if other["date"] and (not date_value or (len(other["date"]) == 10 and len(date_value) != 10)):
+        if Store._prefer_date(date_value, date_basis, other["date"], other["date_basis"]):
             date_value, date_basis = other["date"], other["date_basis"]
             sort_date = other["sort_date"] or date_value
         note = target["identity_note"]
@@ -851,7 +886,7 @@ class Store:
         db.execute("DELETE FROM identity_conflict WHERE work_a=? OR work_b=?", (other_id, other_id))
         db.execute("DELETE FROM work WHERE id=?", (other_id,))
 
-    def _resolve(self, db, record, run_id=None, *, publication_types="[]"):
+    def _resolve(self, db, record, run_id=None, *, publication_types="[]", subscription_history=None):
         """Return the work IDs reached by this record and whether a work was created."""
         source_value = self._source_value(record)
         candidates = []
@@ -860,10 +895,6 @@ class Store:
                 work = self._find_work(db, kind, value)
                 if work and work["id"] not in [candidate["id"] for candidate in candidates]:
                     candidates.append(work)
-        if not candidates:
-            work_id = self._new_work(db, record, publication_types=publication_types)
-            return [work_id], True
-
         pmids, dois = set(), set()
         for candidate in candidates:
             ids = self._identifiers(db, candidate["id"])
@@ -876,7 +907,14 @@ class Store:
         if record.doi:
             dois.add(record.doi)
 
+        if subscription_history is not None:
+            dois.update(subscription_history["doi"])
+            pmids.update(subscription_history["pmid"])
         if len(pmids) > 1 or len(dois) > 1:
+            # Subscription observations stay in their original source history
+            # when their identifiers cannot establish one compatible work.
+            if subscription_history is not None:
+                return [], False
             by_source = self._find_work(db, "source", source_value) if source_value else None
             by_pmid = self._find_work(db, "pmid", record.pmid) if record.pmid else None
             by_doi = self._find_work(db, "doi", record.doi) if record.doi else None
@@ -903,16 +941,24 @@ class Store:
                            (source_value, target["id"]))
             return candidate_ids, False
 
+        if not candidates:
+            work_id = self._new_work(db, record, publication_types=publication_types)
+            return [work_id], True
+
         target_id = min(candidate["id"] for candidate in candidates)
         for candidate in candidates:
             if candidate["id"] != target_id:
                 self._merge_works(db, target_id, candidate["id"])
+        linked_identifier = False
         for kind, value in (("pmid", record.pmid), ("doi", record.doi), ("source", source_value)):
             if value and not db.execute(
                 "SELECT 1 FROM identifier WHERE kind=? AND value=?", (kind, value),
             ).fetchone():
                 db.execute("INSERT INTO identifier(kind,value,work_id) VALUES (?,?,?)",
                            (kind, value, target_id))
+                linked_identifier |= kind != "source"
+        if len(candidates) > 1 or linked_identifier:
+            link_work_observations(db, target_id)
         if record.source != "pubmed":
             self._merge_metadata(db, db.execute("SELECT * FROM work WHERE id=?", (target_id,)).fetchone(), record)
         return [target_id], False
@@ -1584,6 +1630,8 @@ class Store:
                           (SELECT value FROM identifier WHERE work_id=work.id AND kind='pmid') AS pmid,
                           (SELECT value FROM identifier WHERE work_id=work.id AND kind='doi') AS doi,
                           (SELECT value FROM identifier WHERE work_id=work.id AND kind='source') AS source_key,
+                          EXISTS (SELECT 1 FROM topic_selection selected
+                                  WHERE selected.topic_id=tw.topic_id AND selected.work_id=work.id) AS manual_selection,
                           first_topic.version AS first_topic_version,
                           first_tracking.version AS first_tracking_version,
                           CASE WHEN NOT tw.observation_unknown THEN observed.observed END AS first_observed_at,
@@ -1631,6 +1679,8 @@ class Store:
                 (self.topic_id, version, version),
             ).fetchall()
             discoveries = {}
+            for row in db.execute("SELECT work_id FROM topic_selection WHERE topic_id=?", (self.topic_id,)):
+                discoveries[row["work_id"]] = [{"kind": "recommendation"}]
             citation_windows = {}
             for row in pubmed_paths:
                 discoveries.setdefault(row["work_id"], []).append({
@@ -1659,6 +1709,8 @@ class Store:
                     paper["arrival"] = "topic"
                 elif row["first_tracking_version"] is not None and (history or row["first_tracking_version"] == version):
                     paper["arrival"] = "tracking"
+                elif row["manual_selection"]:
+                    paper["arrival"] = "recommendation"
                 else:
                     paper["arrival"] = None
                 paper["triage"] = screening.get(row["id"], {"auto": None, "revisions": [], "error": ""})

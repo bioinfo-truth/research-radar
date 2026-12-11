@@ -6,6 +6,7 @@
 
 | 当前次序 | 研究者可以做什么 | 如何决定下一步 |
 | --- | --- | --- |
+| 已派发 · [单课题分析交付 #64](https://github.com/bioinfo-truth/research-radar/issues/64) | 对本课题已收录的文献按类型或发现来源汇总，从结果回查对应文献。 | 用两课题共享和私有论文核对计数、证据链接及访问范围，复验超时续跑与重复交付。 |
 | 已合并、隔离验收通过 · [单课题只读收件箱 #60](https://github.com/bioinfo-truth/research-radar/issues/60) | 受邀研究者只读获准课题，负责人可切换两个课题并分别筛选。 | 两个课题各有一篇私有论文，共用一篇论文。三种身份的列表、统计、决定和全文权限均已隔离验证。常驻读者入口尚未部署，开放前须有可信身份与课题授权。[最终验收](https://github.com/bioinfo-truth/research-radar/issues/60#issuecomment-7620377241) · [合并版本 #62](https://github.com/bioinfo-truth/research-radar/pull/62) |
 | 已合并、隔离验收通过 · [关键文献引文基线 #56](https://github.com/bioinfo-truth/research-radar/issues/56) | 从课题回执区分首次跟踪时已有的引用、后续首次观察到的引用和首次进入课题的论文。 | 克罗恩病试验的两个来源返回 28 条和 41 条，归并后共 41 篇，5 篇原已关联，36 篇首次进入隔离收件箱。同输入复查零新增；再增加两条引用关系，仅一篇首次入题，原有人工决定保留。[验收记录](https://github.com/bioinfo-truth/research-radar/issues/56#issuecomment-7617505093)。常驻版本尚未切换。常驻每日跟踪待启用确认。[真实基线](https://github.com/bioinfo-truth/research-radar/issues/13#issuecomment-7616694713) · [补检与原检索式的对照](https://github.com/bioinfo-truth/research-radar/issues/13#issuecomment-7616754860) |
 | 已上线 · [Zotero 后台 #49](https://github.com/bioinfo-truth/research-radar/issues/49) | 从「监测与配置」查看两个课题已收录的论文、条目和正文状态。 | 从列表打开已有的两份 PDF，核对共享条目及缺少正文时的提示。 |
@@ -78,6 +79,8 @@ Zotero 全文重试修复已随 [#47](https://github.com/bioinfo-truth/research-
 - **来源统计**区分未检查、检查失败、成功检查后零命中，展示覆盖窗口、检查数、画像命中数、人工复核与保留数。期刊在线优先记录更新卷期时复用已有条目并保留首次发现时间。首轮按真实结果校准画像与来源收益。
 
 ## 后续平台里程碑
+
+M3 的双课题并发补验已通过。在五个独立隔离库中，两个课题同时输入各自的一篇私有论文与同一篇共享论文，两份课题明细均与输入一致，全库各有三篇唯一论文。另有十项队列公平性、课题隔离和读者权限相关检查通过。[补验回执](https://github.com/bioinfo-truth/research-radar/issues/28#issuecomment-7621389326)
 
 M0–M4 构成核心路线。M3 验收后，M4、M5、M6 可在各自依赖通过时并行。M7 以核心路线通过为基础，部署范围包含的扩展也须通过对应验收。
 

@@ -78,13 +78,17 @@ TRIAL_CONTEXT = re.compile(
     r"|\b(?:doses?|protocols?|regimens?) (?:tested|evaluated|studied)\b"
     r"|[，；：（）]|使用|采用|依据|基于|参考|既往|先前|此前", re.IGNORECASE,
 )
+TITLE_PARENTHETICAL = r"(?:\([^()（）]*\)|（[^()（）]*）)"
 CONSENSUS_TITLE = re.compile(
-    r"(?:^|:|-\s+)\s*(?:an? |the )?(?:(?:international|national|joint|updated|evidence-based) )*"
+    r"(?:^|[:：]|-\s+)\s*(?:an? |the )?"
+    r"(?:(?:international|national|joint|updated|evidence-based|chinese|european|american|who|aha|acc|esc) )*"
     r"(?:(?:expert )?consensus (?:statement|recommendations?|report)|expert consensus|"
     r"(?:clinical (?:practice )?|practice )guidelines?)"
-    r"(?=\s*(?:$|[,:;(.])|\s+(?:on|for|about|from|by|of|to)\b)"
-    r"|(?:^|[:：])\s*(?:制定的|形成的|关于[^：，。]+的)?(?:专家共识|临床(?:实践)?指南|共识声明)"
-    r"(?=\s*(?:$|[:：，。；(（]))",
+    r"(?=\s*(?:$|[,:;(.（])|\s+(?:on|for|about|from|by|of|to)\b)"
+    r"|(?:^|[:：])(?!\s*(?:解读|评述|评析|评价|评估|比较|对比))"
+    rf"(?:[^，。；：,;:()（）]|{TITLE_PARENTHETICAL})*?"
+    r"(?:专家共识|临床(?:实践)?指南|共识声明)"
+    rf"(?=\s*(?:{TITLE_PARENTHETICAL}\s*)*(?:$|[:：，。；]))",
     re.IGNORECASE,
 )
 EVIDENCE_METHOD_EN = rf"(?:{REVIEW_EN}s?|{META_ANALYSIS_EN})\b"
@@ -139,12 +143,17 @@ def trial_population(title, trials):
             if relative_population:
                 scope = relative_population[0] + " " + scope
         elif re.search(r"[:\-]\s*(?:an? |the )?$", prefix, re.IGNORECASE):
-            # A contribution subtitle can follow a population in the main
-            # clause, provided the population isn't inside a background clause.
+            # A trial subtitle can inherit participants from the main clause.
+            # Keep an adjacent "with" modifier outside that population span.
             main = re.sub(r"[:\-]\s*(?:an? |the )?$", "", prefix, flags=re.IGNORECASE)
-            if not TRIAL_CONTEXT.search(main) and not any(
+            context = TRIAL_CONTEXT.search(main)
+            participants = main[:context.start()].rstrip() if context else main
+            population_modifier = context and context[0].casefold() == "with" and any(
+                population.end() == len(participants) for population in HUMAN_TRIAL_POPULATION.finditer(participants)
+            )
+            if (not context or population_modifier) and not any(
                     re.search(TAG_PATTERNS[tag], main, re.IGNORECASE) for tag in PRECLINICAL_TAGS):
-                scope = main + " " + scope
+                scope = participants + " " + scope
         scopes.append(scope)
     human = any(HUMAN_TRIAL_POPULATION.search(scope) for scope in scopes)
     preclinical = any(re.search(PRECLINICAL_POPULATION, scope, re.IGNORECASE) for scope in scopes)

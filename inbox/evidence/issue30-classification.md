@@ -192,3 +192,34 @@ test -f inbox/__main__.py && python3 -m unittest discover -v && python3 -m unitt
 ```
 
 定向检查 23 项通过。项目检查 135 项中 132 项通过，三个归档缺省跳过。补齐归档后 135 项全过，M0 采集专项 9 项及差异检查通过。原始失败、迁移与录入回执、测试及完整全文回放记录存于授权证据目录。
+
+## 明确人群与中英文共识复验
+
+2026-12-11，Linux x86_64、Python 3.14.4、SQLite 3.46.1。复审 `546ab196-16cd-4b82-931d-32cccbb32f5f` 对应输入 `ed354000cfed847280216852d9f6107cbc2e19870e5694bbdf02721ee4e24285`。修改规则前将三篇合成对照加入原六篇 HTTP 矩阵，在原版分别打开全局及 A/B 历史列表，三处各有 8 项断言失败。修复后使用同一矩阵，核对计数、下钻及组合筛选的精确书目集合。
+
+| 对照 | 原版实测 | Schema 16 实测 |
+| --- | --- | --- |
+| `Exercise in older adults with hypertension: a randomized controlled trial` | 待核，仅 RCT 标签 | 临床研究，三处均进入「临床＋RCT」及临床类型下钻。 |
+| `老年高血压管理专家共识（基于系统综述）` 和 `Chinese expert consensus statement on hypertension (based on a systematic review)`，出版类型均含 `Review` | 两篇均归综述 | 两篇均进入共识下钻。 |
+| 原六篇，包括引述既往成人剂量的小鼠试验、明确兽医试验及指南依从性荟萃分析 | 原六篇均通过 | 原六篇均通过。小鼠试验仅有动物及 RCT 标签，指南依从性仍在综述和「临床＋荟萃分析」明细。 |
+| 三处范围各自的计数 | 9＝6 已分类＋3 待核。临床 1、共识 1、综述 4。 | 9＝7 已分类＋2 待核。临床 2、共识 3、综述 2。 |
+
+参与者后的疾病修饰语可与明确人群连用。以既往成人剂量为来源、明确含小鼠对象的对照保持待核。题名对照另覆盖明示患者人数、试验设计在题首、地区及机构修饰词、中文版本括注、以共识为对象的评估和强荟萃分析证据。首轮规则将中文主题内括注和连续括注的两篇对照转入综述。加入成对括注识别后，两篇恢复原共识分类，正文指向共识评估的对照仍归综述。常规 Worker 回放三轮，每轮一次模拟 ESearch 和一次 ESummary，外部请求为 0。两课题共用分类，重复增量零新增、零更新。离线录入同一组出版类型证据零更新。
+
+七份获准的 schema 15 隔离状态升级到 16，业务逐行对账、完整性及外键检查通过。真实书目的已存自动类型、标签及有效分类逐篇一致。合成迁移单独覆盖错误自动值重算、人工分类、A 收录、B 略过、全文绑定及在途批次从原偏移续跑。真实副本复核两份冻结 MED 快照的 SHA-256 后，按原六篇、待核集 18 篇及独立全量 66 篇重新录入，分别更新 6、18、66 条，重放零更新。6 篇和 18 篇均归综述，录入前后其余业务表逐行一致。六加十八路径的全局及 A 各 66＝29 已分类＋37 待核、综述 26。全量路径各 66＝30 已分类＋36 待核，临床 2、工程 1、综述 27。B 的唯一书目与 A 共享。迁移与录入核对 300 组计数下钻及 180 组标签筛选。
+
+从六加十八路径再备份独立副本，复验全局及 A/B 共 60 组统计下钻、既有公开荟萃分析的组合查回、两条初筛重建、重启与主题决定复原。两条全文绑定保持，两主题共四次全文 HTTP 200，回放获准留存的 15 页附件并核对摘要。回环离线服务关闭自动采集与引文轮询。浏览器布局、生产、实时采集和正式 Zotero 复取本轮未运行。
+
+在仓库根目录执行以下命令。旧版复现可从固定输入提交导出代码，在独立目录使用本次的 `inbox/test_classification.py` 运行首项。真实副本沿用[升级入口](../UPGRADE.md#在授权副本上演练)与[冻结快照步骤](#本轮复验入口)。项目检查补验沿用[三个固定历史归档](issue21-upgrade-2026-12-10.md#审查修复复跑)。
+
+```bash
+python3 -m unittest -v inbox.test_classification.ClassificationTest.test_conflicting_publication_types_and_title_evidence_in_history
+python3 -m unittest -v \
+  inbox.test_classification \
+  inbox.test_inbox.InboxTest.test_incremental_worker_uses_existing_summaries_for_shared_classification \
+  inbox.test_inbox.InboxTest.test_process_death_resumes_committed_batch_and_keeps_config \
+  inbox.test_zotero.ZoteroTest.test_topic_decisions_and_retriage_share_the_same_read_only_binding
+test -f inbox/__main__.py && python3 -m unittest discover -v && python3 -m unittest discover -s research/m0/collection -v && git diff --check
+```
+
+定向回归 24 项通过。项目原样检查 136 项中 133 项通过，3 项因缺省归档目录跳过。补齐归档后 136 项全过。M0 采集专项 9 项及差异检查通过。原始失败、复跑日志、快照摘要、逐行对账及全文回放回执保存在授权证据目录。

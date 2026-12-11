@@ -72,7 +72,27 @@ def version_fixture():
 
 
 class StandardsTest(unittest.TestCase):
-    def test_home_sidebar_leads_to_the_official_standard(self):
+    def test_home_sidebar_leads_to_three_official_standards(self):
+        directions = (
+            ("粪菌移植相关", "/standards/fecal-transplant", NUMBER,
+             "/standards/fecal-transplant/gb-t-41910-2022",
+             (NAME, "现行（中国国家标准 GB/T 41910-2022）",
+              "国家市场监督管理总局、国家标准化管理委员会", "2022-10-12", "实施日期",
+              "洗涤粪菌的质量控制及粪菌样本分级", OFFICIAL, f"{PLAN}（已发布为 {NUMBER}）",
+              "https://std.samr.gov.cn/gb/search/gbDetailed?mode=plan&id=YQeTonu%2FIAA%3D")),
+            ("益生菌相关", "/standards/probiotics", "BS ISO 19344:2015",
+             "/standards/probiotics/bs-iso-19344-2015",
+             ("英国标准协会（BSI）", "2015-12-31", "现行（Current，指英国版 BS ISO 19344:2015）",
+              "等同采用</dt><dd>ISO 19344:2015（未独立核对国际版状态）",
+              "乳及乳制品中的发酵剂、益生菌和发酵产品", "流式细胞术定量乳酸菌",
+              "https://knowledge.bsigroup.com/products/milk-and-milk-products-starter-cultures-probiotics-and-fermented-products-quantification-of-lactic-acid-bacteria-by-flow-cytometry")),
+            ("肠菌检测", "/standards/gut-testing", "PD CEN/TS 17626:2021",
+             "/standards/gut-testing/pd-cen-ts-17626-2021",
+             ("英国标准协会（BSI）", "2021-05-31", "现行（Current，指 BSI 目录中的 PD CEN/TS 17626:2021）",
+              "文件类别</dt><dd>技术规范", "含人体粪便在内的样本",
+              "微生物组 DNA 检测前的质量控制",
+              "https://knowledge.bsigroup.com/products/molecular-in-vitro-diagnostic-examinations-specifications-for-pre-examination-processes-for-human-specimen-isolated-microbiome-dna")),
+        )
         browser = build_opener(ProxyHandler({}))
         with TemporaryDirectory() as directory, offline_inbox(Path(directory) / "inbox.sqlite3") as base:
             def get(path):
@@ -84,24 +104,31 @@ class StandardsTest(unittest.TestCase):
             sidebar = re.search(r'<nav class="panel" aria-label="收件箱板块">(.*?)</nav>', home, re.S)[1]
             self.assertIn('href="#overview-title">我的研究课题</a>', sidebar)
             index = get(re.search(r'href="([^"]+)">标准</a>', sidebar)[1])
-            direction = get(re.search(r'href="([^"]+)">粪菌移植相关</a>', index)[1])
-            path = re.search(r'href="([^"]+)">GB/T 41910-2022', direction)[1]
-            detail = get(path)
-            for expected in (
-                "洗涤粪菌质量控制和粪菌样本分级", "GB/T 41910-2022", "现行",
-                "国家市场监督管理总局、国家标准化管理委员会", "发布日期", "实施日期", "核对日期", "2026-12-11",
-                "https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=FE0C66561094B162C613B00CC233FB94",
-                "20213264-T-469（已发布为 GB/T 41910-2022）",
-                "https://std.samr.gov.cn/gb/search/gbDetailed?mode=plan&id=YQeTonu%2FIAA%3D",
-            ):
-                self.assertIn(expected, unescape(detail))
-            self.assertEqual(detail.count('<time datetime="2022-10-12">2022-10-12</time>'), 2)
-            self.assertIn('href="/">返回收件箱</a>', detail)
-            self.assertNotIn("<form", detail)
-            with self.assertRaises(HTTPError) as error:
-                get(path + "/other")
-            with error.exception as response:
-                self.assertEqual(response.code, 404)
+            expected_links = [(path, label) for label, path, *_ in directions]
+            for page in (sidebar, index):
+                links = re.search(r'<ul[^>]*>(.*?)</ul>', page, re.S)[1]
+                self.assertEqual(re.findall(r'<a href="([^"]+)">([^<]+)</a>', links), expected_links)
+            for label, path, number, detail_path, expected in directions:
+                with self.subTest(direction=label):
+                    direction = get(re.search(r'href="([^"]+)">' + label + "</a>", sidebar)[1])
+                    entries = re.search(r'<ul[^>]*>(.*?)</ul>', direction, re.S)[1]
+                    self.assertEqual(re.findall(r'href="([^"]+)"', entries), [detail_path])
+                    detail = get(re.search(r'href="([^"]+)">' + re.escape(number), direction)[1])
+                    for value in (number, "发布日期", "核对日期", "2026-12-11", "适用范围", *expected):
+                        self.assertIn(value, unescape(detail))
+                    self.assertIn('href="/">返回收件箱</a>', detail)
+                    self.assertNotIn("<form", detail)
+                    for other in directions:
+                        if other[2] != number:
+                            self.assertNotIn(other[2], detail)
+                    back = re.search(r'href="([^"]+)">' + label + "</a>", detail)[1]
+                    self.assertEqual(back, path)
+                    self.assertEqual(get(back), direction)
+                    with self.assertRaises(HTTPError) as error:
+                        get(detail_path + "/other")
+                    with error.exception as response:
+                        self.assertEqual(response.code, 404)
+            self.assertEqual(get(DETAIL_PATH).count('<time datetime="2022-10-12">2022-10-12</time>'), 2)
 
 
     def test_match_requires_effective_standard_and_explicit_identity(self):

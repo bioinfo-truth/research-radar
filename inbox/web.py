@@ -9,7 +9,7 @@ from urllib.parse import quote, urlencode, urlsplit
 
 from .classification import TAGS, TYPES, classification_snapshot
 from .pubmed import ONE_DAY
-from .standards_web import DETAIL_PATH, NUMBER, STANDARDS_PATH, matches_version
+from .standards_web import DETAIL_PATH, NUMBER, STANDARDS_PATH, direction_links, matches_version
 from .store import TRACKING_INTERVAL, topic_label, zotero_binding
 from .triage import CATEGORIES, RELEVANCE, TIERS, VERSION
 
@@ -949,6 +949,7 @@ def page(store, selected, csrf, message="", error=False, interval=0, *, history=
       <aside aria-label="收件箱导航、配置及采集记录">
         <nav class="panel" aria-label="收件箱板块">
           <a href="#overview-title">我的研究课题</a><a href="{STANDARDS_PATH}">标准</a>{analysis_link}
+          <ul class="standards-directions" aria-label="标准方向">{direction_links()}</ul>
         </nav>
         <section class="panel">
           <div class="panel-heading"><h2>当前主题设置</h2>{demo}</div>

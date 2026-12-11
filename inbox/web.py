@@ -8,6 +8,7 @@ from urllib.parse import quote, urlencode, urlsplit
 
 from .classification import TAGS, TYPES, classification_snapshot
 from .pubmed import ONE_DAY
+from .standards_web import STANDARDS_PATH
 from .store import TRACKING_INTERVAL
 from .triage import CATEGORIES, RELEVANCE, TIERS, VERSION
 
@@ -89,7 +90,7 @@ def overview(store, day):
                     f'<td>{last_check}</td><td>{watermark}</td>{"".join(metrics)}</tr>')
     return f"""
       <section class="panel overview" aria-labelledby="overview-title">
-        <div class="panel-heading"><h2 id="overview-title">主题总览</h2>
+        <div class="panel-heading"><h2 id="overview-title" tabindex="-1">主题总览</h2>
           <nav class="overview-links" aria-label="收件箱入口"><a href="/catalog">全局唯一书目 {unique}</a>
           <a href="/recommendations">相关推荐</a>
           <a href="/monitoring">监测与配置</a></nav></div>
@@ -752,7 +753,10 @@ def page(store, selected, csrf, message="", error=False, interval=0, *, history=
         {screening}
         {inbox}
       </section>
-      <aside aria-label="配置及采集记录">
+      <aside aria-label="收件箱导航、配置及采集记录">
+        <nav class="panel" aria-label="收件箱板块">
+          <a href="#overview-title">我的研究课题</a><a href="{STANDARDS_PATH}">标准</a>
+        </nav>
         <section class="panel">
           <div class="panel-heading"><h2>当前主题设置</h2>{demo}</div>
           {topic_form(topic, token)}

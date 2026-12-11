@@ -15,6 +15,7 @@ from .demo import DEMO
 from .monitor import Monitor
 from .monitor_web import monitoring_page, recommendations_page
 from .pubmed import PubMed
+from .standards_web import STANDARDS_PAGES, standards_page
 from .store import Store, TRACKING_INTERVAL
 from .triage_model import LocalModel
 from .web import ARRIVALS, FILTERS, catalog, catalog_url, inbox_url, page
@@ -102,6 +103,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_content(body.encode(), "text/html; charset=utf-8")
         elif url.path == "/monitoring":
             self.send_content(monitoring_page(self.server.store).encode(), "text/html; charset=utf-8")
+        elif url.path in STANDARDS_PAGES:
+            self.send_content(standards_page(url.path).encode(), "text/html; charset=utf-8")
         elif url.path in ("/", "/catalog"):
             params = parse_qs(url.query)
             try:

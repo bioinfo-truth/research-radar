@@ -21,7 +21,7 @@ from .triage_model import LocalModel
 from .web import ARRIVALS, FILTERS, catalog, catalog_url, inbox_url, page
 from .worker import Worker
 from .zotero import FulltextUnavailable, IdentityReview, ZoteroSync, configure as configure_zotero, match
-from .zotero_api import ZoteroError
+from .zotero_api import ZoteroError, ZoteroRetryableError
 
 CSS = Path(__file__).with_name("style.css").read_bytes()
 MESSAGES = {"saved": "主题已保存。", "queued": "回溯已排队，请刷新采集记录查看结果。",
@@ -104,7 +104,12 @@ class Handler(BaseHTTPRequestHandler):
             if not binding:
                 return None
             key = binding["item_key"]
-            item = zotero.api.item(key)
+            try:
+                item = zotero.api.item(key)
+            except ZoteroRetryableError:
+                if store.zotero_open_binding(work_id, library) != binding:
+                    return None
+                raise
             if not item:
                 return None
             ids = {kind: binding[kind] for kind in ("pmid", "doi") if binding[kind]}
@@ -117,6 +122,8 @@ class Handler(BaseHTTPRequestHandler):
             if not slug or slug[1] in (".", "..") or store.zotero_open_binding(work_id, library) != binding:
                 return None
             return f"{root.rstrip('/')}/items/{key}"
+        except ZoteroRetryableError:
+            raise
         except (IdentityReview, ZoteroError, KeyError, TypeError, ValueError):
             return None
 
@@ -158,7 +165,14 @@ class Handler(BaseHTTPRequestHandler):
                         arrival=arrival_filter(params.get("arrival", ["all"])[0]), topic_id=int(topic[0]),
                         **classification)
         elif (item := re.fullmatch(r"/zotero-item/([1-9][0-9]{0,18})", url.path)):
-            location = self.personal_zotero_item_location(int(item[1]))
+            try:
+                location = self.personal_zotero_item_location(int(item[1]))
+            except ZoteroRetryableError as error:
+                when = f"等待约 {error.retry_after} 秒后" if error.retry_after else "稍后"
+                detail = f"{error} 请{when}刷新此页，或返回收件箱再次点击「Zotero 条目」。"
+                self.send_content(detail.encode(), "text/plain; charset=utf-8", error.status,
+                                  retry_after=error.retry_after)
+                return
             if not location:
                 self.send_error(404, "Zotero item unavailable")
                 return

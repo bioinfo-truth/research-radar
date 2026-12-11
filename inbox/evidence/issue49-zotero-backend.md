@@ -62,3 +62,36 @@ Chrome 直连回环超时。独立验证员通过 Chrome DevTools 渲染页面�
 个人库网页地址依据 Zotero Web API v3 的当前条目响应生成，列表渲染只读本机绑定。数字 ID 用于定位和核对 API 文库。网页用户名格式于 2026-12-11 参照 Zotero Data Server 固定提交 `97267cbee6441350b66baff4c34e1f8f9833118a` 的 `model/Utilities.inc.php` 第 94–100 行（AGPL-3.0-or-later），仅阅读资料。 [Zotero Web API v3](https://www.zotero.org/support/dev/web_api/v3/basics#user_and_group_library_urls) · [Zotero Web Library 规范链接说明](https://forums.zotero.org/discussion/101169/zotero-http-links-result-in-page-not-found) · [固定源码](https://github.com/zotero/dataserver/blob/97267cbee6441350b66baff4c34e1f8f9833118a/model/Utilities.inc.php#L94-L100)
 
 本轮未重跑两份真实 PDF 与真实书目点击，也未访问真实条目目的服务。上节独立回执对应原提交。修复提交待独立复核。
+
+## 上一轮交付版本的独立隔离验收
+
+2026-12-11 香港时间，独立测试验证工单 `43a6834b-47d4-42f6-a79c-ef3594de26c4` 验证了
+`9cad5e2401474280c1e380586bf258caaeb0a0953018b94a911da60e31e181c3`。
+公开源回执 SHA-256 为 `0970fbffa78534a9f44d897b6a9f2d45ee8cab2030470a3a6d07c5a234679493`。
+
+| 场景 | 独立验证员实际观察 |
+| --- | --- |
+| 授权样例 A | 实点个人库 `/zotero-item/<work_id>` 返回本地 HTTP 303，`Location` 目标与原绑定匹配。实点 `/fulltext/<work_id>` 返回 HTTP 200、`application/pdf`、10 页，响应 SHA-256 与 #46 原摘要匹配。 |
+| 授权样例 B | 同一书目路由返回本地 HTTP 303，`Location` 目标与另一条原绑定匹配。同一全文路由返回 HTTP 200、`application/pdf`、15 页，响应 SHA-256 与 #46 原摘要匹配。 |
+| 构造、回归及只读 | 核对三刊导航、个人和组库、同名课题共享、可见范围、已有冲突及成功读取期间出现的绑定变化。重复后台 GET 的 SQLite 快照保持一致。指定命令使用 #21 固定归档，默认套件 174 项、M0 9 项通过，无失败或跳过。 |
+
+书目和附件元数据由离线 API 替身提供，PDF 字节来自获准的原地留存副本。Chrome DevTools 渲染应用页面并实点，由本机 HTTP 桥接采集回环响应，Poppler 核对 PDF 页数。书目验证止于本地 303。真实 Zotero 目的服务、当前远端状态、Chrome 原生导航和 PDF 查看器渲染均未验证，生产端点未访问。 [#46 原验收](https://github.com/bioinfo-truth/research-radar/issues/46#issuecomment-7614574966)
+
+## 公开组库链接和失败响应复审
+
+2026-12-11 香港时间，以 `9cad5e2401474280c1e380586bf258caaeb0a0953018b94a911da60e31e181c3`
+为父提交。Linux x86_64、Python 3.14.4、SQLite 3.46.1、Poppler 26.01.0。验证使用临时合成 SQLite 数据库、回环 HTTP 服务和合成 PDF。
+
+| 项目 | 结果 |
+| --- | --- |
+| 两处组库入口 | 通过。回环 Web API 按固定上游源码的 `links.alternate.href` 和 `type: text/html` 返回公开组库 slug，运行正常同步后确认原 URL 入库。`/monitoring/zotero` 和 `/?filter=included` 均呈现当前数字组 ID 及已绑定条目键的链接。裸数字 ID 及历史数字 ID 加 slug 格式均通过。其他数字组 ID、其他条目键、文件路径、查询、片段、其他主机及带用户信息的地址均无条目入口。列表请求期间 Zotero 调用记录和绑定行保持一致。 |
+| 个人库书目打开 | 通过。正确及过期保存用户名均以当前 API 文库地址返回 303，目标匹配。429 返回 `Retry-After: 11`，503 的 HTTP 日期换算为 `Retry-After: 13`，无效头和网络断开返回 503 且省略 `Retry-After`。恢复后返回 303。其他库、身份不符、源端 404 和源端 403 均返回本地 404。响应不带错误重定向，前后 SQLite 快照一致。 |
+| PDF 失败写入 | 隔离探针已复现。在回环文件读取确实返回 404 后、写失败状态前，分别只改变候选冲突、条目键或附件键而不增加修订。三个请求均返回 404，但均把最新绑定标记为 `unreadable` 并清空附件键。稳定绑定的 404 按现有行为标记为 `unreadable` 并清空附件键。写入位于 `inbox/zotero.py` 的 `ZoteroSync.open_pdf`，当前文件范围之外，仍需在该事务内接入现有绑定核对。 |
+
+于 2026-12-11 核对 Zotero Data Server `97267cbee6441350b66baff4c34e1f8f9833118a`（AGPL-3.0-or-later）的 `model/Item.inc.php` 第 4141–4160 行、`model/URI.inc.php` 第 68–82 行及 `model/Group.inc.php` 第 74–78 行，分别确认响应 JSON、网页条目路径及公开组 slug。数字组 ID 网页路径依据 Zotero 团队的链接说明。所引源码仅供阅读。 [条目 JSON](https://github.com/zotero/dataserver/blob/97267cbee6441350b66baff4c34e1f8f9833118a/model/Item.inc.php#L4141-L4160) · [网页路径](https://github.com/zotero/dataserver/blob/97267cbee6441350b66baff4c34e1f8f9833118a/model/URI.inc.php#L68-L82) · [组库 slug](https://github.com/zotero/dataserver/blob/97267cbee6441350b66baff4c34e1f8f9833118a/model/Group.inc.php#L74-L78) · [数字组 ID 网页链接](https://forums.zotero.org/discussion/123787/group-item-and-note-urls-are-they-stable)
+
+在父提交的独立归档中运行新增组库和扩充后的个人库回归，共复现 6 个失败断言。当前代码及测试的 Git 树为 `0e948466844ffd473eb8d7ba57bece013f5a3efa9548feaca8539ed6b4e72d2c`，记录此结果前生成。使用 `python3 -m unittest -v` 跑八项聚焦回归，覆盖组库链接、个人库重试、共享库、可见范围、PDF 成功读取的并发保护、稳定绑定下的文件缺失、网络失败及上游限流，全部通过。PDF 失败后的并发探针另行运行，三项断言失败如表所示。
+
+按 #21 的三个固定完整版本设置 `RR_TEST_ISSUE21_OLD_ROOT`、`RR_TEST_ISSUE21_CITATIONS_ROOT` 和 `RR_TEST_ISSUE21_TRIAGE_ROOT`。运行 `test -f inbox/__main__.py && python3 -m unittest discover -v && python3 -m unittest discover -s research/m0/collection -v && git diff --check`，退出 0。默认套件 175 项、M0 9 项通过，含三项开启归档后运行的历史升级验证，两套均无失败、错误或跳过。另检查暂存差异通过。 [#21 固定归档](issue21-upgrade-2026-12-10.md#审查修复复跑)
+
+上节两份真实 PDF 和书目的实点未重跑，真实 Zotero 网页服务及生产端点未参与本轮验证。

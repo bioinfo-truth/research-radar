@@ -499,10 +499,19 @@ def _recorded_zotero_item(paper, library):
         # A saved username cannot prove that the Web Library belongs to the configured account.
         return f'/zotero-item/{paper["id"]}'
     key, url = sync["item_key"], sync["item_url"]
-    prefix = re.escape(library) + r"(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*)?"
-    if url and re.fullmatch(rf"https://(?:www\.)?zotero\.org/{prefix}/items/{key}/?", url):
-        return url
-    return None
+    group = re.fullmatch(r"groups/([1-9][0-9]*)", library)
+    if not group or not isinstance(url, str):
+        return None
+    saved = re.fullmatch(
+        rf"https://(?:www\.)?zotero\.org/groups/([A-Za-z0-9_.-]+)"
+        rf"(?:/([A-Za-z0-9_][A-Za-z0-9_.-]*))?/items/{key}/?", url,
+    )
+    if not saved or saved[1] in (".", ".."):
+        return None
+    if (saved[1].isdigit() or saved[2]) and saved[1] != group[1]:
+        return None
+    # The API's public-group URL can contain only a slug. Use the bound group ID in the link.
+    return f"https://www.zotero.org/{library}/items/{key}"
 
 
 def zotero_recorded_status(paper, library):

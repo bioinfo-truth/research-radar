@@ -589,6 +589,50 @@ class ZoteroTest(unittest.TestCase):
         self.assertNotIn("/fulltext/", html)
         self.assert_fulltext_unavailable(base + f"/fulltext/{ids['other-library']}")
 
+    def test_public_group_alternate_uses_bound_group_id_on_both_pages(self):
+        group_url = "https://www.zotero.org/groups/synthetic_public-group"
+        alternate = f"{group_url}/items/{MAIN}"
+        numeric = f"https://www.zotero.org/{LIBRARY}/items/{MAIN}"
+        item = self.library.parent()
+        item["library"] = {"type": "group", "id": 42, "name": "Synthetic Public Group",
+                           "links": {"alternate": {"href": group_url, "type": "text/html"}}}
+        item["links"] = {"self": {"href": f"https://api.zotero.org/{LIBRARY}/items/{MAIN}",
+                                  "type": "application/json"},
+                         "alternate": {"href": alternate, "type": "text/html"}}
+        self.select()
+        self.assertTrue(self.sync.step())
+        self.assertEqual(self.state()["item_url"], alternate)
+        server = InboxServer(0, self.store, Worker(self.store, None, 0), zotero=self.sync)
+        self.addCleanup(run_server(server))
+        base = f"http://127.0.0.1:{server.server_port}"
+        calls = self.library.calls[:]
+
+        for saved_url, allowed in (
+            (alternate, True), (numeric, True),
+            (f"https://zotero.org/{LIBRARY}/historical-name/items/{MAIN}/", True),
+            (f"https://www.zotero.org/groups/88/items/{MAIN}", False),
+            (f"https://www.zotero.org/groups/88/synthetic_public-group/items/{MAIN}", False),
+            (f"{group_url}/items/SECND222", False), (f"{group_url}/items/{MAIN}/file", False),
+            (f"{group_url}/items/{MAIN}?token=fixture", False), (f"{numeric}#fixture", False),
+            (numeric.replace("www.zotero.org", "www.zotero.org.fixture.invalid"), False),
+            (numeric.replace("https://", "https://fixture@"), False),
+        ):
+            with self.subTest(saved_url=saved_url):
+                with self.store.connection(write=True) as db:
+                    db.execute("UPDATE zotero_sync SET item_url=? WHERE work_id=?", (saved_url, self.work_id))
+                before = self.state()
+                for page in ("/monitoring/zotero", "/?filter=included"):
+                    with self.browser.open(base + page, timeout=3) as response:
+                        html = response.read().decode()
+                    if allowed:
+                        self.assertEqual(html.count(f'href="{numeric}">Zotero 条目</a>'), 1, page)
+                    else:
+                        self.assertNotIn('>Zotero 条目</a>', html, page)
+                    if saved_url != numeric:
+                        self.assertNotIn(saved_url, html, page)
+                self.assertEqual(self.state(), before)
+                self.assertEqual(self.library.calls, calls)
+
     def test_personal_zotero_link_uses_current_library_on_explicit_open(self):
         api = LoopbackAPI(self.library.base, library_type="user")
         sync = ZoteroSync(self.store, api)
@@ -630,12 +674,58 @@ class ZoteroTest(unittest.TestCase):
                 self.assertEqual(self.library.calls[len(calls):], [("GET", f"/users/42/items/{MAIN}")])
                 self.assertEqual(snapshot(), before)
 
-        item["library"]["id"] = 88
-        with self.assertRaises(HTTPError) as unavailable:
-            no_redirect.open(base + open_item, timeout=3)
-        with unavailable.exception as response:
-            self.assertEqual(response.code, 404)
-            self.assertIsNone(response.headers["Location"])
+        before = snapshot()
+        now = monotonic()
+        path = f"/users/42/items/{MAIN}"
+        with (patch("inbox.zotero_api.monotonic", side_effect=lambda: now),
+              patch("inbox.zotero_api.time") as wall_clock):
+            epoch = 1800000000
+            wall_clock.time.return_value = epoch
+            for status, headers, wait in (
+                (429, {"Backoff": 7, "Retry-After": 11}, 11),
+                (503, {"Retry-After": formatdate(epoch + 13, usegmt=True)}, 13),
+                (503, {"Retry-After": "invalid-fixture"}, None),
+                (503, None, None),
+            ):
+                with self.subTest(status=status, headers=headers):
+                    if headers is None:
+                        self.library.disconnect_once = path
+                    else:
+                        self.library.reply_once = (path, status, headers)
+                    with self.assertRaises(HTTPError) as unavailable:
+                        no_redirect.open(base + open_item, timeout=3)
+                    with unavailable.exception as response:
+                        self.assertEqual(response.code, status)
+                        self.assertEqual(response.headers["Retry-After"], str(wait) if wait else None)
+                        self.assertEqual(response.headers["Cache-Control"], "no-store")
+                        self.assertIsNone(response.headers["Location"])
+                        self.assertIn("刷新此页", response.read().decode())
+                    self.assertEqual(snapshot(), before)
+                    now += wait or 0
+                    with self.assertRaises(HTTPError) as redirected:
+                        no_redirect.open(base + open_item, timeout=3)
+                    with redirected.exception as response:
+                        self.assertEqual(response.code, 303)
+                        self.assertEqual(response.headers["Location"], canonical)
+
+            for fault in ("other-library", "wrong-identity", "missing", "invisible"):
+                with self.subTest(fault=fault):
+                    if fault == "other-library":
+                        item["library"]["id"] = 88
+                    elif fault == "wrong-identity":
+                        item["library"]["id"] = 42
+                        item["data"].update(DOI=OTHER_DOI, extra="PMID: 900000099")
+                    elif fault == "missing":
+                        del self.library.items[MAIN]
+                    else:
+                        self.library.reply_once = (path, 403, {})
+                    with self.assertRaises(HTTPError) as unavailable:
+                        no_redirect.open(base + open_item, timeout=3)
+                    with unavailable.exception as response:
+                        self.assertEqual(response.code, 404)
+                        self.assertIsNone(response.headers["Location"])
+                        self.assertIsNone(response.headers["Retry-After"])
+                    self.assertEqual(snapshot(), before)
 
     def test_fulltext_rechecks_saved_binding_after_reading_pdf(self):
         self.library.parent()

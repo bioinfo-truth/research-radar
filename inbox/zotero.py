@@ -503,7 +503,7 @@ class ZoteroSync:
             work = self.store._work(db, work_id)
             sync = db.execute("SELECT * FROM zotero_sync WHERE work_id=? AND library=?",
                               (work["id"], self.library)).fetchone()
-            if not sync or not sync["attachment_key"]:
+            if not sync or sync["conflicting_key"] or not sync["attachment_key"]:
                 return None
             ids = {kind: sync[kind] for kind in ("pmid", "doi") if sync[kind]}
             try:
@@ -530,8 +530,12 @@ class ZoteroSync:
         invalidate = state not in (None, "ready")
         with self.store.connection(write=invalidate) as db:
             try:
-                self._current(db, sync, ids, state="ready")
+                current_binding = self._current(db, sync, ids, state="ready")
             except Superseded:
+                return None
+            # Binding fields can change without changing the queue revision.
+            binding_fields = ("library", "item_key", "attachment_key", "conflicting_key", "pmid", "doi")
+            if any(current_binding[field] != sync[field] for field in binding_fields):
                 return None
             if invalidate:
                 db.execute("""UPDATE zotero_sync SET state=?, detail=?, checked_at=CURRENT_TIMESTAMP,

@@ -762,6 +762,48 @@ class ZoteroTest(unittest.TestCase):
             self.assertEqual(response.headers.get_content_type(), "application/pdf")
             self.assertEqual(response.read(), PDF)
 
+    def test_failed_pdf_read_only_updates_the_binding_it_used(self):
+        self.library.parent()
+        self.library.attachment()
+        self.select()
+        self.assertTrue(self.sync.step())
+        server = InboxServer(0, self.store, Worker(self.store, None, 0), zotero=self.sync)
+        self.addCleanup(run_server(server))
+        url = f"http://127.0.0.1:{server.server_port}/fulltext/{self.work_id}"
+        read_pdf = self.api.read_pdf
+        del self.library.files[ATTACHMENT]
+
+        for field, value in (("conflicting_key", "DUPLIC22"), ("item_key", "SECND222"),
+                             ("attachment_key", "SECOND22")):
+            with self.subTest(field=field):
+                before = self.state()
+
+                def fail_and_change_binding(item):
+                    body, detail = read_pdf(item)
+                    self.assertIsNone(body)
+                    self.assertIn("PDF 文件缺失", detail)
+                    with self.store.connection(write=True) as db:
+                        db.execute(f"UPDATE zotero_sync SET {field}=? WHERE work_id=?", (value, self.work_id))
+                    return body, detail
+
+                try:
+                    with patch.object(self.api, "read_pdf", side_effect=fail_and_change_binding) as opening:
+                        self.assert_fulltext_unavailable(url)
+                        opening.assert_called_once()
+                    self.assertEqual(self.state(), before | {field: value})
+                finally:
+                    with self.store.connection(write=True) as db:
+                        db.execute("""UPDATE zotero_sync SET state=:state, checked_at=:checked_at, detail=:detail,
+                                      item_key=:item_key, attachment_key=:attachment_key,
+                                      conflicting_key=:conflicting_key WHERE work_id=:work_id""", before)
+
+        self.assert_fulltext_unavailable(url, detail="PDF 文件缺失")
+        after = self.state()
+        self.assertTrue(after["checked_at"])
+        self.assertIn("PDF 文件缺失", after["detail"])
+        self.assertEqual(after, before | {"state": "unreadable", "attachment_key": None,
+                                         "checked_at": after["checked_at"], "detail": after["detail"]})
+
     def test_topic_decisions_and_retriage_share_the_same_read_only_binding(self):
         self.library.parent()
         self.library.attachment()

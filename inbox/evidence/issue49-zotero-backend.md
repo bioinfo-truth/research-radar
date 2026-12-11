@@ -95,3 +95,19 @@ Chrome 直连回环超时。独立验证员通过 Chrome DevTools 渲染页面�
 按 #21 的三个固定完整版本设置 `RR_TEST_ISSUE21_OLD_ROOT`、`RR_TEST_ISSUE21_CITATIONS_ROOT` 和 `RR_TEST_ISSUE21_TRIAGE_ROOT`。运行 `test -f inbox/__main__.py && python3 -m unittest discover -v && python3 -m unittest discover -s research/m0/collection -v && git diff --check`，退出 0。默认套件 175 项、M0 9 项通过，含三项开启归档后运行的历史升级验证，两套均无失败、错误或跳过。另检查暂存差异通过。 [#21 固定归档](issue21-upgrade-2026-12-10.md#审查修复复跑)
 
 上节两份真实 PDF 和书目的实点未重跑，真实 Zotero 网页服务及生产端点未参与本轮验证。
+
+## PDF 失败写入的并发复验
+
+2026-12-11 香港时间，基于 `cc6548e03aca88f1b1d38912ff766c185642aa114054f9f7f68da1406f744aef` 接续修复复审第 2 项。环境沿用上节的 Linux、Python、SQLite 和 Poppler，故障注入使用临时 SQLite、回环服务和合成 PDF。
+
+沿用 `ZoteroSync.open_pdf` 的既有读取和状态更新路径。失败写入在 `Store.connection(write=True)` 的 `BEGIN IMMEDIATE` 事务内核对原有修订、状态、可见范围和文献身份，并比较实际用于读取的库、条目键、附件键、候选冲突及 PMID/DOI 绑定。比较与写入使用同一连接。发生变化时，本次请求按全文不可用返回，数据库保留较新的记录。
+
+| 场景 | 复验结果 |
+| --- | --- |
+| 文件读取确实返回 404，随后改变候选冲突、条目键或附件键，修订不变 | 新回归在父版本上复现三次错误写入。修复后应用均返回 HTTP 404，响应为 `text/plain`，逐场景核对完整 SQLite 行均与并发变更后的值一致。 |
+| 绑定稳定，文件读取确实返回 404 | 应用返回 HTTP 404 并报告文件缺失。数据库行进入 `unreadable`，清空原附件键并记录核对结果，其他字段保持原值。 |
+| 成功读取及临时错误 | 原回归通过。读取成功后遇绑定变化仍返回 HTTP 404，恢复有效绑定后返回原合成 PDF。临时错误的重试状态及已有绑定检查通过。 |
+
+本轮受测代码和测试的 Git 树为 `a66efc64e1c812a8a92aa225a7ed9d7bca467e0541f8edfb45776ecd370efa10`，生成时尚未纳入本节记录。通过 `python3 -m unittest -v` 运行七项聚焦回归，覆盖上述 PDF 场景以及已交付的公开组库链接和个人库重试，全部通过。真实授权副本与 Zotero 目的服务的验证范围沿用上节记录。
+
+重新从三个 #21 固定版本导出归档，设置上节三个环境变量，执行上节完整命令，退出 0。默认套件 176 项、M0 9 项均通过，无失败、错误或跳过。三个历史升级用例均实际运行并通过。工作区及暂存差异检查通过。 [#21 固定归档](issue21-upgrade-2026-12-10.md#审查修复复跑)

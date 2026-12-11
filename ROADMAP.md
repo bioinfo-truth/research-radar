@@ -7,7 +7,7 @@
 | 当前次序 | 研究者可以做什么 | 如何决定下一步 |
 | --- | --- | --- |
 | 本轮 · [Zotero 后台 #49](https://github.com/bioinfo-truth/research-radar/issues/49) | 从「监测与配置」查看两个课题已收录的论文、条目和正文状态。 | 从列表打开已有的两份 PDF，核对共享条目及缺少正文时的提示。 |
-| 本轮 · [双课题初筛 #50](https://github.com/bioinfo-truth/research-radar/issues/50) | 即使一个课题积压，另一课题的新论文也能得到初筛。 | 用 12 篇和 1 篇两个队列交换长短次序，核对各自得到处理机会及单队列可连续推进。 |
+| 已合并、隔离验收通过，待上线 · [双课题初筛 #50](https://github.com/bioinfo-truth/research-radar/issues/50) | 一个课题有积压时，另一个课题也能及时获得初筛机会。 | 长短队列互换、空队列及暂停场景通过，人工决定保留。[独立复验](https://github.com/bioinfo-truth/research-radar/issues/50#issuecomment-7614852244) · [合并版本](https://github.com/bioinfo-truth/research-radar/pull/52) |
 | 已上线 · 相关推荐（#32） | 在推荐区看一篇真实期刊论文、读懂推荐理由，决定保留或移出，再核对原课题的决定和全文。 | 复用已有三刊观察与同版验证。交付时给出试用入口、版本和已知限制。真实公众号接入、卷期后续变化和人工保留情况，随授权和实际观察补记。 |
 | 已上线待试用 · [标准板块首版 #36](https://github.com/bioinfo-truth/research-radar/issues/36) | 从一个标准方向打开一份正式标准，核对发布机构、效力和版本来源。 | 先交付可点开的真实样例，收集能否找到所需版本的反馈，再逐步补齐三个方向的内容、草案对照和增量维护。 |
 

@@ -77,6 +77,11 @@ details ul { margin: 4px 0; padding-left: 20px; }
 aside { display: grid; gap: 15px; }
 .panel { padding: 16px; }
 .panel-heading { margin-bottom: 12px; }
+.standards-list, .standard-fields { margin: 16px 0 0; max-width: 48rem; }
+.standards-list { list-style: none; }
+.standard-fields { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 10px 20px; }
+.standard-fields dt { font-weight: 600; }
+.standard-fields dd { margin: 0; overflow-wrap: anywhere; }
 .topic-form { display: grid; gap: 10px; }
 label { display: grid; gap: 4px; font-size: 13px; font-weight: 600; min-width: 0; }
 input, textarea, button { font: inherit; }

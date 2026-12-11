@@ -18,6 +18,7 @@ from .monitor_schema import (
 from .pubmed import BATCH_SIZE, ONE_DAY
 from .triage import TIERS, VERSION, rule_triage, screen, triage_payload
 from .triage_model import InvalidJudgment, ModelUnavailable
+from .zotero_api import ITEM_KEY
 
 FIELDS = ("name", "scope", "criteria", "query", "start", "end")
 PUBMED_URL = "https://pubmed.ncbi.nlm.nih.gov/{}/"
@@ -36,6 +37,22 @@ CLASSIFICATION_FIELDS = """cr.id AS classification_revision,
     coalesce(cr.tags,work.automatic_tags) AS tags"""
 CLASSIFICATION_JOIN = """LEFT JOIN classification_revision AS cr ON cr.id=(
     SELECT id FROM classification_revision WHERE work_id=work.id ORDER BY id DESC LIMIT 1)"""
+
+
+def zotero_binding(paper, *, pdf=False):
+    """Return an openable saved binding for a work with a resolved inclusion."""
+    sync = paper.get("zotero")
+    if (not sync or not paper["shared_included"] or paper["identity"] == "review"
+            or sync["state"] in ("queued", "paused", "review", "not_found")
+            or sync["conflicting_key"] or not ITEM_KEY.fullmatch(sync["item_key"] or "")):
+        return None
+    if (not (paper["pmid"] or paper["doi"])
+            or any(sync[kind] != paper[kind] for kind in ("pmid", "doi"))):
+        return None
+    if pdf and (sync["state"] != "ready" or not ITEM_KEY.fullmatch(sync["attachment_key"] or "")):
+        return None
+    return sync
+
 
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS topic (
@@ -1614,6 +1631,55 @@ class Store:
                 if row["topic_id"] is not None:
                     works[row["id"]]["topics"].append(row["topic_id"])
             return list(works.values())
+
+    def zotero_open_binding(self, work_id, library, *, pdf=False):
+        """Read the saved binding and its authorization in a single snapshot."""
+        with self.connection() as db:
+            work = self._work(db, work_id)
+            work_id = work["id"]
+            sync = db.execute("""
+                SELECT work_id,library,revision,state,item_key,attachment_key,conflicting_key,pmid,doi
+                FROM zotero_sync WHERE work_id=? AND library=?
+            """, (work_id, library)).fetchone()
+            ids = self._identifiers(db, work_id)
+            return zotero_binding({"identity": work["identity"], "zotero": sync,
+                                   "pmid": ids.get("pmid"), "doi": ids.get("doi"),
+                                   "shared_included": self.is_included(db, work_id, resolved=True)}, pdf=pdf)
+
+    def zotero_inclusions(self, library):
+        """Read all topic inclusions and their current-library records in one snapshot."""
+        with self.connection() as db:
+            topics = {topic_id: self.for_topic(topic_id).topic(db) for topic_id in TOPIC_IDS}
+            rows = db.execute("""
+                SELECT work.id,work.title,work.identity,tw.topic_id,tw.reading_conflict,
+                       pmid.value AS pmid,doi.value AS doi
+                FROM topic_work tw JOIN work ON work.id=tw.work_id
+                LEFT JOIN identifier pmid ON pmid.work_id=work.id AND pmid.kind='pmid'
+                LEFT JOIN identifier doi ON doi.work_id=work.id AND doi.kind='doi'
+                WHERE tw.decision='included'
+                ORDER BY work.sort_date DESC,work.id DESC,tw.topic_id
+            """)
+            papers = {}
+            for row in rows:
+                work_id = row["id"]
+                if work_id not in papers:
+                    papers[work_id] = {key: row[key] for key in ("id", "title", "identity", "pmid", "doi")}
+                    papers[work_id].update(topics=[], reading_conflict=False, shared_included=False)
+                paper = papers[work_id]
+                topic_id, conflict = row["topic_id"], bool(row["reading_conflict"])
+                topic = topics[topic_id]
+                paper["topics"].append((topic_id, topic["name"] if topic else "", conflict))
+                paper["reading_conflict"] |= conflict
+                paper["shared_included"] |= not conflict
+            if library:
+                for row in db.execute("""
+                    SELECT work_id,state,item_key,item_url,attachment_key,conflicting_key,pmid,doi
+                    FROM zotero_sync WHERE library=? AND EXISTS (
+                        SELECT 1 FROM topic_work WHERE work_id=zotero_sync.work_id
+                        AND decision='included' AND NOT reading_conflict)
+                """, (library,)):
+                    papers[row["work_id"]]["zotero"] = row
+            return list(papers.values())
 
     def view(self, decision, *, history=False, model_version=None, zotero_library=None):
         self.refresh_triage(history=history)

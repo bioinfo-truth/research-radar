@@ -3,6 +3,7 @@
 from html import escape
 
 from .monitor import Monitor
+from .store import topic_label
 from .web import LABELS, hidden, inbox_url, zotero_recorded_status
 
 SOURCE_KIND = {"journal": "期刊", "wechat": "公众号"}
@@ -231,7 +232,7 @@ def zotero_page(store, library):
     for paper in store.zotero_inclusions(library):
         labels = []
         for topic_id, name, conflict in paper["topics"]:
-            label = "主题 A" if topic_id == 1 else "主题 B"
+            label = topic_label(topic_id)
             if name and name != label:
                 label += f" · {name}"
             labels.append(escape(label) + ("（决定待核）" if conflict else ""))

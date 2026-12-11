@@ -19,7 +19,7 @@ from .monitor import Monitor
 from .monitor_web import monitoring_page, recommendations_page, zotero_page
 from .pubmed import PubMed
 from .standards_web import STANDARDS_PAGES, standards_page
-from .store import CitationRunUnavailable, Store, TOPIC_IDS, TRACKING_INTERVAL
+from .store import CitationRunUnavailable, Store, TRACKING_INTERVAL
 from .triage_model import LocalModel
 from .web import ARRIVALS, FILTERS, catalog, catalog_url, inbox_url, page
 from .worker import Worker
@@ -27,7 +27,6 @@ from .zotero import FulltextUnavailable, IdentityReview, ZoteroSync, configure a
 from .zotero_api import ZoteroError, ZoteroRetryableError
 
 CSS = Path(__file__).with_name("style.css").read_bytes()
-TOPIC_VALUES = {str(topic_id): topic_id for topic_id in TOPIC_IDS}
 READER_PAGES = frozenset(("/", "/catalog", "/analysis", "/style.css", *STANDARDS_PAGES))
 RESOURCE_PATH = re.compile(r"/(zotero-item|fulltext)/([1-9][0-9]{0,18})")
 MESSAGES = {"saved": "主题已保存。", "queued": "回溯已排队，请刷新采集记录查看结果。",
@@ -58,7 +57,7 @@ class InboxServer(ThreadingHTTPServer):
     def __init__(self, port, store, worker, *, zotero=None, read_only_topic=None):
         scoped = read_only_topic is not None
         if store.read_only != scoped or (scoped and (
-                read_only_topic not in TOPIC_IDS or worker is not None
+                read_only_topic not in store.topic_ids() or worker is not None
                 or (zotero and (zotero.store is not store or zotero.writable or zotero.free_pdf)))):
             raise ValueError("只读收件箱需要有效的课题、只读数据库和只读资源配置。")
         super().__init__(("127.0.0.1", port), Handler)
@@ -155,6 +154,7 @@ class Handler(BaseHTTPRequestHandler):
         scope = self.server.read_only_topic
         params = parse_qs(url.query, keep_blank_values=scope is not None)
         resource = RESOURCE_PATH.fullmatch(url.path)
+        topic_values = {str(i): i for i in ((scope,) if scope is not None else self.server.store.topic_ids())}
         if scope is not None and (
                 (url.path not in READER_PAGES and not resource)
                 or params.get("topic", [str(scope)]) != [str(scope)]):
@@ -163,11 +163,11 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/style.css":
             self.send_content(CSS, "text/css; charset=utf-8")
         elif url.path == "/analysis":
-            topics = params.get("topic", [str(scope or TOPIC_IDS[0])])
-            if set(params) - {"topic"} or len(topics) != 1 or topics[0] not in TOPIC_VALUES:
+            topics = params.get("topic", [str(scope or 1)])
+            if set(params) - {"topic"} or len(topics) != 1 or topics[0] not in topic_values:
                 self.unavailable()
                 return
-            store = self.server.store.for_topic(TOPIC_VALUES[topics[0]])
+            store = self.server.store.for_topic(topic_values[topics[0]])
             try:
                 body = analysis_page(store, self.server.zotero.library if self.server.zotero else None)
             except LookupError:
@@ -196,8 +196,8 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == "/catalog":
                 self.render_catalog(message, **classification)
                 return
-            topics = params.get("topic", [str(TOPIC_IDS[0] if scope is None else scope)])
-            if len(topics) != 1 or topics[0] not in TOPIC_VALUES:
+            topics = params.get("topic", [str(1 if scope is None else scope)])
+            if len(topics) != 1 or topics[0] not in topic_values:
                 self.send_error(404)
                 return
             detail = params.get("citation_run")
@@ -211,7 +211,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 self.render(selected(params.get("filter", ["all"])[0]), message,
                             history=bool(detail) or params.get("scope") == ["history"],
-                            arrival=arrival_filter(params.get("arrival", ["all"])[0]), topic_id=TOPIC_VALUES[topics[0]],
+                            arrival=arrival_filter(params.get("arrival", ["all"])[0]), topic_id=topic_values[topics[0]],
                             citation_detail=int(detail[0]) if detail else None,
                             **classification)
             except CitationRunUnavailable:
@@ -285,7 +285,7 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < size <= 40000:
                 raise ValueError
             values = parse_qs(self.rfile.read(size).decode(), max_num_fields=24, errors="strict")
-            if values.get("topic", ["1"]) not in (["1"], ["2"]):
+            if values.get("topic", ["1"]) not in ([str(i)] for i in self.server.store.topic_ids()):
                 raise ValueError
             data = {key: items[0] for key, items in values.items()}
             classification = classification_filters(values)
@@ -415,7 +415,7 @@ def main():
                         help="forward citation timer (default: 86400 seconds; 0 disables)")
     parser.add_argument("--demo", action="store_true", help="save the public example topic in a new inbox")
     parser.add_argument("--offline", action="store_true", help="disable all network collection")
-    parser.add_argument("--read-only-topic", type=int, choices=TOPIC_IDS,
+    parser.add_argument("--read-only-topic", type=int,
                         help="serve only the selected topic from an existing database, without workers")
     parser.add_argument("--model-url", help="loopback llama-server URL, e.g. http://127.0.0.1:18177")
     parser.add_argument("--model-name", help="exact model alias including its revision")
@@ -452,6 +452,8 @@ def main():
                 parser.error("another inbox process is using this database")
         try:
             store = Store(options.db, read_only=read_only)
+            if read_only:
+                store.for_topic(options.read_only_topic)
         except (ValueError, sqlite3.OperationalError) as error:
             parser.error(str(error))
         zotero = ZoteroSync(store, api, writable=options.zotero == "write", free_pdf=free_pdf) if api else None

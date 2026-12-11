@@ -18,7 +18,7 @@ from .monitor_schema import (
     recommendation_match_evidence, run_assessment_evidence,
 )
 from .store import (
-    CLASSIFICATION_RULE_SCHEMA, LEGACY_MEMBERSHIPS, LEGACY_MEMBERSHIP_COLUMNS, SCHEMA_VERSION, TOPIC_IDS,
+    CLASSIFICATION_RULE_SCHEMA, LEGACY_MEMBERSHIPS, LEGACY_MEMBERSHIP_COLUMNS, SCHEMA_VERSION, LEGACY_TOPIC_IDS, topic_ids,
     TRIAGE_RECENCY, Store, active_topic,
 )
 from .triage import VERSION, rule_triage, triage_payload
@@ -282,6 +282,10 @@ def verify_migration_facts(original, migrated):
                 or table_rows(original, name, columns) != table_rows(migrated, name, columns)):
             raise ValueError(f"The migration changed original records or columns: {name}")
     for name in sorted(migrated_tables - original_tables):
+        if name == "topic_identity":
+            if tuple(row[0] for row in migrated.execute("SELECT id FROM topic_identity ORDER BY id")) != LEGACY_TOPIC_IDS:
+                raise ValueError("The migration changed the original topic identities.")
+            continue
         if name == "topic_work":
             actual = table_rows(migrated, name, LEGACY_MEMBERSHIP_COLUMNS)
             expected = Counter(map(tuple, migrated.execute(LEGACY_MEMBERSHIPS)))
@@ -354,7 +358,7 @@ def reconcile(before_path, after_path, *, upgrade=False):
             required_version = SCHEMA_VERSION if upgrade else before_version
             schema_matches = not schema_changes and after_version == required_version
             topics = {topic["version"]: topic for topic in
-                      (active_topic(after, topic_id) for topic_id in TOPIC_IDS) if topic is not None}
+                      (active_topic(after, topic_id) for topic_id in topic_ids(after)) if topic is not None}
             topic = active_topic(after)
             version = topic["version"] if topic is not None else None
             has_triage = set(TRIAGE_KEY) <= set(table_columns(after, "triage_result"))
@@ -398,6 +402,8 @@ def status(path, *, topic_id=1):
     """Report persisted state without exposing the topic or bibliographic text."""
     with read_snapshot(path) as db:
         layout, version, tables = schema(db)
+        if topic_id not in topic_ids(db):
+            raise ValueError("Unknown topic identity.")
         library = "paper" if layout == "legacy" else "work"
         multi = "topic_work" in tables
         topic_filter = "topic_id=?" if multi else "?=1"
@@ -501,7 +507,7 @@ def copy_database(source, destination, *, upgrade=False):
             baseline = staged.with_name("before.sqlite3")
             sqlite_backup(staged, baseline)
             store = Store(staged)
-            for topic_id in TOPIC_IDS:
+            for topic_id in store.topic_ids():
                 store.for_topic(topic_id).refresh_triage(history=True)
             report = reconcile(baseline, staged, upgrade=True)
             if not report["matches"]:
@@ -565,8 +571,8 @@ def main():
             command.add_argument("--upgrade", action="store_true",
                                  help="require the current schema and complete current title-rule coverage")
         if name == "status":
-            command.add_argument("--topic", type=int, choices=TOPIC_IDS, default=1,
-                                 help="select topic A (1) or B (2)")
+            command.add_argument("--topic", type=int, default=1,
+                                 help="select persistent topic identity")
     metadata = commands.add_parser("apply-publication-types", help="apply local publication types by exact PMID")
     metadata.add_argument("source", type=Path, help="upgraded SQLite copy to update")
     metadata.add_argument("metadata", type=Path, help="local JSON array of PMID and publication types")

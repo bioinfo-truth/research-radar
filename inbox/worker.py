@@ -11,7 +11,7 @@ from research.m0.collection.verify import IncompleteWindow
 
 from .citations import MAX_RECORDS, CitationError, CitationClient
 from .pubmed import BATCH_SIZE
-from .store import FINISHED_TASKS, TOPIC_IDS, TRACKING_INTERVAL
+from .store import FINISHED_TASKS, TRACKING_INTERVAL
 
 MAX_PAGES = 100
 
@@ -121,14 +121,16 @@ class Worker:
     def run(self, *, tracking_once=False):
         next_tick = time.monotonic() + self.interval
         scope = self.store.topic_id if tracking_once else None
-        topic_ids = (scope,) if tracking_once else TOPIC_IDS
-        next_tracking = dict.fromkeys(topic_ids, 0)
-        topics = [self.store.for_topic(topic_id) for topic_id in topic_ids]
+        next_tracking = {}
         next_screening = 0
         prefer_citation = False
         while not self.stop.is_set():
             self.wake.clear()
             try:
+                topic_ids = (scope,) if tracking_once else self.store.topic_ids()
+                topics = [self.store.for_topic(topic_id) for topic_id in topic_ids]
+                for topic_id in topic_ids:
+                    next_tracking.setdefault(topic_id, 0)
                 if self.tracking_interval:
                     for topic in topics:
                         if time.time() >= next_tracking[topic.topic_id]:

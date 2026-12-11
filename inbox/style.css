@@ -79,6 +79,8 @@ aside { display: grid; gap: 15px; }
 .panel-heading { margin-bottom: 12px; }
 .standards-list, .standard-fields { margin: 16px 0 0; max-width: 48rem; }
 .standards-list { list-style: none; }
+.standards-directions { flex-basis: 100%; display: grid; gap: 4px; list-style: none; margin: 0; padding: 0 9px; }
+.standards-directions a { display: block; }
 .standard-fields { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 10px 20px; }
 .standard-fields dt { font-weight: 600; }
 .standard-fields dd { margin: 0; overflow-wrap: anywhere; }

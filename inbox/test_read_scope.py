@@ -22,7 +22,7 @@ from urllib.parse import urlencode, urlsplit
 from .__main__ import InboxServer
 from .citations import CitationError
 from .maintenance import verify_migration_facts
-from .standards_web import STANDARDS_PAGES
+from .standards_web import STANDARD_DIRECTIONS, STANDARDS_PAGES
 from .store import SCHEMA_VERSION, Store
 from .test_citations import FakeCitations, record
 from .test_inbox import Provider
@@ -300,6 +300,7 @@ class ReadScopeTest(unittest.TestCase):
         )
         queued = self.store.for_topic(2).enqueue("backfill")
         before = self.snapshot()
+        public_pages = {}
         for topic_id, pmid in PRIVATE.items():
             peer = 3 - topic_id
             port = self.launch("--offline", "--read-only-topic", str(topic_id))
@@ -346,8 +347,21 @@ class ReadScopeTest(unittest.TestCase):
             detail = self.html(port, f"/?citation_run={self.citations[topic_id]}")
             self.assertIn("<details open><summary>本轮候选明细（1 篇）", detail)
             self.assertNotIn(PRIVATE[peer], detail)
-            for route in ("/style.css", *STANDARDS_PAGES):
-                self.assertEqual(self.request(port, route)[0], 200)
+            self.assertEqual(self.request(port, "/style.css")[0], 200)
+            sidebar = re.search(r'<nav class="panel" aria-label="收件箱板块">(.*?)</nav>',
+                                self.html(port, "/"), re.S)[1]
+            for path, label in STANDARD_DIRECTIONS:
+                self.assertIn(f'href="{path}">{label}</a>', sidebar)
+                listing = self.html(port, path)
+                detail_path = re.search(r'<ul[^>]*>\s*<li><a href="([^"]+)"', listing)[1]
+                self.assertIn(f'href="{path}">{label}</a>', self.html(port, detail_path))
+            for route in STANDARDS_PAGES:
+                page = self.html(port, route)
+                self.assertEqual(page, public_pages.setdefault(route, page))
+                self.assertNotIn(PRIVATE[peer], page)
+                self.assertNotIn(f"Fixture topic {peer}", page)
+                self.assertNotIn('method="post"', page)
+                self.unavailable(port, f"{route}?topic={peer}")
             self.unavailable(port, f"/?topic={peer}", "/?topic=3", "/?topic=",
                              f"/?topic={topic_id}&topic={peer}", f"/catalog?topic={peer}", "/recommendations",
                              "/monitoring", "/monitoring/zotero", "/unknown", f"/?citation_run={self.citations[peer]}",

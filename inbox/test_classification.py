@@ -17,14 +17,14 @@ from urllib.request import ProxyHandler, Request, build_opener
 
 from .classification import TYPES, classification_snapshot, infer
 from .demo import DEMO
-from .maintenance import copy_database, reconcile
+from .maintenance import SCHEMA_VERSION, apply_publication_types, copy_database, reconcile
 from .pubmed import Paper
 from .store import Store
 from .test_citations import record
 
 TITLES = (
     ("clinical", "A randomized controlled trial in patients"),
-    ("mechanism", "A signaling mechanism in mice, organoids and in vitro"),
+    ("mechanism", "Gene knockdown reveals a signaling mechanism in mice, organoids and in vitro"),
     ("technology", "A novel assay for sample preparation"),
     ("model", "A prediction model for outcomes"),
     ("resource", "A curated database of samples"),
@@ -120,6 +120,19 @@ class ClassificationTest(unittest.TestCase):
         self.assertEqual(infer("A meta-analysis of randomized controlled trials in patient-derived organoids", "resolved"),
                          ("synthesis", ("organoid", "rct", "meta_analysis")))
 
+    def test_publication_type_distinguishes_reviews_and_primary_experiments(self):
+        title = TITLES[1][1]
+        self.assertEqual(infer(title, "resolved", ("Journal Article",))[0], "mechanism")
+        self.assertEqual(infer(title, "resolved", ("Journal Article", "Review")),
+                         ("synthesis", ("animal", "in_vitro", "organoid")))
+        for types in ((), ("Journal Article",)):
+            self.assertEqual(infer("Signaling mechanisms in mice", "resolved", types),
+                             ("unclassified", ("animal",)))
+        self.assertEqual(infer("A systematic review of signaling pathways", "resolved")[0], "synthesis")
+        self.assertEqual(infer("Clinical effects in patients", "resolved", ("Meta-Analysis",)),
+                         ("synthesis", ("clinical", "meta_analysis")))
+        self.assertEqual(infer(title, "review", ("Review",)), ("unclassified", ()))
+
     def test_preclinical_trials_and_meta_analyses_stay_out_of_clinical_filters(self):
         trial = Paper("900000010", "A randomized controlled trial in mice", "2024", "2024-01-01", "Fixture")
         meta = Paper("900000011", "A meta-analysis of randomized controlled trials in mice",
@@ -178,6 +191,7 @@ class ClassificationTest(unittest.TestCase):
             db.execute("DROP TABLE classification_revision")
             db.execute("ALTER TABLE work DROP COLUMN automatic_type")
             db.execute("ALTER TABLE work DROP COLUMN automatic_tags")
+            db.execute("ALTER TABLE work DROP COLUMN publication_types")
             db.execute("PRAGMA user_version=8")
         original = self.path
         self.path = original.with_name("upgraded.sqlite3")
@@ -185,7 +199,7 @@ class ClassificationTest(unittest.TestCase):
         self.store = Store(self.path)
         migrated = reconcile(original, self.path, upgrade=True)
         self.assertTrue(migrated["matches"])
-        self.assertEqual((migrated["before_user_version"], migrated["after_user_version"]), (8, 10))
+        self.assertEqual((migrated["before_user_version"], migrated["after_user_version"]), (8, SCHEMA_VERSION))
         with self.store.connection() as db:
             self.assertEqual(dict(db.execute("SELECT automatic_type,count(*) FROM work GROUP BY automatic_type")),
                              dict.fromkeys(TYPES, 1))
@@ -215,7 +229,7 @@ class ClassificationTest(unittest.TestCase):
         copy_database(original, self.path, upgrade=True)
         migrated = reconcile(original, self.path, upgrade=True)
         self.assertTrue(migrated["matches"])
-        self.assertEqual((migrated["before_user_version"], migrated["after_user_version"]), (9, 10))
+        self.assertEqual((migrated["before_user_version"], migrated["after_user_version"]), (9, SCHEMA_VERSION))
         self.store = Store(self.path)
         with self.store.connection() as db:
             self.assertEqual([tuple(row) for row in db.execute(
@@ -227,6 +241,75 @@ class ClassificationTest(unittest.TestCase):
         with self.store.connection(write=True) as db:
             db.execute("UPDATE work SET automatic_type='clinical' WHERE id=?", (trial_id,))
         self.assertFalse(reconcile(original, self.path, upgrade=True)["matches"])
+
+    @unittest.skipUnless(sqlite3.sqlite_version_info >= (3, 35), "SQLite 3.35+ required to construct schema 10 fixture")
+    def test_migrate_version_ten_leaves_title_only_mechanism_pending(self):
+        paper = Paper("900000010", "Signaling mechanisms in mice", "2024", "2024-01-01", "Fixture")
+        publish(self.store, (paper,))
+        work = self.store.work_id(paper.pmid)
+        with self.store.connection(write=True) as db:
+            db.execute("ALTER TABLE work DROP COLUMN publication_types")
+            db.execute("PRAGMA user_version=10")
+            db.execute("UPDATE work SET automatic_type='mechanism' WHERE id=?", (work,))
+        upgraded = self.path.with_name("upgraded.sqlite3")
+        self.assertTrue(copy_database(self.path, upgraded, upgrade=True)["matches"])
+        with Store(upgraded).connection() as db:
+            self.assertEqual(tuple(db.execute("SELECT automatic_type,automatic_tags,publication_types FROM work "
+                                              "WHERE id=?", (work,)).fetchone()),
+                             ("unclassified", '["animal"]', '[]'))
+
+    def test_offline_import_is_atomic_repeatable_and_rejects_a_stale_form(self):
+        source = self.records[8]
+        metadata = self.path.with_name("types.json")
+        result = [{"pmid": source.pmid, "publication_types": ["Review", "Journal Article"]}]
+        with offline_inbox(self.path) as base:
+            html = self.get(base, "/catalog")
+            snapshot = form_snapshot(html, self.unknown)
+            token = re.search(r'name="csrf" value="([^"]+)"', html)[1]
+            metadata.write_text(json.dumps(result + [{"pmid": "999999999", "publication_types": ["Review"]}]))
+            with self.assertRaisesRegex(ValueError, "cannot find PMID"):
+                apply_publication_types(self.path, metadata)
+            self.assertEqual(form_snapshot(self.get(base, "/catalog"), self.unknown), snapshot)
+            metadata.write_text(json.dumps(result))
+            command = [sys.executable, "-m", "inbox.maintenance", "apply-publication-types", str(self.path), str(metadata)]
+            self.assertEqual(json.loads(subprocess.check_output(command)), {"matched": 1, "updated": 1})
+            result[0]["publication_types"] = ["journal article", " Review ", "review"]
+            metadata.write_text(json.dumps(result))
+            self.assertEqual(apply_publication_types(self.path, metadata), {"matched": 1, "updated": 0})
+            with self.assertRaises(HTTPError) as failed:
+                self.post(base, "/classification", {"csrf": token, "catalog": 1, "work": self.unknown,
+                                                     "classification_snapshot": snapshot, "literature_type": "mechanism"})
+            with failed.exception as response:
+                self.assertEqual(response.code, 400)
+                self.assertIn("请重新打开后保存", response.read().decode())
+            for path in ("/catalog?", "/?scope=history&", "/?topic=2&scope=history&"):
+                self.assertIn(self.unknown, work_ids(self.get(base, path + "type=synthesis")))
+
+    def test_publication_types_follow_pmid_through_merge_and_title_update(self):
+        title = TITLES[1][1]
+        doi_only = record("europepmc", "fixture-types", doi="10.5555/publication-types")
+        with self.store.connection(write=True) as db:
+            target, = self.b._resolve(db, doi_only)[0]
+            self.b._attach(db, 2, target)
+        paper = Paper("900000010", title, "2024", "2024-01-01", "Fixture")
+        publish(self.store, (paper,))
+        donor = self.store.work_id(paper.pmid)
+        self.assertLess(target, donor)
+        metadata = self.path.with_name("types.json")
+        metadata.write_text(json.dumps([{"pmid": paper.pmid, "publication_types": ["Review"]}]))
+        apply_publication_types(self.path, metadata)
+        snapshot = classification_snapshot(next(row for row in self.store.catalog() if row["id"] == donor))
+        self.store.revise_classification(donor, "technology", ("animal",), expected_snapshot=snapshot)
+        publish(self.store, (Paper(paper.pmid, "A signaling mechanism in mice", paper.date, paper.sort_date,
+                                   paper.journal, doi_only.doi),))
+        self.assertEqual(self.store.work_id(paper.pmid), target)
+        self.assertEqual(apply_publication_types(self.path, metadata), {"matched": 1, "updated": 0})
+        with self.store.connection() as db:
+            self.assertEqual(tuple(db.execute("SELECT publication_types,automatic_type FROM work WHERE id=?",
+                                              (target,)).fetchone()), ('["review"]', "synthesis"))
+        for store in (self.store, self.b):
+            row = next(row for row in store.view("all", history=True)[2] if row["id"] == target)
+            self.assertEqual((row["literature_type"], row["tags"]), ("technology", ("animal",)))
 
     def test_stale_automatic_form_is_rejected_on_type_or_tag_change(self):
         paper = self.records[8]

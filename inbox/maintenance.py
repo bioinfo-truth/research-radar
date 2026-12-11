@@ -1,8 +1,9 @@
-"""Back up, upgrade, reconcile, or restore an inbox SQLite database offline."""
+"""Back up, upgrade, reconcile, restore, or update an inbox SQLite database offline."""
 
 import argparse
 import json
 import os
+import re
 import sqlite3
 import time
 from collections import Counter
@@ -122,9 +123,9 @@ def verify_migration_facts(original, migrated):
     migrated_tables = schema(migrated)[2]
     reclassified = version < CLASSIFICATION_RULE_SCHEMA
     if reclassified:
-        for title, identity, kind, tags in migrated.execute(
-                "SELECT title,identity,automatic_type,automatic_tags FROM work"):
-            if (kind, tags) != Store._classification_values(title, identity):
+        for title, identity, types, kind, tags in migrated.execute(
+                "SELECT title,identity,publication_types,automatic_type,automatic_tags FROM work"):
+            if (kind, tags) != Store._classification_values(title, identity, types):
                 raise ValueError("The migration produced invalid automatic classifications.")
     if layout == "legacy":
         columns = [column for column in table_columns(original, "paper") if column != "pmid"]
@@ -380,6 +381,31 @@ def copy_database(source, destination, *, upgrade=False):
     return report
 
 
+def apply_publication_types(path, metadata_path):
+    """Read a local publication-type export and update an already upgraded copy."""
+    raw = json.loads(metadata_path.read_text(encoding="utf-8"))
+    if not isinstance(raw, list) or not raw:
+        raise ValueError("Publication-type input must be a nonempty JSON array.")
+    records = {}
+    for row in raw:
+        if not isinstance(row, dict) or set(row) != {"pmid", "publication_types"}:
+            raise ValueError("Each record must have pmid and publication_types fields.")
+        pmid, types = row["pmid"], row["publication_types"]
+        if not isinstance(pmid, str) or not re.fullmatch(r"[1-9][0-9]*", pmid) or pmid in records:
+            raise ValueError("PMIDs must be unique positive decimal strings.")
+        if not isinstance(types, list) or any(not isinstance(value, str) or not value.strip() for value in types):
+            raise ValueError("publication_types must be an array of nonblank strings.")
+        records[pmid] = sorted({value.strip().casefold() for value in types})
+    uri = path.expanduser().resolve().as_uri() + "?mode=rw"
+    with closing(sqlite3.connect(uri, uri=True)) as db, db:
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys=ON")
+        db.execute("BEGIN IMMEDIATE")
+        if schema(db)[1] != SCHEMA_VERSION:
+            raise ValueError("Upgrade the inbox copy before applying publication types.")
+        return Store.apply_publication_types(db, records)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -399,12 +425,17 @@ def main():
         if name == "status":
             command.add_argument("--topic", type=int, choices=TOPIC_IDS, default=1,
                                  help="select topic A (1) or B (2)")
+    metadata = commands.add_parser("apply-publication-types", help="apply local publication types by exact PMID")
+    metadata.add_argument("source", type=Path, help="upgraded SQLite copy to update")
+    metadata.add_argument("metadata", type=Path, help="local JSON array of PMID and publication types")
     options = parser.parse_args()
     try:
         if options.command == "status":
             report = status(options.source, topic_id=options.topic)
         elif options.command == "reconcile":
             report = reconcile(options.source, options.destination, upgrade=options.upgrade)
+        elif options.command == "apply-publication-types":
+            report = apply_publication_types(options.source, options.metadata)
         else:
             report = copy_database(options.source, options.destination, upgrade=options.command == "upgrade")
     except (sqlite3.Error, OSError, ValueError) as error:

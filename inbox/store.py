@@ -21,7 +21,7 @@ DIRECTIONS = ("backward", "forward")
 TASK_STATES = ("queued", "running", "complete", "empty", "incomplete", "truncated", "failed")
 FINISHED_TASKS = ("complete", "empty", "incomplete", "truncated")
 TRACKING_INTERVAL = 24 * 60 * 60
-CLASSIFICATION_RULE_SCHEMA = 10
+CLASSIFICATION_RULE_SCHEMA = 11
 SCHEMA_VERSION = CLASSIFICATION_RULE_SCHEMA
 TOPIC_IDS = (1, 2)
 DOI_PATTERN = re.compile(r"10\.\d{4,9}/\S+")
@@ -435,7 +435,8 @@ class Store:
                          "first_tracking_run": "INTEGER REFERENCES citation_run",
                          "automatic_type": "TEXT NOT NULL DEFAULT 'unclassified' "
                                            f"CHECK (automatic_type IN {tuple(TYPES)})",
-                         "automatic_tags": "TEXT NOT NULL DEFAULT '[]'"},
+                         "automatic_tags": "TEXT NOT NULL DEFAULT '[]'",
+                         "publication_types": "TEXT NOT NULL DEFAULT '[]'"},
                 "reading_event": {"topic_id": "INTEGER NOT NULL DEFAULT 1 CHECK (topic_id IN (1, 2))"},
                 "citation_run": {"scheduled_at": "TEXT", "started_at": "TEXT"},
                 "citation_task": {"tracking_reason": "TEXT NOT NULL DEFAULT ''"},
@@ -453,8 +454,9 @@ class Store:
                 db.execute("INSERT OR IGNORE INTO topic_work " + LEGACY_MEMBERSHIPS)
             if version < CLASSIFICATION_RULE_SCHEMA:
                 db.executemany("UPDATE work SET automatic_type=?,automatic_tags=? WHERE id=?", (
-                    (*cls._classification_values(row["title"], row["identity"]), row["id"])
-                    for row in db.execute("SELECT id,title,identity FROM work")
+                    (*cls._classification_values(title, identity, types), work_id)
+                    for work_id, title, identity, types in db.execute(
+                        "SELECT id,title,identity,publication_types FROM work")
                 ))
             db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
 
@@ -718,7 +720,7 @@ class Store:
         if len(date_value) == 10:
             sort_date = date_value
         title = work["title"] or record.title
-        classification = Store._classification_values(title, work["identity"])
+        classification = Store._classification_values(title, work["identity"], work["publication_types"])
         db.execute(
             """UPDATE work SET title=?,date=?,date_basis=?,sort_date=?,journal=?,url=?,
                                automatic_type=?,automatic_tags=? WHERE id=?""",
@@ -727,9 +729,25 @@ class Store:
         )
 
     @staticmethod
-    def _classification_values(title, identity):
-        kind, tags = infer(title, identity)
+    def _classification_values(title, identity, publication_types="[]"):
+        kind, tags = infer(title, identity, json.loads(publication_types))
         return kind, json.dumps(tags)
+
+    @classmethod
+    def apply_publication_types(cls, db, records):
+        """Apply publication types by exact PMID in the caller's write transaction."""
+        updated = 0
+        for pmid, types in records.items():
+            work = cls._find_work(db, "pmid", pmid)
+            if work is None:
+                raise ValueError(f"Publication-type import cannot find PMID {pmid}.")
+            encoded = json.dumps(types)
+            kind, tags = cls._classification_values(work["title"], work["identity"], encoded)
+            if (encoded, kind, tags) != (work["publication_types"], work["automatic_type"], work["automatic_tags"]):
+                db.execute("""UPDATE work SET publication_types=?,automatic_type=?,automatic_tags=?
+                              WHERE id=?""", (encoded, kind, tags, work["id"]))
+                updated += 1
+        return {"matched": len(records), "updated": updated}
 
     @staticmethod
     def _attach(db, topic_id, work_id, *, topic_run=None, tracking_run=None):
@@ -814,12 +832,16 @@ class Store:
             note = (note + " " if note else "") + other["identity_note"]
         identity = "review" if other["identity"] == "review" else target["identity"]
         title = target["title"] or other["title"]
-        classification = Store._classification_values(title, identity)
+        # Only a PMID match can supply publication types. Compatible works
+        # have at most one PMID between them, so only one can carry evidence.
+        types = target["publication_types"] if other["publication_types"] == "[]" else other["publication_types"]
+        classification = Store._classification_values(title, identity, types)
         db.execute(
             """UPDATE work SET title=?,date=?,date_basis=?,sort_date=?,journal=?,url=?,
-                               identity=?,identity_note=?,automatic_type=?,automatic_tags=? WHERE id=?""",
+                               identity=?,identity_note=?,publication_types=?,automatic_type=?,automatic_tags=?
+               WHERE id=?""",
             (title, date_value, date_basis, sort_date, target["journal"] or other["journal"],
-             target["url"] or other["url"], identity, note, *classification, target_id),
+             target["url"] or other["url"], identity, note, types, *classification, target_id),
         )
         for column, key in (("work_a", other_id), ("work_b", other_id)):
             db.execute(f"UPDATE OR IGNORE identity_conflict SET {column}=? WHERE {column}=?", (target_id, other_id))
@@ -931,7 +953,8 @@ class Store:
                         date_value, date_basis = row["date"], basis
                         if len(work["date"]) == 10 and len(row["date"]) != 10:
                             date_value, date_basis = work["date"], work["date_basis"]
-                        classification = self._classification_values(row["title"], work["identity"])
+                        classification = self._classification_values(row["title"], work["identity"],
+                                                                     work["publication_types"])
                         db.execute(
                             """UPDATE work SET title=?,date=?,sort_date=?,journal=?,date_basis=?,
                                url=?,automatic_type=?,automatic_tags=? WHERE id=?""",

@@ -1,4 +1,4 @@
-"""Global literature types and conservative title-based defaults."""
+"""Global literature types from title and publication-type evidence."""
 
 import json
 import re
@@ -48,6 +48,11 @@ CLINICAL_POPULATION = (
     r"\b(?:in|among) (?:adult |pediatric )?(?:patients?(?![ -]derived)|human subjects?|humans|healthy volunteers?)\b"
     r"|在(?:成人|儿童)?患者中"
 )
+SYNTHESIS_PUBLICATION_TYPES = {"review", "systematic review", "scoping review", "meta-analysis"}
+MECHANISM_FINDING = (
+    r"\b(?:mediates|reveals?|demonstrates?|knockout mice|gene knockdown)\b"
+    r"|敲除后|敲低后|揭示.{0,12}机制"
+)
 
 
 def validate_tags(tags):
@@ -61,12 +66,15 @@ def classification_snapshot(paper):
     return json.dumps((paper["classification_revision"], paper["literature_type"], paper["tags"]))
 
 
-def infer(title, identity):
-    """Classify explicit title evidence and leave ambiguous contributions for review."""
-    if identity != "resolved" or not title:
+def infer(title, identity, publication_types=()):
+    """Classify explicit bibliographic evidence and leave ambiguous contributions for review."""
+    if identity != "resolved":
         return "unclassified", ()
-    title = re.sub(r"[‐‑–—]", "-", title)
+    title = re.sub(r"[‐‑–—]", "-", title or "")
     tags = {tag for tag, pattern in TAG_PATTERNS.items() if re.search(pattern, title, re.IGNORECASE)}
+    publication_types = {value.casefold() for value in publication_types}
+    if "meta-analysis" in publication_types:
+        tags.add("meta_analysis")
     preclinical = tags.intersection(("animal", "in_vitro", "organoid"))
     clinical_study = bool(re.search(TYPE_PATTERNS["clinical"], title, re.IGNORECASE))
     if preclinical and not re.search(CLINICAL_POPULATION, title, re.IGNORECASE):
@@ -78,12 +86,18 @@ def infer(title, identity):
     labels = validate_tags(tags)
     if "meta_analysis" in tags:
         return "synthesis", labels
-    for kind in ("synthesis", "standard", "consensus", "resource", "model", "technology"):
+    for kind in ("synthesis", "standard", "consensus"):
+        if re.search(TYPE_PATTERNS[kind], title, re.IGNORECASE):
+            return kind, labels
+    if publication_types & SYNTHESIS_PUBLICATION_TYPES:
+        return "synthesis", labels
+    for kind in ("resource", "model", "technology"):
         if re.search(TYPE_PATTERNS[kind], title, re.IGNORECASE):
             return kind, labels
     mechanism = re.search(TYPE_PATTERNS["mechanism"], title, re.IGNORECASE)
     clinical = clinical_study or {"rct", "clinical"} <= tags
-    if mechanism and (preclinical or not clinical):
+    if mechanism and (preclinical or not clinical) and (
+            (preclinical and "rct" in tags) or re.search(MECHANISM_FINDING, title, re.IGNORECASE)):
         return "mechanism", labels
     if clinical:
         return "clinical", labels

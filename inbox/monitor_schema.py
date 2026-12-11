@@ -404,3 +404,30 @@ def merge_work_recommendations(db, target_id, other_id):
     db.execute("UPDATE discovery_action SET recommendation_id=? WHERE recommendation_id=?", (lo["id"], hi["id"]))
     db.execute("DELETE FROM discovery_recommendation WHERE id=?", (hi["id"],))
     db.execute("UPDATE discovery_recommendation SET work_id=? WHERE id=?", (target_id, lo["id"]))
+
+# Publisher directories are point-in-time snapshots, not subscription windows.
+# Do not manufacture profile revisions, watermarks or literature recommendations.
+SCHEMA += (
+    """CREATE TABLE IF NOT EXISTS standard_check (
+        id INTEGER PRIMARY KEY,
+        source_id TEXT NOT NULL,
+        source_url TEXT NOT NULL,
+        mode TEXT NOT NULL CHECK (mode IN ('live','replay')),
+        state TEXT NOT NULL CHECK (state IN ('running','baseline','unchanged','changed','read_failed','missing_fields','superseded')),
+        started_at TEXT NOT NULL,
+        finished_at TEXT,
+        raw_sha256 TEXT,
+        observed TEXT,
+        error TEXT,
+        change_id INTEGER REFERENCES standard_change
+    )""",
+    """CREATE INDEX IF NOT EXISTS standard_check_source ON standard_check(source_id,id DESC)""",
+    """CREATE TABLE IF NOT EXISTS standard_change (
+        id INTEGER PRIMARY KEY,
+        source_id TEXT NOT NULL,
+        previous TEXT NOT NULL,
+        observed TEXT NOT NULL,
+        first_check_id INTEGER NOT NULL REFERENCES standard_check,
+        UNIQUE(source_id,previous,observed)
+    )""",
+)

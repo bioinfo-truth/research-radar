@@ -156,3 +156,6 @@ button.compact { padding: 3px 7px; }
 .standards-list p, .standard-related-list p { margin-top: 5px; overflow-wrap: anywhere; }
 .standard-related-list { list-style: none; margin: 10px 0 0; padding: 0; }
 .standard-related h2 + p { margin-top: 8px; }
+
+.standard-review code { overflow-wrap: anywhere; }
+.standard-review dd { overflow-wrap: anywhere; }

@@ -8,7 +8,7 @@ from http.client import HTTPException
 from types import SimpleNamespace
 from urllib.error import HTTPError
 
-from .monitor_schema import HISTORICAL_DISAGREEMENT, link_work_observations, profile_reason
+from .monitor_schema import identifier_disagreement, link_work_observations, profile_reason
 from .monitor_sources import ISSN, SOURCE_ID, journal_window, text_field, utc_day, wechat_window
 from .store import TOPIC_IDS, normalize_doi
 
@@ -64,6 +64,18 @@ def _review_state(events):
     if review and review[-1] == "remove":
         return "removed"
     return "retained" if "retain" in review else "pending"
+
+
+def _first_evidence(db, rec):
+    observed = db.execute("""SELECT i.source_id,r.source_name AS name,i.received_at,i.first_run_id AS run_id
+          FROM monitor_item i LEFT JOIN monitor_run r ON r.id=i.first_run_id
+          WHERE i.recommendation_id=? ORDER BY (i.received_at IS NULL),i.received_at,i.id LIMIT 1""",
+                          (rec["id"],)).fetchone()
+    snapshot = db.execute("SELECT * FROM monitor_assessment_snapshot WHERE id=?", (rec["first_match_id"],)).fetchone()
+    window = db.execute("SELECT id,start,end FROM monitor_run WHERE id=?", (rec["first_match_run_id"],)).fetchone()
+    return {"first_observation": dict(observed), "first_found_at": rec["first_found_at"],
+            "first_match_origin": rec["first_match_origin"],
+            "first_match": dict(snapshot) if snapshot else None, "first_match_window": dict(window) if window else None}
 
 
 def _assessment_token(items):
@@ -173,7 +185,7 @@ class Monitor:
                    (item_id, version, reason, exclusion, snapshot))
         return snapshot
 
-    def _assess(self, db, item_id, source, record, version, rules, exclusions):
+    def _assess(self, db, item_id, source, record, version, rules, exclusions, *, run_id=None):
         sample = " ".join(f"{record['title']} {record['summary']}".casefold().split())
         reason, exclusion = profile_reason(sample, rules), profile_reason(sample, exclusions)
         matched = bool(reason and not exclusion)
@@ -181,20 +193,12 @@ class Monitor:
         rec = db.execute("SELECT recommendation_id FROM monitor_item WHERE id=?", (item_id,)).fetchone()[0]
         work_id = None
         if record["kind"] == "paper" and (matched or rec is not None):
-            # A source record links as a whole, including old windows and
-            # assessments. Its latest identifiers cannot authorize that link
-            # when earlier receipts disagree. Keep those judgments at source
-            # level and protect the established work and its reader decisions.
-            doi = normalize_doi(record.get("doi", "")) or ""
-            pmid = record.get("pmid") or ""
-            disputed = db.execute(f"""SELECT 1 FROM monitor_item i WHERE i.id=:item
-                AND NOT EXISTS (SELECT 1 FROM discovery_recommendation WHERE id=:rec AND first_item_id=i.id)
-                AND {HISTORICAL_DISAGREEMENT}""", dict(item=item_id, rec=rec, doi=doi, pmid=pmid)).fetchone()
-            if disputed:
-                if rec is not None:
-                    db.execute("UPDATE monitor_item SET recommendation_id=NULL WHERE id=?", (item_id,))
+            work_id = self._resolve_paper(db, item_id, source["id"], record)
+            if work_id is None:
+                db.execute("""UPDATE monitor_item SET recommendation_id=NULL WHERE id=?
+                    AND NOT EXISTS (SELECT 1 FROM discovery_recommendation
+                        WHERE id=monitor_item.recommendation_id AND first_item_id=monitor_item.id)""", (item_id,))
                 return reason, exclusion, snapshot
-            work_id = self._resolve_paper(db, source["id"], record)
             # Resolving new aliases may already have folded the recommendation.
             rec = db.execute("SELECT recommendation_id FROM monitor_item WHERE id=?", (item_id,)).fetchone()[0]
             if work_id is not None:
@@ -204,16 +208,18 @@ class Monitor:
                     rec = shared["id"]
         if matched and rec is None and (record["kind"] == "post" or work_id is not None):
             rec = db.execute("""INSERT INTO discovery_recommendation
-                                (work_id,first_item_id,first_profile,first_reason,first_match_id,first_found_at)
-                                VALUES (?,?,?,?,?,strftime('%Y-%m-%d %H:%M:%f','now'))""",
-                             (work_id, item_id, version, reason, snapshot)).lastrowid
+                                (work_id,first_item_id,first_profile,first_reason,first_match_id,first_match_origin,
+                                 first_match_run_id,first_found_at)
+                                VALUES (?,?,?,?,?,?,?,strftime('%Y-%m-%d %H:%M:%f','now'))""",
+                             (work_id, item_id, version, reason, snapshot,
+                              "window" if run_id is not None else "profile", run_id)).lastrowid
         if rec is not None:
             db.execute("UPDATE monitor_item SET recommendation_id=? WHERE id=?", (rec, item_id))
         if work_id is not None:
             link_work_observations(db, work_id)
         return reason, exclusion, snapshot
 
-    def _resolve_paper(self, db, source_id, record):
+    def _resolve_paper(self, db, item_id, source_id, record):
         doi = normalize_doi(record.get("doi", ""))
         pmid = record.get("pmid") or None
         basis = ("print" if record.get("print_date") else "online" if record.get("online_date") else "reported")
@@ -222,7 +228,15 @@ class Monitor:
             title=record["title"], date=record["date"],
             date_basis=f"subscription:{basis}", sort_date=record["date"],
             journal=record["journal"], url=record["url"])
-        ids, _ = self.store._resolve(db, entry)
+        history = {"doi": set(), "pmid": set()}
+        for old_doi, old_pmid in db.execute("""SELECT DISTINCT json_extract(ri.payload,'$.doi'),
+                json_extract(ri.payload,'$.pmid') FROM monitor_run_item ri JOIN monitor_run r ON r.id=ri.run_id
+                WHERE ri.item_id=? AND r.source_id=? AND r.state='succeeded'""", (item_id, source_id)):
+            if old_doi:
+                history["doi"].add(old_doi)
+            if old_pmid:
+                history["pmid"].add(old_pmid)
+        ids, _ = self.store._resolve(db, entry, subscription_history=history)
         return ids[0] if len(ids) == 1 else None
 
     def run_source(self, id, *, until=None, wechat_root=None, fetch=None, today=None):
@@ -288,7 +302,8 @@ class Monitor:
             matched = 0
             for record in records:
                 item_id, payload = _save_item(db, source["id"], run_id, record)
-                reason, exclusion, snapshot = self._assess(db, item_id, source, payload, profile["version"], rules, exclusions)
+                reason, exclusion, snapshot = self._assess(
+                    db, item_id, source, payload, profile["version"], rules, exclusions, run_id=run_id)
                 db.execute("""INSERT INTO monitor_run_item(run_id,item_id,reason,payload,exclusion_reason,snapshot_id)
                               VALUES (?,?,?,?,?,?)""", (run_id, item_id, reason, _encoded(record), exclusion, snapshot))
                 matched += bool(reason and not exclusion)
@@ -306,11 +321,22 @@ class Monitor:
     @staticmethod
     def _receipt(db, row):
         events = {}
-        for event in db.execute("""SELECT discovery_action.* FROM discovery_action WHERE recommendation_id IN (
-                                      SELECT i.recommendation_id FROM monitor_run_item r
-                                      JOIN monitor_item i ON i.id=r.item_id
-                                      WHERE r.run_id=? AND r.reason!='' AND r.exclusion_reason='')
-                                   ORDER BY id""", (row["id"],)):
+        # A later conflict can detach the current item. A source alias still
+        # lets its compatible earlier windows report their own decisions.
+        doi, pmid = "coalesce(doi.value,'')", "coalesce(pmid.value,'')"
+        for event in db.execute(f"""SELECT discovery_action.* FROM discovery_action WHERE recommendation_id IN (
+            SELECT rec.id FROM monitor_run_item ri JOIN monitor_item i ON i.id=ri.item_id
+            LEFT JOIN identifier src ON src.kind='source' AND src.value='subscription:' || i.source_id || ':' || i.external_id
+            JOIN discovery_recommendation rec ON rec.id=i.recommendation_id OR rec.work_id=src.work_id
+            LEFT JOIN identifier doi ON doi.kind='doi' AND doi.work_id=rec.work_id
+            LEFT JOIN identifier pmid ON pmid.kind='pmid' AND pmid.work_id=rec.work_id
+            WHERE ri.run_id=? AND ri.reason!='' AND ri.exclusion_reason=''
+              AND NOT EXISTS (
+                  SELECT 1 FROM monitor_run_item prior JOIN monitor_run publication ON publication.id=prior.run_id
+                  WHERE prior.item_id=i.id AND publication.start<=?
+                    AND publication.source_id=i.source_id AND publication.state='succeeded'
+                    AND {identifier_disagreement("prior.payload", doi, pmid)}))
+            ORDER BY id""", (row["id"], row["start"])):
             events.setdefault(event["recommendation_id"], []).append(event)
         excluded = db.execute("SELECT count(*) FROM monitor_run_item WHERE run_id=? AND exclusion_reason!=''",
                               (row["id"],)).fetchone()[0] if row["checked"] is not None else None
@@ -377,6 +403,12 @@ class Monitor:
                WHERE s.item_id=? AND s.profile_version=? AND s.id!=?
                ORDER BY (s.evaluated_at IS NOT NULL) DESC,s.id DESC""",
             (row["item_id"], version, row["id"]))]) for row in rows[:limit]]
+        for item in items:
+            rec = db.execute("""SELECT * FROM discovery_recommendation WHERE id=?
+                                AND first_item_id=? AND first_profile=?""",
+                             (item["recommendation_id"], item["item_id"], version)).fetchone()
+            if rec is not None:
+                item.update(_first_evidence(db, rec))
         return {"version": version, "items": items, "next_before_id": items[-1]["item_id"] if len(rows) > limit else None}
 
     def recommendation_page_data(self):
@@ -468,16 +500,12 @@ class Monitor:
                 WHERE i.recommendation_id=? AND (s.profile_version<? OR s.id!=a.snapshot_id)
                 ORDER BY s.profile_version DESC,(s.evaluated_at IS NOT NULL) DESC,s.id DESC""", (rec["id"], version))]
             first = next(item for item in items if item["id"] == rec["first_item_id"])
-            observed = min(items, key=lambda item: (item["received_at"] is None, item["received_at"], item["id"]))
-            first_observation = dict(source_id=observed["source_id"], name=observed["received_source_name"],
-                                     received_at=observed["received_at"], run_id=observed["first_run_id"])
-            match = db.execute("SELECT * FROM monitor_assessment_snapshot WHERE id=?", (rec["first_match_id"],)).fetchone()
             work_id = rec["work_id"]
             memberships = {row["topic_id"]: dict(row) for row in db.execute(
                 """SELECT tw.*, s.selected_at FROM topic_work tw LEFT JOIN topic_selection s USING(topic_id,work_id)
                    WHERE tw.work_id=?""", (work_id,))}
-            results.append(dict(rec, first=first, first_observation=first_observation,
-                                first_match=dict(match) if match else None, items=items, history=history,
+            results.append(dict(rec, first=first,
+                                **_first_evidence(db, rec), items=items, history=history,
                                 matched=matched, events=events, state=_review_state(events),
                                 profile_version=version, assessment_token=_assessment_token(items), memberships=memberships,
                                 work_identity=self.store._work(db, work_id)["identity"] if work_id else None,

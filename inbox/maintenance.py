@@ -14,7 +14,7 @@ from tempfile import TemporaryDirectory
 
 from .classification import normalize_publication_types
 from .monitor_schema import (
-    COMPATIBLE_OBSERVATION, SUPPORTED_OBSERVATION, first_match_receipt, observation_identity,
+    COMPATIBLE_OBSERVATION, SUPPORTED_OBSERVATION, match_origin, observation_identity,
     recommendation_match_evidence, run_assessment_evidence,
 )
 from .store import (
@@ -175,9 +175,19 @@ def verify_monitor_history(original, migrated, version):
     for rec in recommendation_match_evidence(migrated):
         snapshot = rec["first_match_id"]
         old_id = saved_matches.get(rec["id"])
-        expected = (old_id if old_id is not None and saved[old_id][-1] is not None else
-                    first_match_receipt(migrated, rec))
-        if snapshot != expected:
+        captured = old_id is not None and saved[old_id][-1] is not None
+        # Derive provenance from the original captured pointer, never from a
+        # snapshot a migration has just supplied.
+        original_rec = dict(rec, first_match_id=old_id, evaluated_at=saved[old_id][-1] if captured else None)
+        evidence = match_origin(migrated, original_rec)
+        origin, run_id, window_snapshot, profile_inputs = evidence or (None, None, None, None)
+        expected = old_id if captured else window_snapshot
+        if profile_inputs is not None and not captured:
+            if actual.get(snapshot) != (*profile_inputs, None):
+                raise ValueError("The migration changed the first subscription profile evaluation.")
+            expected = snapshot
+        if (snapshot != expected
+                or (rec["first_match_origin"], rec["first_match_run_id"]) != (origin, run_id)):
             raise ValueError("The migration changed or misattributed the first subscription match.")
         if snapshot is not None:
             used.add(snapshot)
@@ -189,8 +199,9 @@ def verify_monitor_history(original, migrated, version):
     if version < 20:
         reception = {}
         for item, run, ended in original.execute("""SELECT ri.item_id,r.id,r.finished_at FROM monitor_run_item ri
-                JOIN monitor_run r ON r.id=ri.run_id WHERE r.state='succeeded' AND r.finished_at IS NOT NULL
-                ORDER BY r.finished_at,r.id"""):
+                JOIN monitor_run r ON r.id=ri.run_id JOIN monitor_item i ON i.id=ri.item_id
+                WHERE r.source_id=i.source_id AND r.state='succeeded' AND r.finished_at IS NOT NULL
+                ORDER BY r.start,r.end,r.id"""):
             reception.setdefault(item, (run, ended))
         recovered = {item: (run, received) for item, run, received in migrated.execute(
             "SELECT id,first_run_id,received_at FROM monitor_item WHERE first_run_id IS NOT NULL OR received_at IS NOT NULL")}
@@ -237,7 +248,7 @@ def verify_migration_facts(original, migrated):
         original_tables -= {"paper", "discovery"}
         migrated_tables -= {"work", "identifier", "discovery"}
 
-    monitor_upgrade = version < 22 and "monitor_assessment" in original_tables
+    monitor_upgrade = version < 23 and "monitor_assessment" in original_tables
     derived_monitor_columns = {
         "monitor_item": "recommendation_id", "monitor_run_item": "snapshot_id",
         "monitor_assessment": "snapshot_id", "discovery_recommendation": "first_match_id",

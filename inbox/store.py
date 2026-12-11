@@ -27,7 +27,7 @@ TASK_STATES = ("queued", "running", "complete", "empty", "incomplete", "truncate
 FINISHED_TASKS = ("complete", "empty", "incomplete", "truncated")
 TRACKING_INTERVAL = 24 * 60 * 60
 CLASSIFICATION_RULE_SCHEMA = 17
-SCHEMA_VERSION = 22
+SCHEMA_VERSION = 23
 TOPIC_IDS = (1, 2)
 DOI_PATTERN = re.compile(r"10\.\d{4,9}/\S+")
 TRIAGE_RECENCY = "r.created_at, r.rowid"
@@ -470,7 +470,7 @@ class Store:
                 migrate_observation_history(db)
             if version < 21:
                 restore_run_assessments(db)
-            if version < 22:
+            if version < 23:
                 restore_first_matches(db)
                 restore_observation_links(db)
             db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
@@ -886,7 +886,7 @@ class Store:
         db.execute("DELETE FROM identity_conflict WHERE work_a=? OR work_b=?", (other_id, other_id))
         db.execute("DELETE FROM work WHERE id=?", (other_id,))
 
-    def _resolve(self, db, record, run_id=None, *, publication_types="[]"):
+    def _resolve(self, db, record, run_id=None, *, publication_types="[]", subscription_history=None):
         """Return the work IDs reached by this record and whether a work was created."""
         source_value = self._source_value(record)
         candidates = []
@@ -895,10 +895,6 @@ class Store:
                 work = self._find_work(db, kind, value)
                 if work and work["id"] not in [candidate["id"] for candidate in candidates]:
                     candidates.append(work)
-        if not candidates:
-            work_id = self._new_work(db, record, publication_types=publication_types)
-            return [work_id], True
-
         pmids, dois = set(), set()
         for candidate in candidates:
             ids = self._identifiers(db, candidate["id"])
@@ -911,7 +907,14 @@ class Store:
         if record.doi:
             dois.add(record.doi)
 
+        if subscription_history is not None:
+            dois.update(subscription_history["doi"])
+            pmids.update(subscription_history["pmid"])
         if len(pmids) > 1 or len(dois) > 1:
+            # Subscription observations stay in their original source history
+            # when their identifiers cannot establish one compatible work.
+            if subscription_history is not None:
+                return [], False
             by_source = self._find_work(db, "source", source_value) if source_value else None
             by_pmid = self._find_work(db, "pmid", record.pmid) if record.pmid else None
             by_doi = self._find_work(db, "doi", record.doi) if record.doi else None
@@ -937,6 +940,10 @@ class Store:
                 db.execute("INSERT INTO identifier(kind,value,work_id) VALUES ('source',?,?)",
                            (source_value, target["id"]))
             return candidate_ids, False
+
+        if not candidates:
+            work_id = self._new_work(db, record, publication_types=publication_types)
+            return [work_id], True
 
         target_id = min(candidate["id"] for candidate in candidates)
         for candidate in candidates:

@@ -52,3 +52,16 @@ python3 -m unittest -v \
   tests.test_monitor.MonitorTest.test_same_profile_form_rejects_changed_assessment_after_selection \
   tests.test_monitor.MonitorTest.test_recommendation_response_uses_one_snapshot_and_rejects_stale_form
 ```
+
+## 首命中因果与冲突决定隔离复验
+
+固定起点 `1031d495ece4a8be47415288bec4da1b4429896fbbc35d1bfa2edee9aa35746b`。按独立审查的两个反例，在同一候选上核对以下项目。命令、原始失败、分项退出码、完整候选 SHA 及产物摘要保存在任务私有目录 `.rr-inbox/issue32/final-<候选 SHA>/delivery.json`。
+
+| 原验收 | 本轮复验依据及边界 |
+| --- | --- |
+| ① 画像与有界来源 | Schema 19 的跨秒重评、后窗才首次命中、同秒连续成功窗、首次接收即命中、混合身份和缺失输入共用一组对照。按持久水位和成功回执恢复先后，核对首次接收、首次命中题名、来源和窗归因；缺证据时保留未知。核对迁移、MCP stdio 和回环网页。三刊沿用 [2026-12-09, 2026-12-10) UTC 冻结输入复验，共检查 616 条、命中 14 条、人工复核和保留均为 0。PMID 33985595 在同期两个课题的对照中为订阅独有，待复核。真实公众号缺获准账号和完整窗导出渠道。 |
+| ② 卷期和非文献 | 基于已冻结的公开书目重放在线优先、仅增卷号和卷期出版，核对首次来源及命中依据。真实来源同时提供在线及出版字段。用合成公众号活动检查推荐与文献统计隔离。 |
+| ③ 课题决定和共享全文 | 合成矩阵覆盖首窗命中与未命中、既有人工决定有无、正常同 DOI 归并，以及冲突后修正。读取原始窗口、独立回执、推荐和共享书目。PMID 42705024 由获准双课题副本和只读 Zotero 回放核对原决定、选入、移出、恢复、重评与四次全文读取。 |
+| ④ 运行和证据 | 复验原生 n8n 的接收、计数、并发失败和同窗续跑，以及既有 MCP 和网页入口。执行 UV、项目门禁及三份固定历史归档。真实人工复核与生产上线尚未发生。 |
+
+`tests.test_monitor.MonitorTest.test_upgrade_first_match_uses_serial_windows_and_profile_causality` 和 `test_conflicting_matched_source_never_borrows_decisions_or_marks_shared_work` 是两条聚焦入口。相关旧版通过固定提交导出到隔离目录，可使用同一测试矩阵及按 Schema 18–22 精确写入版本构造的旧库复验。三份历史归档沿用 [#21 固定输入](issue21-upgrade-2026-12-10.md#审查修复复跑)。已落盘的历史书目状态原样保留，后续冲突来源观察留在来源历史和原始回执。

@@ -139,6 +139,14 @@ def _recommendation(rec, topics, csrf):
     source = observation["name"] or f"{source_id}（历史名称未知）"
     match = rec["first_match"]
     match_name = match["source_name"] if match and match["source_name"] else f'{first["source_id"]}（历史名称未知）'
+    window = rec["first_match_window"]
+    if window:
+        origin = f'订阅窗口 [{window["start"]}, {window["end"]})'
+    elif rec["first_match_origin"] == "profile":
+        origin = "画像重评"
+    else:
+        origin = "触发途径未知"
+    match_title = f' · {escape(match["title"])}' if match and match["title"] else ""
     found = (" · 已有主题或引文发现路径" if rec["topic_discovered"] else
              " · 本库仅有订阅发现路径") if rec["work_id"] is not None else ""
     return f"""<li class="paper" id="recommendation-{rec['id']}"><div class="paper-copy">
@@ -146,7 +154,7 @@ def _recommendation(rec, topics, csrf):
 <p class="metadata">{citation}</p>
 <p>首次订阅接收 {received} · {escape(source)}</p>
 <p>首次命中 {rec['first_found_at']} UTC · {escape(match_name)} · 画像 v{rec['first_profile']}</p>
-<p>{escape(rec['first_reason'])}</p>{identity}
+<p>{escape(rec['first_reason'])} · {escape(origin)}{match_title}</p>{identity}
 <details><summary>当前画像 v{rec['profile_version']} · 来源和依据</summary><ul>{reasons}</ul></details>
 {history}
 <form action="/recommendation-action" method="post">{fields}{actions}</form>

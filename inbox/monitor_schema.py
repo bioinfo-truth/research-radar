@@ -112,7 +112,11 @@ ADDITIONS = {
                            "snapshot_id": "INTEGER REFERENCES monitor_assessment_snapshot"},
     "monitor_run_item": {"exclusion_reason": "TEXT NOT NULL DEFAULT ''",
                          "snapshot_id": "INTEGER REFERENCES monitor_assessment_snapshot"},
-    "discovery_recommendation": {"first_match_id": "INTEGER REFERENCES monitor_assessment_snapshot"},
+    "discovery_recommendation": {
+        "first_match_id": "INTEGER REFERENCES monitor_assessment_snapshot",
+        "first_match_origin": "TEXT CHECK (first_match_origin IN ('profile','window'))",
+        "first_match_run_id": "INTEGER REFERENCES monitor_run",
+    },
 }
 
 
@@ -122,8 +126,8 @@ def migrate_observation_history(db):
                    WHERE id=monitor_run.source_id AND revision=monitor_run.source_revision)""")
     db.execute("""UPDATE monitor_item SET first_run_id=(SELECT r.id FROM monitor_run_item ri
                    JOIN monitor_run r ON r.id=ri.run_id WHERE ri.item_id=monitor_item.id
-                     AND r.state='succeeded' AND r.finished_at IS NOT NULL
-                   ORDER BY r.finished_at,r.id LIMIT 1)""")
+                     AND r.source_id=monitor_item.source_id AND r.state='succeeded' AND r.finished_at IS NOT NULL
+                   ORDER BY r.start,r.end,r.id LIMIT 1)""")
     db.execute("""UPDATE monitor_item SET received_at=(SELECT finished_at FROM monitor_run
                    WHERE id=monitor_item.first_run_id)""")
     # The old projection could be overwritten within the same version. Keep its
@@ -164,65 +168,112 @@ def profile_reason(sample, rules):
     return "；".join(reasons)
 
 
-def first_match_receipt(db, rec):
-    """Return the first window's snapshot when a legacy match has a provable origin."""
-    runs = db.execute("""SELECT r.id,r.start,r.profile_version,ri.snapshot_id,ri.reason,
-                ri.exclusion_reason,ri.payload,s.title,s.summary,
-                r.started_at<=:first_found_at AND :first_found_at<datetime(r.finished_at,'+1 second') AS fits
+def first_match_evidence(db, rec):
+    """Recover causality from serialized publications and the inputs at profile save."""
+    runs = db.execute("""SELECT r.id,r.start,r.profile_version,r.source_revision,r.source_name,r.started_at,r.finished_at,
+                ri.snapshot_id,ri.reason,ri.exclusion_reason,ri.payload,s.title,s.summary,
+                ? BETWEEN substr(r.started_at,1,19) AND substr(r.finished_at,1,19) AS fits
             FROM monitor_run_item ri JOIN monitor_run r ON r.id=ri.run_id
             LEFT JOIN monitor_assessment_snapshot s ON s.id=ri.snapshot_id
-            WHERE ri.item_id=:first_item_id AND r.state='succeeded' AND r.source_id=:source_id
-                AND r.profile_version<=:first_profile
-            ORDER BY r.start,r.end,r.id""", dict(rec)).fetchall()
-    # Successful publication advances the source watermark, so a later window
-    # could not create the first match before an earlier matching window.
-    first = next((run for run in runs if run["profile_version"] == rec["first_profile"]
-                  and run["reason"] and not run["exclusion_reason"]), None)
-    if first is None or not first["fits"] or first["reason"] != rec["first_reason"]:
+            WHERE ri.item_id=? AND r.state='succeeded' AND r.source_id=?
+            ORDER BY r.start,r.end,r.id""",
+        (rec["first_found_at"][:19], rec["first_item_id"], rec["source_id"])).fetchall()
+    if not runs or runs[0]["id"] != rec["first_run_id"] or len({r["start"] for r in runs}) != len(runs):
         return None
-    if len({run["start"] for run in runs}) != len(runs):
-        return None
-    if rec["work_id"] is not None:
-        identifiers = dict(db.execute(
-            "SELECT kind,value FROM identifier WHERE work_id=? AND kind IN ('doi','pmid')", (rec["work_id"],)))
-        payload = json.loads(first["payload"])
-        if any(payload.get(kind) and payload[kind] != value for kind, value in identifiers.items()):
-            return None
-    if rec["could_be_profile_save"] == 0:
-        return first["snapshot_id"]
-    # A new profile is saved and applied to all existing items atomically.
-    # Older-profile checks cannot publish after this write. Their last saved
-    # input can rule out a same-second reevaluation as the cause of the match.
-    prior = [run for run in runs if run["profile_version"] < rec["first_profile"]]
+    version = rec["first_profile"]
+    prior = [run for run in runs if run["profile_version"] < version]
+    identifiers = dict(db.execute(
+        "SELECT kind,value FROM identifier WHERE work_id=? AND kind IN ('doi','pmid')", (rec["work_id"],)))
+
+    def has_work_support(history):
+        if rec["work_id"] is None:
+            return all(json.loads(row["payload"]).get("kind") == "post" for row in history)
+        observed = [json.loads(row["payload"]) for row in history]
+        values = {(key, row[key]) for row in observed for key in ("doi", "pmid") if row.get(key)}
+        return bool(values) and all(identifiers.get(key) == value for key, value in values)
+
     if prior:
         last = prior[-1]
         if last["title"] is None or last["summary"] is None:
             return None
         sample = " ".join(f"{last['title']} {last['summary']}".casefold().split())
-        if (profile_reason(sample, json.loads(rec["rules"])) == rec["first_reason"]
-                and not profile_reason(sample, json.loads(rec["exclusions"]))):
-            return None
-    elif runs[0]["id"] != rec["first_run_id"] or rec["assessed_before_profile"]:
+        reason = profile_reason(sample, json.loads(rec["rules"]))
+        exclusion = profile_reason(sample, json.loads(rec["exclusions"]))
+        if reason and not exclusion:
+            # The profile write evaluates the prior input before a check can
+            # publish under this version. It can span several clock ticks.
+            following = next((run for run in runs if run["profile_version"] >= version), None)
+            found = rec["first_found_at"][:19]
+            if (reason != rec["first_reason"] or not has_work_support(prior)
+                    or not rec["created_at"] or found < rec["created_at"][:19]
+                    or not last["finished_at"] or found < last["finished_at"][:19]
+                    or (following and (not following["started_at"] or found > following["started_at"][:19]))):
+                return None
+            upper_revision = following["source_revision"] if following else rec["current_revision"]
+            revision = last["source_revision"] if last["source_revision"] == upper_revision else None
+            name = ((last["source_name"] or (following["source_name"] if following else rec["current_name"]))
+                    if revision is not None else None)
+            evidence = (rec["first_item_id"], version, reason, exclusion,
+                        last["title"], last["summary"], name, revision)
+            return "profile", None, None, evidence
+    elif rec["assessed_before_profile"]:
         return None
-    return first["snapshot_id"]
+
+    # The watermark serializes successful windows even when their timestamps
+    # tie. A later matching receipt cannot displace the first matching window.
+    for index, run in enumerate(runs):
+        if run["profile_version"] == version and run["reason"] and not run["exclusion_reason"]:
+            if (run["fits"] and run["reason"] == rec["first_reason"] and run["snapshot_id"] is not None
+                    and has_work_support(runs[:index + 1])):
+                return "window", run["id"], run["snapshot_id"], None
+            return None
+    return None
 
 
 def recommendation_match_evidence(db):
-    return db.execute("""SELECT dr.*,i.first_run_id,i.source_id,p.rules,p.exclusions,s.evaluated_at,
-                dr.first_found_at<datetime(p.created_at,'+1 second') AS could_be_profile_save,
+    return db.execute("""SELECT dr.*,i.first_run_id,i.source_id,p.rules,p.exclusions,p.created_at,s.evaluated_at,
+                src.revision AS current_revision,src.name AS current_name,
                 EXISTS (SELECT 1 FROM monitor_assessment WHERE item_id=i.id AND profile_version<dr.first_profile)
                     AS assessed_before_profile
             FROM discovery_recommendation dr JOIN monitor_item i ON i.id=dr.first_item_id
             JOIN research_profile p ON p.version=dr.first_profile
+            JOIN monitor_source src ON src.id=i.source_id
             LEFT JOIN monitor_assessment_snapshot s ON s.id=dr.first_match_id""")
+
+
+def match_origin(db, rec):
+    """Keep directly captured snapshots and derive legacy provenance when possible."""
+    evidence = first_match_evidence(db, rec)
+    if rec["evaluated_at"] is None:
+        return evidence
+    if evidence is not None:
+        origin, run_id, snapshot, profile_inputs = evidence
+        if origin == "window" and snapshot == rec["first_match_id"]:
+            return evidence
+        if origin == "profile":
+            captured = db.execute("SELECT title,summary FROM monitor_assessment_snapshot WHERE id=?",
+                                  (rec["first_match_id"],)).fetchone()
+            if tuple(captured) == profile_inputs[4:6]:
+                return evidence
+    return None
 
 
 def restore_first_matches(db):
     for rec in recommendation_match_evidence(db).fetchall():
-        if rec["evaluated_at"] is None:
-            snapshot = first_match_receipt(db, rec)
-            if snapshot != rec["first_match_id"]:
-                db.execute("UPDATE discovery_recommendation SET first_match_id=? WHERE id=?", (snapshot, rec["id"]))
+        snapshot = rec["first_match_id"] if rec["evaluated_at"] is not None else None
+        evidence = match_origin(db, rec)
+        origin, run_id = None, None
+        if evidence is not None:
+            origin, run_id, window_snapshot, profile_inputs = evidence
+            if snapshot is None and origin == "profile":
+                snapshot = db.execute("""INSERT INTO monitor_assessment_snapshot
+                     (item_id,profile_version,reason,exclusion_reason,title,summary,source_name,source_revision,evaluated_at)
+                     VALUES (?,?,?,?,?,?,?,?,NULL)""", profile_inputs).lastrowid
+            elif snapshot is None:
+                snapshot = window_snapshot
+        db.execute("""UPDATE discovery_recommendation
+                      SET first_match_id=?,first_match_origin=?,first_match_run_id=? WHERE id=?""",
+                   (snapshot, origin, run_id, rec["id"]))
 
 
 def restore_run_assessments(db):
@@ -263,25 +314,29 @@ def restore_run_assessments(db):
             AND NOT EXISTS (SELECT 1 FROM monitor_run_item WHERE snapshot_id=?)""", (row["snapshot_id"],) * 3)
 
 
+def identifier_disagreement(payload, doi, pmid):
+    """SQL predicate for an assertion that the proposed work cannot support."""
+    return f"""(coalesce(nullif(json_extract({payload},'$.doi'),''),{doi})!={doi}
+             OR coalesce(nullif(json_extract({payload},'$.pmid'),''),{pmid})!={pmid})"""
+
+
+ID_DISAGREEMENT = identifier_disagreement("i.payload", ":doi", ":pmid")
+HISTORICAL_DISAGREEMENT = f"""EXISTS (SELECT 1 FROM monitor_run_item prior
+    JOIN monitor_run r ON r.id=prior.run_id
+    WHERE prior.item_id=i.id AND r.source_id=i.source_id AND r.state='succeeded'
+      AND {identifier_disagreement("prior.payload", ":doi", ":pmid")})"""
+
 # An inferred attachment needs a shared identifier on the first observation and
 # compatible identifiers throughout the archived history of this source record.
-COMPATIBLE_OBSERVATION = """json_extract(i.payload,'$.kind')='paper'
+COMPATIBLE_OBSERVATION = f"""json_extract(i.payload,'$.kind')='paper'
     AND ((:doi!='' AND json_extract(i.payload,'$.doi')=:doi)
       OR (:pmid!='' AND json_extract(i.payload,'$.pmid')=:pmid))
-    AND coalesce(nullif(json_extract(i.payload,'$.doi'),''),:doi)=:doi
-    AND coalesce(nullif(json_extract(i.payload,'$.pmid'),''),:pmid)=:pmid
+    AND NOT {ID_DISAGREEMENT}
     AND EXISTS (SELECT 1 FROM monitor_run_item first WHERE first.run_id=i.first_run_id AND first.item_id=i.id
         AND ((:doi!='' AND json_extract(first.payload,'$.doi')=:doi)
           OR (:pmid!='' AND json_extract(first.payload,'$.pmid')=:pmid)))
-    AND NOT EXISTS (SELECT 1 FROM monitor_run_item prior WHERE prior.item_id=i.id
-        AND (coalesce(nullif(json_extract(prior.payload,'$.doi'),''),:doi)!=:doi
-          OR coalesce(nullif(json_extract(prior.payload,'$.pmid'),''),:pmid)!=:pmid))"""
+    AND NOT {HISTORICAL_DISAGREEMENT}"""
 
-ID_DISAGREEMENT = """((:doi!='' AND coalesce(nullif(json_extract(payload,'$.doi'),''),:doi)!=:doi)
-    OR (:pmid!='' AND coalesce(nullif(json_extract(payload,'$.pmid'),''),:pmid)!=:pmid))"""
-
-HISTORICAL_DISAGREEMENT = f"""EXISTS (SELECT 1 FROM monitor_run_item WHERE item_id=i.id
-    AND {ID_DISAGREEMENT})"""
 
 SUPPORTED_OBSERVATION = f"""(i.id=:first_item OR ({COMPATIBLE_OBSERVATION}) OR (
     EXISTS (SELECT 1 FROM identifier WHERE kind='source' AND work_id=:work

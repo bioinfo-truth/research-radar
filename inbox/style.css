@@ -36,6 +36,17 @@ nav a:hover, nav a[aria-current] { background: #e3eee6; }
 nav span { padding-left: 3px; font-variant-numeric: tabular-nums; }
 .scope-nav { margin-bottom: 14px; }
 .scope-nav a { font-weight: 600; }
+.classification-panel { margin: 14px 0; }
+.inbox .classification-panel { margin-inline: clamp(12px, 2vw, 20px); }
+.classification-panel form, .classification-editor form { display: grid; gap: 8px; justify-items: start; }
+.classification-panel select, .classification-editor select { font: inherit; max-width: 100%; }
+.classification-tags { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0; min-width: 0; }
+.classification-tags label { display: inline-flex; align-items: center; }
+.classification-tags input { width: auto; }
+.classification-counts { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 12px; }
+.classification-counts a[aria-current] { font-weight: 700; }
+.classification-editor { margin: 8px 0; }
+.classification-editor form { margin-top: 8px; }
 .scope-hint { padding: 10px 20px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 13px; }
 .scope-hint form { margin-top: 6px; }
 .recommendation { margin-top: 10px; }

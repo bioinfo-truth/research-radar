@@ -10,11 +10,12 @@ from pathlib import Path
 from threading import Thread
 from urllib.parse import parse_qs, urlsplit
 
+from .classification import TYPES, validate_tags
 from .demo import DEMO
 from .pubmed import PubMed
 from .store import Store, TRACKING_INTERVAL
 from .triage_model import LocalModel
-from .web import ARRIVALS, FILTERS, catalog, inbox_url, page
+from .web import ARRIVALS, FILTERS, catalog, catalog_url, inbox_url, page
 from .worker import Worker
 from .zotero import ZoteroSync, configure as configure_zotero
 
@@ -25,7 +26,7 @@ MESSAGES = {"saved": "主题已保存。", "queued": "回溯已排队，请刷�
             "seed": "课题种子已保存。", "citation": "一层引文采集已排队，请刷新查看逐组结果。",
             "citation-retried": "引文采集已重新排队。", "triage": "阅读建议已修订。",
             "triage-retried": "失败的自动初筛已重新排队。", "tracking": "跟踪名单已更新，下轮入队时生效。",
-            "zotero-queued": "Zotero 同步已排队，请刷新查看结果。"}
+            "zotero-queued": "Zotero 同步已排队，请刷新查看结果。", "classification": "共享分类已保存。"}
 
 
 def selected(value):
@@ -34,6 +35,13 @@ def selected(value):
 
 def arrival_filter(value):
     return value if value in ARRIVALS else "all"
+
+
+def classification_filters(values):
+    kinds = values.get("type", ["all"])
+    if len(kinds) != 1 or (kinds[0] != "all" and kinds[0] not in TYPES):
+        raise ValueError("无效的文献一级类型。")
+    return {"literature_type": kinds[0], "tags": validate_tags(values.get("tag", ()))}
 
 
 class InboxServer(ThreadingHTTPServer):
@@ -67,12 +75,17 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def render(self, view, message="", error=False, *, history=False, arrival="all", topic_id=1):
+    def render(self, view, message="", error=False, *, history=False, arrival="all", topic_id=1,
+               literature_type="all", tags=()):
         worker = self.server.worker
         body = page(self.server.store.for_topic(topic_id), view, self.server.token, message, error, worker.interval,
                     history=history, model_version=worker.model.version if worker.model else None,
                     offline=worker.offline, tracking_interval=worker.tracking_interval, arrival=arrival,
-                    zotero=self.server.zotero)
+                    zotero=self.server.zotero, literature_type=literature_type, tags=tags)
+        self.send_content(body.encode(), "text/html; charset=utf-8", 400 if error else 200)
+
+    def render_catalog(self, message="", error=False, **classification):
+        body = catalog(self.server.store, csrf=self.server.token, message=message, error=error, **classification)
         self.send_content(body.encode(), "text/html; charset=utf-8", 400 if error else 200)
 
     def do_GET(self):
@@ -81,18 +94,25 @@ class Handler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         if url.path == "/style.css":
             self.send_content(CSS, "text/css; charset=utf-8")
-        elif url.path == "/":
+        elif url.path in ("/", "/catalog"):
             params = parse_qs(url.query)
+            try:
+                classification = classification_filters(params)
+            except ValueError:
+                self.send_error(400)
+                return
+            message = MESSAGES.get(params.get("notice", [""])[0], "")
+            if url.path == "/catalog":
+                self.render_catalog(message, **classification)
+                return
             topic = params.get("topic", ["1"])
             if topic not in (["1"], ["2"]):
                 self.send_error(404)
                 return
-            self.render(selected(params.get("filter", ["all"])[0]),
-                        MESSAGES.get(params.get("notice", [""])[0], ""),
+            self.render(selected(params.get("filter", ["all"])[0]), message,
                         history=params.get("scope") == ["history"],
-                        arrival=arrival_filter(params.get("arrival", ["all"])[0]), topic_id=int(topic[0]))
-        elif url.path == "/catalog":
-            self.send_content(catalog(self.server.store).encode(), "text/html; charset=utf-8")
+                        arrival=arrival_filter(params.get("arrival", ["all"])[0]), topic_id=int(topic[0]),
+                        **classification)
         elif (attachment := re.fullmatch(r"/fulltext/([1-9][0-9]{0,18})", url.path)):
             zotero = self.server.zotero
             work_id = int(attachment[1])
@@ -118,10 +138,11 @@ class Handler(BaseHTTPRequestHandler):
             size = int(self.headers.get("Content-Length", "0"))
             if not 0 < size <= 40000:
                 raise ValueError
-            values = parse_qs(self.rfile.read(size).decode(), max_num_fields=16, errors="strict")
+            values = parse_qs(self.rfile.read(size).decode(), max_num_fields=24, errors="strict")
             if values.get("topic", ["1"]) not in (["1"], ["2"]):
                 raise ValueError
             data = {key: items[0] for key, items in values.items()}
+            classification = classification_filters(values)
         except ValueError:
             self.send_error(400)
             return
@@ -135,8 +156,9 @@ class Handler(BaseHTTPRequestHandler):
         topic_id = int(data.get("topic", "1"))
         store = self.server.store.for_topic(topic_id)
         zotero = self.server.zotero
+        path = urlsplit(self.path).path
+        from_catalog = path == "/classification" and values.get("catalog") == ["1"]
         try:
-            path = urlsplit(self.path).path
             if self.server.worker.offline and path in (
                     "/backfill", "/incremental", "/retry", "/citations", "/citation-retry"):
                 raise ValueError("离线模式已暂停网络采集。")
@@ -194,6 +216,11 @@ class Handler(BaseHTTPRequestHandler):
                 model = self.server.worker.model
                 store.retry_triage(int(data["version"]), model.version if model else None)
                 notice = "triage-retried"
+            elif path == "/classification":
+                store.revise_classification(data["work"], data["literature_type"], values.get("literature_tag", ()),
+                                            expected_snapshot=data.get("classification_snapshot"),
+                                            catalog=from_catalog)
+                notice = "classification"
             else:
                 self.send_error(404)
                 return
@@ -201,11 +228,18 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(400)
             return
         except ValueError as error:
-            self.render(view, str(error), error=True, history=history, arrival=arrival, topic_id=topic_id)
+            if from_catalog:
+                self.render_catalog(str(error), error=True, **classification)
+            else:
+                self.render(view, str(error), error=True, history=history, arrival=arrival, topic_id=topic_id,
+                            **classification)
             return
-        self.server.worker.wake.set()
+        if path != "/classification":
+            self.server.worker.wake.set()
+        location = catalog_url(**classification, notice=notice) if from_catalog else inbox_url(
+            view, history=history, notice=notice, arrival=arrival, topic_id=topic_id, **classification)
         self.send_response(303)
-        self.send_header("Location", inbox_url(view, history=history, notice=notice, arrival=arrival, topic_id=topic_id))
+        self.send_header("Location", location)
         self.end_headers()
 
 

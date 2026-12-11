@@ -6,6 +6,7 @@ from datetime import UTC, date, datetime
 from html import escape
 from urllib.parse import quote, urlencode, urlsplit
 
+from .classification import TAGS, TYPES, classification_snapshot
 from .pubmed import ONE_DAY
 from .store import TRACKING_INTERVAL
 from .triage import CATEGORIES, RELEVANCE, TIERS, VERSION
@@ -30,7 +31,13 @@ BASES = {"pubmed:pubdate": "PubMed 发表日期",
          "openalex:publication_date": "OpenAlex 发表日期"}
 
 
-def inbox_url(decision="all", *, history=False, notice=None, arrival="all", topic_id=1):
+def classification_params(literature_type, tags):
+    fields = [("type", literature_type)] if literature_type != "all" else []
+    return fields + [("tag", tag) for tag in tags]
+
+
+def inbox_url(decision="all", *, history=False, notice=None, arrival="all", topic_id=1,
+              literature_type="all", tags=()):
     params = {"filter": decision}
     if topic_id != 1:
         params["topic"] = topic_id
@@ -40,7 +47,14 @@ def inbox_url(decision="all", *, history=False, notice=None, arrival="all", topi
         params["arrival"] = arrival
     if notice:
         params["notice"] = notice
-    return "/?" + urlencode(params)
+    return "/?" + urlencode([*params.items(), *classification_params(literature_type, tags)])
+
+
+def catalog_url(literature_type="all", tags=(), *, notice=None):
+    params = classification_params(literature_type, tags)
+    if notice:
+        params.append(("notice", notice))
+    return "/catalog?" + urlencode(params) if params else "/catalog"
 
 
 def hidden(name, value):
@@ -85,28 +99,95 @@ def overview(store, day):
     """
 
 
-def catalog(store):
-    works = {}
-    for row in store.catalog():
-        entry = works.setdefault(row["id"], (row, []))
-        if row["topic_id"]:
-            entry[1].append(row["topic_id"])
+def type_select(name, value, *, allow_all=False):
+    options = {"all": "全部一级类型", **TYPES} if allow_all else TYPES
     items = []
-    for row, topics in works.values():
+    for key, label in options.items():
+        selected = " selected" if key == value else ""
+        items.append(f'<option value="{key}"{selected}>{label}</option>')
+    return f'<label>一级类型 <select name="{name}">{"".join(items)}</select></label>'
+
+
+def tag_choices(name, tags, legend):
+    items = []
+    for key, label in TAGS.items():
+        checked = " checked" if key in tags else ""
+        items.append(f'<label><input type="checkbox" name="{name}" value="{key}"{checked}> {label}</label>')
+    return f'<fieldset class="classification-tags"><legend>{legend}</legend>{"".join(items)}</fieldset>'
+
+
+def classification_panel(papers, *, literature_type, tags, scope, fields, list_url, action="/"):
+    counts = Counter(paper["literature_type"] for paper in papers)
+    classified = len(papers) - counts["unclassified"]
+    links = []
+    for key, label in {"all": "全部", **TYPES}.items():
+        current = ' aria-current="page"' if key == literature_type else ""
+        href = escape(list_url(key))
+        number = len(papers) if key == "all" else counts[key]
+        links.append(f'<a href="{href}"{current}>{label} <span>{number}</span></a>')
+    return f"""
+      <section class="panel classification-panel" aria-labelledby="classification-title">
+        <h2 id="classification-title">文献分类统计</h2>
+        <p class="muted">{escape(scope)}。统计匹配所选全部标签的唯一文献，按全部一级类型汇总。</p>
+        <p>全量 {len(papers)} · 已分类 {classified} · 分类待核 {counts["unclassified"]}</p>
+        <form method="get" action="{action}">
+          {fields}{type_select("type", literature_type, allow_all=True)}
+          {tag_choices("tag", tags, "标签（同时匹配）")}
+          <button class="quiet compact">应用筛选</button>
+        </form>
+        <nav class="classification-counts" aria-label="按一级类型查看明细">{"".join(links)}</nav>
+      </section>
+    """
+
+
+def classification_editor(paper, token, view_fields):
+    kind, tags = paper["literature_type"], paper["tags"]
+    labels = " · ".join([TYPES[kind], *(TAGS[tag] for tag in tags)])
+    source = "人工修订" if paper["classification_revision"] else "题名及出版类型规则"
+    return f"""
+      <details class="classification-editor">
+        <summary>{labels}（{source}） · 编辑分类</summary>
+        <form action="/classification" method="post">
+          {token}{hidden("work", paper["id"])}{view_fields}
+          {hidden("classification_snapshot", classification_snapshot(paper))}
+          {type_select("literature_type", kind)}
+          {tag_choices("literature_tag", tags, "标签（可多选）")}
+          <button class="quiet compact">保存共享分类</button>
+        </form>
+      </details>
+    """
+
+
+def catalog(store, *, csrf, literature_type="all", tags=(), message="", error=False):
+    works = store.catalog()
+    required = set(tags)
+    papers = [paper for paper in works if required.issubset(paper["tags"])]
+    stats = classification_panel(
+        papers, literature_type=literature_type, tags=tags,
+        scope="全局书目 · 历史累计 · 每篇计一次", fields="", action="/catalog",
+        list_url=lambda key: catalog_url(key, tags))
+    token = hidden("csrf", csrf) + hidden("catalog", "1")
+    view_fields = "".join(hidden(*field) for field in classification_params(literature_type, tags))
+    items = []
+    for row in papers:
+        if literature_type not in ("all", row["literature_type"]):
+            continue
         links = []
-        for topic_id in topics:
+        for topic_id in row["topics"]:
             href = escape(inbox_url(history=True, topic_id=topic_id)) + f'#work-{row["id"]}'
             links.append(f'<a href="{href}">主题 {"A" if topic_id == 1 else "B"}</a>')
         name = escape(row["title"] or "（来源未提供题名）")
         ids = escape(" · ".join(value for value in (row["pmid"], row["doi"]) if value))
-        items.append(f'<li class="paper"><div><h3>{name}</h3><p class="metadata">{ids}</p>'
-                     f'<p>{" · ".join(links)}</p></div></li>')
+        items.append(f'<li class="paper"><div id="work-{row["id"]}"><h3>{name}</h3><p class="metadata">{ids}</p>'
+                     f'<p>{" · ".join(links)}</p>{classification_editor(row, token, view_fields)}</div></li>')
+    alert = f'<p role="status" class="notice {"error" if error else ""}">{escape(message)}</p>' if message else ""
+    listing = f'<ul class="paper-list">{"".join(items)}</ul>' if items else '<p class="empty">此筛选下暂无文献。</p>'
     return f"""<!doctype html>
 <html lang="zh-Hans"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Research Radar · 全局书目</title><link rel="stylesheet" href="/style.css"></head>
 <body><main class="shell"><a href="/">返回主题总览</a><h1>全局唯一书目 {len(works)}</h1>
-<ul class="paper-list">{"".join(items)}</ul></main></body></html>"""
+{alert}{stats}{listing}</main></body></html>"""
 
 
 def window(row):
@@ -479,6 +560,7 @@ def article(paper, paths, token, view_fields, version, zotero=None):
           <p class="metadata">首次观察 {observed}</p>
           <p class="badges">{"".join(badges)}</p>
           {conflict}
+          {classification_editor(paper, token, view_fields)}
           {recommendation(paper, token, view_fields, version)}
           <p class="path">{trail[0] if trail else "发现路径待核（所选范围无记录）"}</p>
           {other}
@@ -497,25 +579,29 @@ def article(paper, paths, token, view_fields, version, zotero=None):
 
 
 def page(store, selected, csrf, message="", error=False, interval=0, *, history=False,
-         model_version=None, offline=False, tracking_interval=0, arrival="all", zotero=None):
+         model_version=None, offline=False, tracking_interval=0, arrival="all", zotero=None,
+         literature_type="all", tags=()):
     day = datetime.now(UTC).date()
-    topic, counts, papers, runs, paths, collected = store.view(
+    topic, _, papers, runs, paths, collected = store.view(
         "all", history=history, model_version=model_version, zotero_library=zotero.library if zotero else None)
-    arrivals = Counter(paper["arrival"] for paper in papers)
-    arrivals["all"] = len(papers)
-    period = [paper for paper in papers if (paper["first_observed_at"] or "")[:10] == str(day)]
-    arrivals["period"] = len(period)
+    required = set(tags)
+    papers = [paper for paper in papers if required.issubset(paper["tags"])]
+    selected_works = {paper["id"] for paper in papers if selected in ("all", paper["decision"], effective_tier(paper))}
+    arrival_papers = [paper for paper in papers if paper["id"] in selected_works
+                      and literature_type in ("all", paper["literature_type"])]
+    arrivals = Counter(paper["arrival"] for paper in arrival_papers)
+    arrivals["all"] = len(arrival_papers)
+    arrivals["period"] = sum((paper["first_observed_at"] or "")[:10] == str(day) for paper in arrival_papers)
     if arrival == "period":
-        papers = period
-        counts = Counter(paper["decision"] for paper in papers)
+        papers = [paper for paper in papers if (paper["first_observed_at"] or "")[:10] == str(day)]
     elif arrival != "all":
         papers = [paper for paper in papers if paper["arrival"] == arrival]
-        counts = Counter(paper["decision"] for paper in papers)
     seeds = store.seeds(topic["version"]) if topic else []
     citation_runs = store.citation_runs(limit=None if history else 8)
     token = hidden("csrf", csrf) + hidden("topic", store.topic_id)
-    view_fields = (hidden("filter", selected) + hidden("scope", "history" if history else "current")
+    base_fields = (hidden("filter", selected) + hidden("scope", "history" if history else "current")
                    + hidden("arrival", arrival))
+    view_fields = base_fields + "".join(hidden(*field) for field in classification_params(literature_type, tags))
     revision = f'v{topic["version"]}' if topic else ""
     version = f'<span class="version">{revision}</span>' if topic and not history else ""
     name = "历史累计文献" if history else escape(topic["name"]) if topic else "设置主题"
@@ -548,24 +634,38 @@ def page(store, selected, csrf, message="", error=False, interval=0, *, history=
         alert = f'<p role="status" class="notice {"error" if error else ""}">{escape(message)}</p>'
     if zotero and zotero.api.denied:
         alert += '<p role="status" class="notice error">Zotero 已拒绝访问。修复权限后请重启收件箱。</p>'
+    typed = [paper for paper in papers if literature_type in ("all", paper["literature_type"])]
+    counts = Counter(paper["decision"] for paper in typed)
     filters = []
-    tier_counts = Counter(effective_tier(paper) for paper in papers)
+    tier_counts = Counter(effective_tier(paper) for paper in typed)
     for key, label in FILTERS.items():
-        number = len(papers) if key == "all" else tier_counts.get(key, 0) if key in TIERS else counts.get(key, 0)
+        number = len(typed) if key == "all" else tier_counts.get(key, 0) if key in TIERS else counts.get(key, 0)
         current = 'aria-current="page"' if selected == key else ""
-        href = escape(inbox_url(key, history=history, arrival=arrival, topic_id=store.topic_id))
+        href = escape(inbox_url(key, history=history, arrival=arrival, topic_id=store.topic_id,
+                               literature_type=literature_type, tags=tags))
         filters.append(f'<a href="{href}" {current}>{label} <span>{number}</span></a>')
     scopes = []
     for cumulative, label in ((False, f"当前版本 {revision}".strip()), (True, "历史累计")):
         current = 'aria-current="page"' if history == cumulative else ""
-        href = escape(inbox_url(history=cumulative, arrival=arrival, topic_id=store.topic_id))
+        href = escape(inbox_url(history=cumulative, arrival=arrival, topic_id=store.topic_id,
+                               literature_type=literature_type, tags=tags))
         scopes.append(f'<a href="{href}" {current}>{label}</a>')
     entries = []
     for key, label in ARRIVALS.items():
         current = 'aria-current="page"' if key == arrival else ""
-        href = escape(inbox_url(selected, history=history, arrival=key, topic_id=store.topic_id))
+        href = escape(inbox_url(selected, history=history, arrival=key, topic_id=store.topic_id,
+                               literature_type=literature_type, tags=tags))
         entries.append(f'<a href="{href}" {current}>{label} <span>{arrivals[key]}</span></a>')
-    visible = [p for p in papers if selected in ("all", p["decision"], effective_tier(p))]
+    reporting = [paper for paper in papers if paper["id"] in selected_works]
+    scope_period = f"首次进入课题 [{day}, {day + ONE_DAY}) UTC" if arrival == "period" else "所选范围内累计"
+    scope_topic = topic["name"] if topic else ("主题 A" if store.topic_id == 1 else "主题 B")
+    scope_version = "历史累计" if history else f"当前版本 {revision}".strip()
+    stats = classification_panel(
+        reporting, literature_type=literature_type, tags=tags, fields=hidden("topic", store.topic_id) + base_fields,
+        scope=f"{scope_topic} · {scope_version} · {ARRIVALS[arrival]} · {FILTERS[selected]} · {scope_period}",
+        list_url=lambda key: inbox_url(selected, history=history, arrival=arrival, topic_id=store.topic_id,
+                                       literature_type=key, tags=tags))
+    visible = [paper for paper in reporting if literature_type in ("all", paper["literature_type"])]
     rank = {tier: index for index, tier in enumerate(TIERS)}
     visible.sort(key=lambda paper: rank[effective_tier(paper)])
     rows = "".join(article(p, paths.get(p["id"], ()), token, view_fields,
@@ -573,7 +673,9 @@ def page(store, selected, csrf, message="", error=False, interval=0, *, history=
     if rows:
         inbox = f'<ul class="paper-list">{rows}</ul>'
     else:
-        if arrival != "all":
+        if literature_type != "all" or tags:
+            action = "此筛选下暂无文献。"
+        elif arrival != "all":
             action = "此入口和筛选下暂无新增候选。"
         elif counts:
             action = "此筛选下暂无文献。"
@@ -588,7 +690,8 @@ def page(store, selected, csrf, message="", error=False, interval=0, *, history=
         inbox = f'<p class="empty">{action}</p>'
     hint = '<p class="scope-hint">汇总各版本命中。发现路径标明检索版本、来源、种子和方向，筛选决定按文献保留。</p>' if history else ""
     heading = "历次命中" if history else "当前版本命中"
-    refresh = escape(inbox_url(selected, history=history, arrival=arrival, topic_id=store.topic_id))
+    refresh = escape(inbox_url(selected, history=history, arrival=arrival, topic_id=store.topic_id,
+                               literature_type=literature_type, tags=tags))
     schedule = f"定时更新每 {interval:,} 秒检查一次，首次回溯完成后启用。" if interval else "定时更新未启用。"
     tracking_schedule = "定期前向引文已暂停。"
     if tracking_interval and not offline:
@@ -637,6 +740,7 @@ def page(store, selected, csrf, message="", error=False, interval=0, *, history=
         <header class="inbox-heading"><h2 id="inbox-title">{heading}</h2><nav aria-label="筛选状态">{"".join(filters)}</nav></header>
         <nav class="scope-nav" aria-label="新增入口">{"".join(entries)}</nav>
         {hint}
+        {stats}
         {screening}
         {inbox}
       </section>

@@ -9,6 +9,7 @@ from copy import copy
 from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 
+from .classification import TYPES, classification_snapshot, infer, validate_tags
 from .pubmed import BATCH_SIZE, ONE_DAY
 from .triage import TIERS, VERSION, rule_triage, screen, triage_payload
 from .triage_model import InvalidJudgment, ModelUnavailable
@@ -20,10 +21,16 @@ DIRECTIONS = ("backward", "forward")
 TASK_STATES = ("queued", "running", "complete", "empty", "incomplete", "truncated", "failed")
 FINISHED_TASKS = ("complete", "empty", "incomplete", "truncated")
 TRACKING_INTERVAL = 24 * 60 * 60
-SCHEMA_VERSION = 8
+CLASSIFICATION_RULE_SCHEMA = 17
+SCHEMA_VERSION = CLASSIFICATION_RULE_SCHEMA
 TOPIC_IDS = (1, 2)
 DOI_PATTERN = re.compile(r"10\.\d{4,9}/\S+")
 TRIAGE_RECENCY = "r.created_at, r.rowid"
+CLASSIFICATION_FIELDS = """cr.id AS classification_revision,
+    coalesce(cr.literature_type,work.automatic_type) AS literature_type,
+    coalesce(cr.tags,work.automatic_tags) AS tags"""
+CLASSIFICATION_JOIN = """LEFT JOIN classification_revision AS cr ON cr.id=(
+    SELECT id FROM classification_revision WHERE work_id=work.id ORDER BY id DESC LIMIT 1)"""
 
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS topic (
@@ -209,6 +216,14 @@ SCHEMA = (
         created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     )""",
     """CREATE INDEX IF NOT EXISTS triage_revision_by_work ON triage_revision(work_id, active)""",
+    f"""CREATE TABLE IF NOT EXISTS classification_revision (
+        id INTEGER PRIMARY KEY,
+        work_id INTEGER NOT NULL REFERENCES work,
+        origin_id INTEGER NOT NULL,
+        literature_type TEXT NOT NULL CHECK (literature_type IN {tuple(TYPES)}),
+        tags TEXT NOT NULL
+    )""",
+    """CREATE INDEX IF NOT EXISTS classification_revision_by_work ON classification_revision(work_id,id)""",
     """CREATE TABLE IF NOT EXISTS triage_result (
         work_id INTEGER NOT NULL REFERENCES work,
         version INTEGER NOT NULL REFERENCES topic,
@@ -332,6 +347,12 @@ def normalize_doi(value):
     return text if DOI_PATTERN.fullmatch(text) else None
 
 
+def classified_work(row):
+    paper = dict(row)
+    paper["tags"] = tuple(json.loads(paper["tags"]))
+    return paper
+
+
 def bucket_for(text, start, end):
     """Classify a verifiable publication date against an inclusive window."""
     try:
@@ -398,8 +419,6 @@ class Store:
                 db.execute(statement)
             if legacy:
                 cls._migrate_legacy(db)
-            if "doi" not in {row["name"] for row in db.execute("PRAGMA table_info(staging)")}:
-                db.execute("ALTER TABLE staging ADD COLUMN doi TEXT")
             work_columns = {row["name"] for row in db.execute("PRAGMA table_info(work)")}
             if "reading_conflict" not in work_columns:
                 db.execute("ALTER TABLE work ADD COLUMN reading_conflict INTEGER NOT NULL DEFAULT 0")
@@ -409,9 +428,14 @@ class Store:
                 db.execute(f"""UPDATE work SET first_observation_unknown=1
                                WHERE created_at='' OR {OBSERVATION_FROM_PATHS} IS NULL""")
             additions = {
+                "staging": {"doi": "TEXT", "publication_types": "TEXT NOT NULL DEFAULT '[]'"},
                 "topic": {"topic_id": "INTEGER NOT NULL DEFAULT 1 CHECK (topic_id IN (1, 2))"},
                 "work": {"first_topic_run": "INTEGER REFERENCES run",
-                         "first_tracking_run": "INTEGER REFERENCES citation_run"},
+                         "first_tracking_run": "INTEGER REFERENCES citation_run",
+                         "automatic_type": "TEXT NOT NULL DEFAULT 'unclassified' "
+                                           f"CHECK (automatic_type IN {tuple(TYPES)})",
+                         "automatic_tags": "TEXT NOT NULL DEFAULT '[]'",
+                         "publication_types": "TEXT NOT NULL DEFAULT '[]'"},
                 "reading_event": {"topic_id": "INTEGER NOT NULL DEFAULT 1 CHECK (topic_id IN (1, 2))"},
                 "citation_run": {"scheduled_at": "TEXT", "started_at": "TEXT"},
                 "citation_task": {"tracking_reason": "TEXT NOT NULL DEFAULT ''"},
@@ -427,6 +451,12 @@ class Store:
                 db.execute("DROP TABLE citation_schedule_legacy")
             if not had_memberships or "topic_id" not in topic_columns:
                 db.execute("INSERT OR IGNORE INTO topic_work " + LEGACY_MEMBERSHIPS)
+            if version < CLASSIFICATION_RULE_SCHEMA:
+                db.executemany("UPDATE work SET automatic_type=?,automatic_tags=? WHERE id=?", (
+                    (*cls._classification_values(title, identity, types), work_id)
+                    for work_id, title, identity, types in db.execute(
+                        "SELECT id,title,identity,publication_types FROM work")
+                ))
             db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
 
     @staticmethod
@@ -642,9 +672,12 @@ class Store:
 
     def stage(self, run_id, offset, papers, sha):
         with self.connection(write=True) as db:
-            db.executemany("INSERT INTO staging(run_id,pmid,title,date,sort_date,journal,doi) VALUES (?,?,?,?,?,?,?)", (
-                (run_id, p.pmid, p.title, p.date, p.sort_date, p.journal, normalize_doi(p.doi)) for p in papers
-            ))
+            db.executemany(
+                """INSERT INTO staging(run_id,pmid,title,date,sort_date,journal,doi,publication_types)
+                   VALUES (?,?,?,?,?,?,?,?)""",
+                ((run_id, p.pmid, p.title, p.date, p.sort_date, p.journal,
+                  normalize_doi(p.doi), json.dumps(p.publication_types)) for p in papers),
+            )
             db.execute("INSERT INTO batch VALUES (?,?,?)", (run_id, offset, sha))
             db.execute("UPDATE run SET next_offset=? WHERE id=?", (offset + len(papers), run_id))
 
@@ -660,13 +693,15 @@ class Store:
                WHERE identifier.kind=? AND identifier.value=?""", (kind, value),
         ).fetchone()
 
-    def _new_work(self, db, record):
+    def _new_work(self, db, record, *, publication_types="[]"):
+        classification = self._classification_values(record.title, "resolved", publication_types)
         work_id = db.execute(
-            """INSERT INTO work(id,title,date,date_basis,sort_date,journal,url)
+            """INSERT INTO work(id,title,date,date_basis,sort_date,journal,url,
+                                publication_types,automatic_type,automatic_tags)
                VALUES ((SELECT coalesce(max(id),0)+1 FROM
-                   (SELECT id FROM work UNION ALL SELECT old_id AS id FROM work_alias)),?,?,?,?,?,?)""",
+                   (SELECT id FROM work UNION ALL SELECT old_id AS id FROM work_alias)),?,?,?,?,?,?,?,?,?)""",
             (record.title, record.date, record.date_basis, record.sort_date,
-             record.journal, record.url),
+             record.journal, record.url, publication_types, *classification),
         ).lastrowid
         for kind, value in (("pmid", record.pmid), ("doi", record.doi),
                             ("source", self._source_value(record))):
@@ -687,11 +722,35 @@ class Store:
         sort_date = work["sort_date"]
         if len(date_value) == 10:
             sort_date = date_value
+        title = work["title"] or record.title
+        classification = Store._classification_values(title, work["identity"], work["publication_types"])
         db.execute(
-            """UPDATE work SET title=?,date=?,date_basis=?,sort_date=?,journal=?,url=? WHERE id=?""",
-            (work["title"] or record.title, date_value, basis, sort_date,
-             work["journal"] or record.journal, work["url"] or record.url, work["id"]),
+            """UPDATE work SET title=?,date=?,date_basis=?,sort_date=?,journal=?,url=?,
+                               automatic_type=?,automatic_tags=? WHERE id=?""",
+            (title, date_value, basis, sort_date, work["journal"] or record.journal,
+             work["url"] or record.url, *classification, work["id"]),
         )
+
+    @staticmethod
+    def _classification_values(title, identity, publication_types="[]"):
+        kind, tags = infer(title, identity, json.loads(publication_types))
+        return kind, json.dumps(tags)
+
+    @classmethod
+    def apply_publication_types(cls, db, records):
+        """Apply publication types by exact PMID in the caller's write transaction."""
+        updated = 0
+        for pmid, types in records.items():
+            work = cls._find_work(db, "pmid", pmid)
+            if work is None:
+                raise ValueError(f"Publication-type import cannot find PMID {pmid}.")
+            encoded = json.dumps(types)
+            kind, tags = cls._classification_values(work["title"], work["identity"], encoded)
+            if (encoded, kind, tags) != (work["publication_types"], work["automatic_type"], work["automatic_tags"]):
+                db.execute("""UPDATE work SET publication_types=?,automatic_type=?,automatic_tags=?
+                              WHERE id=?""", (encoded, kind, tags, work["id"]))
+                updated += 1
+        return {"matched": len(records), "updated": updated}
 
     @staticmethod
     def _attach(db, topic_id, work_id, *, topic_run=None, tracking_run=None):
@@ -759,6 +818,7 @@ class Store:
         for table in ("reading_event", "triage_revision", "triage_result"):
             db.execute(f"UPDATE OR IGNORE {table} SET work_id=? WHERE work_id=?", (target_id, other_id))
             db.execute(f"DELETE FROM {table} WHERE work_id=?", (other_id,))
+        db.execute("UPDATE classification_revision SET work_id=? WHERE work_id=?", (target_id, other_id))
         Store._merge_zotero(db, target_id, other_id)
         db.execute("UPDATE work_alias SET work_id=? WHERE work_id=?", (target_id, other_id))
         db.execute("INSERT INTO work_alias VALUES (?,?)", (other_id, target_id))
@@ -770,22 +830,28 @@ class Store:
         if other["date"] and (not date_value or (len(other["date"]) == 10 and len(date_value) != 10)):
             date_value, date_basis = other["date"], other["date_basis"]
             sort_date = other["sort_date"] or date_value
-        db.execute(
-            """UPDATE work SET title=?,date=?,date_basis=?,sort_date=?,journal=?,url=? WHERE id=?""",
-            (target["title"] or other["title"], date_value, date_basis, sort_date,
-             target["journal"] or other["journal"], target["url"] or other["url"], target_id),
-        )
         note = target["identity_note"]
         if other["identity"] == "review" and other["identity_note"]:
             note = (note + " " if note else "") + other["identity_note"]
-        db.execute("UPDATE work SET identity=?,identity_note=? WHERE id=?",
-                   ("review" if other["identity"] == "review" else target["identity"], note, target_id))
+        identity = "review" if other["identity"] == "review" else target["identity"]
+        title = target["title"] or other["title"]
+        # Only a PMID match can supply publication types. Compatible works
+        # have at most one PMID between them, so only one can carry evidence.
+        types = target["publication_types"] if other["publication_types"] == "[]" else other["publication_types"]
+        classification = Store._classification_values(title, identity, types)
+        db.execute(
+            """UPDATE work SET title=?,date=?,date_basis=?,sort_date=?,journal=?,url=?,
+                               identity=?,identity_note=?,publication_types=?,automatic_type=?,automatic_tags=?
+               WHERE id=?""",
+            (title, date_value, date_basis, sort_date, target["journal"] or other["journal"],
+             target["url"] or other["url"], identity, note, types, *classification, target_id),
+        )
         for column, key in (("work_a", other_id), ("work_b", other_id)):
             db.execute(f"UPDATE OR IGNORE identity_conflict SET {column}=? WHERE {column}=?", (target_id, other_id))
         db.execute("DELETE FROM identity_conflict WHERE work_a=? OR work_b=?", (other_id, other_id))
         db.execute("DELETE FROM work WHERE id=?", (other_id,))
 
-    def _resolve(self, db, record, run_id=None):
+    def _resolve(self, db, record, run_id=None, *, publication_types="[]"):
         """Return the work IDs reached by this record and whether a work was created."""
         source_value = self._source_value(record)
         candidates = []
@@ -795,7 +861,7 @@ class Store:
                 if work and work["id"] not in [candidate["id"] for candidate in candidates]:
                     candidates.append(work)
         if not candidates:
-            work_id = self._new_work(db, record)
+            work_id = self._new_work(db, record, publication_types=publication_types)
             return [work_id], True
 
         pmids, dois = set(), set()
@@ -827,7 +893,8 @@ class Store:
                 )
             for candidate in candidates:
                 db.execute(
-                    "UPDATE work SET identity='review', identity_note=? WHERE id=?",
+                    """UPDATE work SET identity='review', identity_note=?,
+                                       automatic_type='unclassified', automatic_tags='[]' WHERE id=?""",
                     (detail, candidate["id"]),
                 )
             if source_value and not db.execute("SELECT 1 FROM identifier WHERE kind='source' AND value=?",
@@ -870,29 +937,37 @@ class Store:
                 basis = "pubmed:pubdate"
                 record = SimpleNamespace(**{**dict(row), "source": "pubmed", "source_key": None,
                                             "date_basis": basis, "url": PUBMED_URL.format(row["pmid"])})
-                linked, _ = self._resolve(db, record)
+                types = row["publication_types"]
+                linked, _ = self._resolve(db, record, publication_types=types)
                 work = self._find_work(db, "pmid", row["pmid"])
                 if work is None:
                     # The DOI pointed to a work with another PMID. Preserve the
                     # search hit under its own PMID and expose the conflicting IDs.
                     note, = db.execute("SELECT identity_note FROM work WHERE id=?", (linked[0],)).fetchone()
                     record.doi = None
-                    work_id = self._new_work(db, record)
-                    db.execute("UPDATE work SET identity='review',identity_note=? WHERE id=?", (note, work_id))
+                    work_id = self._new_work(db, record, publication_types=types)
+                    db.execute("""UPDATE work SET identity='review',identity_note=?,
+                                                  automatic_type='unclassified',automatic_tags='[]' WHERE id=?""",
+                               (note, work_id))
                 else:
                     work_id = work["id"]
-                    if (work["title"], work["date"], work["sort_date"], work["journal"]) != (
-                            row["title"], row["date"], row["sort_date"], row["journal"]):
+                    if types == "[]":
+                        # Older staged batches and summaries without evidence preserve stored types.
+                        types = work["publication_types"]
+                    fields = ("title", "date", "sort_date", "journal")
+                    if (types != work["publication_types"]
+                            or any(work[field] != row[field] for field in fields)):
                         changed += 1
                         date_value, date_basis = row["date"], basis
                         if len(work["date"]) == 10 and len(row["date"]) != 10:
                             date_value, date_basis = work["date"], work["date_basis"]
+                        classification = self._classification_values(row["title"], work["identity"], types)
                         db.execute(
                             """UPDATE work SET title=?,date=?,sort_date=?,journal=?,date_basis=?,
-                               url=? WHERE id=?""",
+                               url=?,publication_types=?,automatic_type=?,automatic_tags=? WHERE id=?""",
                             (row["title"], date_value, work["sort_date"] if date_basis != basis else row["sort_date"],
                              row["journal"], date_basis,
-                             PUBMED_URL.format(row["pmid"]), work_id),
+                             PUBMED_URL.format(row["pmid"]), types, *classification, work_id),
                         )
                 self._attach(db, job["topic_id"], work_id, topic_run=run_id)
                 db.execute("INSERT OR IGNORE INTO discovery(run_id,work_id) VALUES (?,?)", (run_id, work_id))
@@ -1025,6 +1100,28 @@ class Store:
                     "INSERT INTO triage_revision(work_id,origin_id,version,tier,reason) VALUES (?,?,?,?,?)",
                     (work["id"], int(work_id), version, tier, reason),
                 )
+
+    def revise_classification(self, work_id, literature_type, tags, *, expected_snapshot, catalog=False):
+        if literature_type not in TYPES:
+            raise ValueError("无效的文献一级类型。")
+        tags = validate_tags(tags)
+        work_id = int(work_id)
+        if not 0 < work_id < 2**63:
+            raise ValueError("找不到这篇文献。")
+        with self.connection(write=True) as db:
+            work = self._work(db, work_id)
+            if not catalog:
+                self._membership(db, work["id"])
+            current = classified_work(db.execute(
+                f"SELECT {CLASSIFICATION_FIELDS} FROM work {CLASSIFICATION_JOIN} WHERE work.id=?", (work["id"],)
+            ).fetchone())
+            if current["classification_revision"] and (current["literature_type"], current["tags"]) == (
+                    literature_type, tags):
+                return
+            if work_id != work["id"] or expected_snapshot != classification_snapshot(current):
+                raise ValueError("文献分类已在其他页面更新或书目已归并，请重新打开后保存。")
+            db.execute("""INSERT INTO classification_revision(work_id,origin_id,literature_type,tags)
+                          VALUES (?,?,?,?)""", (work["id"], work_id, literature_type, json.dumps(tags)))
 
     def _active_citation_run(self, db, *, scheduled=None):
         return db.execute(
@@ -1458,11 +1555,19 @@ class Store:
 
     def catalog(self):
         with self.connection() as db:
-            return db.execute("""SELECT work.id,title,topic_id,
+            rows = db.execute(f"""SELECT work.id,title,topic_id,{CLASSIFICATION_FIELDS},
                                         (SELECT value FROM identifier WHERE work_id=work.id AND kind='pmid') AS pmid,
                                         (SELECT value FROM identifier WHERE work_id=work.id AND kind='doi') AS doi
-                                 FROM work LEFT JOIN topic_work ON work.id=work_id
+                                 FROM work LEFT JOIN topic_work ON work.id=topic_work.work_id
+                                 {CLASSIFICATION_JOIN}
                                  ORDER BY work.id DESC,topic_id""").fetchall()
+            works = {}
+            for row in rows:
+                if row["id"] not in works:
+                    works[row["id"]] = dict(classified_work(row), topics=[])
+                if row["topic_id"] is not None:
+                    works[row["id"]]["topics"].append(row["topic_id"])
+            return list(works.values())
 
     def view(self, decision, *, history=False, model_version=None, zotero_library=None):
         self.refresh_triage(history=history)
@@ -1475,6 +1580,7 @@ class Store:
                    SELECT tw.decision, tw.reading_conflict, tw.first_topic_run, tw.first_tracking_run,
                           work.id,work.title,work.date,work.date_basis,work.sort_date,work.journal,work.url,
                           work.identity,work.identity_note,work.created_at,
+                          {CLASSIFICATION_FIELDS},
                           (SELECT value FROM identifier WHERE work_id=work.id AND kind='pmid') AS pmid,
                           (SELECT value FROM identifier WHERE work_id=work.id AND kind='doi') AS doi,
                           (SELECT value FROM identifier WHERE work_id=work.id AND kind='source') AS source_key,
@@ -1484,6 +1590,7 @@ class Store:
                           EXISTS (SELECT 1 FROM topic_work included WHERE included.work_id=work.id
                                   AND included.decision='included' AND NOT included.reading_conflict) AS shared_included
                    FROM topic_work tw JOIN work ON work.id=tw.work_id
+                   {CLASSIFICATION_JOIN}
                    LEFT JOIN observed ON observed.topic_id=tw.topic_id AND observed.work_id=tw.work_id
                    LEFT JOIN run first_topic ON first_topic.id=tw.first_topic_run
                    LEFT JOIN citation_run first_tracking ON first_tracking.id=tw.first_tracking_run
@@ -1545,7 +1652,7 @@ class Store:
             papers = []
             screening = self._triage_for_view(db, active_version, model_version)
             for row in rows:
-                paper = dict(row)
+                paper = classified_work(row)
                 if zotero_library:
                     paper["zotero"] = zotero.get(row["id"])
                 if row["first_topic_version"] is not None and (history or row["first_topic_version"] == version):

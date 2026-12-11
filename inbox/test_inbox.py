@@ -5,17 +5,25 @@ import subprocess
 import sys
 import unittest
 from datetime import UTC, date, datetime
+from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
 from time import monotonic, sleep
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 from .demo import DEMO
 from research.m0.collection.verify import IncompleteWindow
 
+from .classification import classification_snapshot
+from .maintenance import apply_publication_types
 from .pubmed import BATCH_SIZE, MAX_HITS, ONE_DAY, PAGE_SIZE, PubMed
 from .store import Store
+from .test_classification import (
+    CHINESE_CONSENSUS_INTERPRETATION, CHINESE_CONSENSUS_WITH_BASIS, ENGLISH_CONSENSUS_WITH_BASIS, GUIDELINE_ADHERENCE,
+    HUMAN_TRIAL_WITH_CONDITION, MOUSE_TRIAL_WITH_HUMAN_BACKGROUND,
+)
 from .web import page
 from .worker import Worker, collect
 
@@ -26,6 +34,7 @@ class Provider(PubMed):
         self.ids = [str(900_000_000 + i) for i in range(size)]
         self.calls = []
         self.title_prefix = "Synthetic article"
+        self.publication_types = {}
         self.count = size
 
     def request(self, endpoint, params):
@@ -35,7 +44,8 @@ class Provider(PubMed):
         ids = params["id"].split(",")
         return {"result": {"uids": ids, **{
             pmid: {"uid": pmid, "title": f"{self.title_prefix} {pmid}", "pubdate": "2025",
-                   "sortpubdate": "2025/01/01 00:00", "source": "Fixture"} for pmid in ids
+                   "sortpubdate": "2025/01/01 00:00", "source": "Fixture",
+                   **self.publication_types.get(pmid, {})} for pmid in ids
         }}}, "summary-sha"
 
 
@@ -103,6 +113,140 @@ class InboxTest(unittest.TestCase):
         with self.store.connection() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM discovery").fetchone()[0], 4)
 
+    def test_incremental_worker_uses_existing_summaries_for_shared_classification(self):
+        other = self.store.for_topic(2)
+        other.save(dict(DEMO, name="Fixture B"))
+        for topic in (self.store, other):
+            topic.enqueue("backfill")
+            collect(self.store, Provider(0), self.store.claim())
+
+        provider = Provider(14)
+        (review, imported, updated, unknown, trial, statement, guideline_review, human, mouse, adherence,
+         human_with_condition, chinese, english, interpretation) = provider.ids
+        titles = {
+            trial: "Canine osteoarthritis: a randomized clinical trial",
+            statement: "基于系统综述的专家共识",
+            guideline_review: "A systematic review of clinical practice guidelines",
+            human: "From mouse models to a randomized controlled trial in older adults",
+            mouse: MOUSE_TRIAL_WITH_HUMAN_BACKGROUND,
+            adherence: GUIDELINE_ADHERENCE,
+            human_with_condition: HUMAN_TRIAL_WITH_CONDITION,
+            chinese: CHINESE_CONSENSUS_WITH_BASIS,
+            english: ENGLISH_CONSENSUS_WITH_BASIS,
+            interpretation: CHINESE_CONSENSUS_INTERPRETATION,
+        }
+        new_types = {
+            trial: ["Randomized Controlled Trial", "Clinical Trial, Veterinary"],
+            statement: ["Review", "Consensus Development Conference"],
+            guideline_review: ["Review", "Practice Guideline"],
+            adherence: ["Systematic Review", "Meta-Analysis"],
+            chinese: ["Review"],
+            english: ["Review"],
+            interpretation: ["Review"],
+        }
+        client = PubMed()
+        client.contact = None
+        client.min_interval = 0
+
+        def increment(topic, today):
+            run_id = topic.enqueue("incremental", today=today, manual=True)
+            worker = Worker(self.store, client, interval=0, tracking_interval=0)
+            provider.calls.clear()
+
+            def replay(request, *, timeout):
+                url = urlsplit(request.full_url)
+                params = {key: values[0] for key, values in parse_qs(url.query).items()}
+                endpoint = url.path.rsplit("/", 1)[-1]
+                payload, _ = provider.request(endpoint, params)
+                if endpoint == "esummary.fcgi":
+                    for pmid, title in titles.items():
+                        payload["result"][pmid]["title"] = title
+                return BytesIO(json.dumps(payload).encode())
+
+            with patch.object(client.opener, "open", side_effect=replay) as requests, \
+                    patch.object(worker.wake, "wait", side_effect=lambda _: worker.stop.set()):
+                worker.run()
+            self.assertEqual(requests.call_count, 2)
+            (search, search_params), (summary, summary_params) = provider.calls
+            self.assertEqual((search, summary), ("esearch.fcgi", "esummary.fcgi"))
+            self.assertIn("[crdt]", search_params["term"])
+            self.assertIn("[mdat]", search_params["term"])
+            self.assertEqual((summary_params["id"], summary_params["version"]),
+                             (",".join(provider.ids), "2.0"))
+            with topic.connection() as db:
+                run = db.execute("SELECT state,new_count,changed_count FROM run WHERE id=?", (run_id,)).fetchone()
+                self.assertEqual(run["state"], "complete")
+                self.assertEqual(db.execute("SELECT count(*) FROM discovery WHERE run_id=?", (run_id,)).fetchone()[0],
+                                 len(provider.ids))
+            return run["new_count"], run["changed_count"]
+
+        provider.publication_types = {
+            review: {"pubtype": [" Review ", "Journal Article", "REVIEW"]},
+            updated: {"pubtype": []},
+            **{pmid: {"pubtype": types} for pmid, types in new_types.items()},
+        }
+        self.assertEqual(increment(self.store, date(2030, 1, 1)), (len(provider.ids), 0))
+        ids = {pmid: self.store.work_id(pmid) for pmid in provider.ids}
+        before = {row["id"]: row for row in self.store.catalog()}
+        expected_types = {unknown: "unclassified", trial: "unclassified", statement: "consensus",
+                          guideline_review: "synthesis", human: "clinical", mouse: "unclassified",
+                          adherence: "synthesis", human_with_condition: "clinical",
+                          chinese: "consensus", english: "consensus", interpretation: "synthesis"}
+        self.assertEqual({pmid: before[wid]["literature_type"] for pmid, wid in ids.items()},
+                         expected_types | {review: "synthesis", imported: "unclassified", updated: "unclassified"})
+        self.store.revise_classification(
+            ids[review], "resource", ("clinical",), expected_snapshot=classification_snapshot(before[ids[review]]),
+        )
+        self.store.decide(ids[review], "included")
+        metadata = self.path.with_name("fixture-types.json")
+        metadata.write_text(json.dumps([{"pmid": imported, "publication_types": ["Review"]}]), encoding="utf-8")
+        self.assertEqual(apply_publication_types(self.path, metadata), {"matched": 1, "updated": 1})
+
+        provider.publication_types = {imported: {"pubtype": []}, updated: {"pubtype": ["Review"]}}
+        self.assertEqual(increment(other, date(2030, 1, 1)), (len(provider.ids), 1))
+        other.decide(ids[review], "skipped")
+        self.assertEqual(increment(other, date(2030, 1, 2)), (0, 0))
+
+        reopened = Store(self.path)
+        other = reopened.for_topic(2)
+        expected_types.update({review: "resource", imported: "synthesis", updated: "synthesis"})
+        expected = {ids[pmid]: kind for pmid, kind in expected_types.items()}
+        for papers in (reopened.catalog(), reopened.view("all", history=True)[2],
+                       other.view("all", history=True)[2]):
+            self.assertEqual(len(papers), len(provider.ids))
+            by_id = {row["id"]: row for row in papers}
+            self.assertEqual({work: row["literature_type"] for work, row in by_id.items()}, expected)
+            for pmid, tags in ((review, ("clinical",)), (trial, ("animal", "rct")),
+                               (human, ("clinical", "animal", "rct")), (mouse, ("animal", "rct")),
+                               (adherence, ("clinical", "meta_analysis")), (human_with_condition, ("clinical", "rct")),
+                               (chinese, ()), (english, ()), (interpretation, ())):
+                self.assertEqual(by_id[ids[pmid]]["tags"], tags)
+        self.assertEqual(reopened.view("all", history=True)[1], {"included": 1, "pending": len(provider.ids) - 1})
+        self.assertEqual(other.view("all", history=True)[1], {"skipped": 1, "pending": len(provider.ids) - 1})
+        metadata.write_text(json.dumps([
+            {"pmid": pmid, "publication_types": new_types.get(pmid, [])} for pmid in (*new_types, human_with_condition)
+        ]), encoding="utf-8")
+        self.assertEqual(apply_publication_types(self.path, metadata), {"matched": 8, "updated": 0})
+        with reopened.connection() as db:
+            observed = {row["id"]: (json.loads(row["publication_types"]), row["automatic_type"])
+                        for row in db.execute("SELECT id,publication_types,automatic_type FROM work")}
+        self.assertEqual(observed, {
+            ids[review]: (["journal article", "review"], "synthesis"),
+            ids[imported]: (["review"], "synthesis"),
+            ids[updated]: (["review"], "synthesis"),
+            ids[unknown]: ([], "unclassified"),
+            ids[trial]: (["clinical trial, veterinary", "randomized controlled trial"], "unclassified"),
+            ids[statement]: (["consensus development conference", "review"], "consensus"),
+            ids[guideline_review]: (["practice guideline", "review"], "synthesis"),
+            ids[human]: ([], "clinical"),
+            ids[mouse]: ([], "unclassified"),
+            ids[adherence]: (["meta-analysis", "systematic review"], "synthesis"),
+            ids[human_with_condition]: ([], "clinical"),
+            ids[chinese]: (["review"], "consensus"),
+            ids[english]: (["review"], "consensus"),
+            ids[interpretation]: (["review"], "synthesis"),
+        })
+
     def test_process_death_resumes_committed_batch_and_keeps_config(self):
         run_id = self.store.enqueue("backfill")
         # Kill the process just after the first batch commits, before publication.
@@ -114,7 +258,9 @@ def stage_then_exit(*args):
     stage(*args)
     os._exit(73)
 store.stage = stage_then_exit
-collect(store, Provider(BATCH_SIZE + 1), store.claim())
+provider = Provider(BATCH_SIZE + 1)
+provider.publication_types = {provider.ids[0]: {"pubtype": ["Review"]}}
+collect(store, provider, store.claim())
 """
         result = subprocess.run([sys.executable, "-c", code, str(self.path)], timeout=10)
         self.assertEqual(result.returncode, 73)
@@ -130,6 +276,7 @@ collect(store, Provider(BATCH_SIZE + 1), store.claim())
         self.assertEqual(provider.calls, [("esummary.fcgi", {"id": provider.ids[-1], "version": "2.0"})])
         topic, _, papers, runs, _, collected = self.store.view("all", history=True)
         self.assertEqual((topic["version"], runs[0]["version"], len(papers)), (2, 1, BATCH_SIZE + 1))
+        self.assertEqual(next(p for p in papers if p["pmid"] == provider.ids[0])["literature_type"], "synthesis")
         self.assertFalse(collected)
         self.assertEqual(self.store.view("all")[2], [])
 

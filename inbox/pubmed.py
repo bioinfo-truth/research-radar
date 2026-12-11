@@ -14,6 +14,8 @@ from research.m0.collection.verify import (
     IncompleteWindow, NoRedirects, check, digest, parse_page, retry_after,
 )
 
+from .classification import normalize_publication_types
+
 BASE = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/"
 MAX_HITS = 500          # one request for a small window; kept for callers that bound a window
 PAGE_SIZE = 1_000       # page size when a window needs paging
@@ -30,6 +32,7 @@ class Paper:
     sort_date: str
     journal: str
     doi: str | None = None
+    publication_types: tuple[str, ...] = ()
 
 
 class PubMed:
@@ -160,7 +163,12 @@ class PubMed:
                 doi = next((item["value"] for item in article_ids
                             if isinstance(item, dict) and item.get("idtype") == "doi"
                             and isinstance(item.get("value"), str)), None) if isinstance(article_ids, list) else None
-                papers.append(Paper(pmid, title, published, sort_date[:10], journal, doi))
+                types = row.get("pubtype")
+                publication_types = (
+                    normalize_publication_types(types)
+                    if isinstance(types, list) and all(isinstance(value, str) for value in types) else ()
+                )
+                papers.append(Paper(pmid, title, published, sort_date[:10], journal, doi, publication_types))
             return papers, sha
         except (KeyError, TypeError, ValueError, AttributeError) as error:
             raise IncompleteWindow("PubMed 返回了无效书目") from error

@@ -26,6 +26,7 @@ from .demo import DEMO
 from .maintenance import copy_database, reconcile
 from .store import Store
 from .test_citations import FakeCitations, record
+from .test_classification import form_snapshot
 from .test_inbox import Provider
 from .worker import Worker, collect, collect_citations
 from .zotero import FREE_TAG, FreePDF, IdentityReview, ZoteroSync, pdf_role
@@ -447,9 +448,16 @@ class ZoteroTest(unittest.TestCase):
             self.assertEqual(get(path).count('<li class="paper">'), count, path)
         self.assertEqual(get("/catalog").count('<li class="paper">'), 1)
         self.assertIn("主题 A</a> · <a", get("/catalog"))
+        snapshot = form_snapshot(get("/?topic=2&scope=history"), self.work_id)
+        post("/classification", literature_type="technology", literature_tag="in_vitro",
+             classification_snapshot=snapshot)
         post("/triage", version=b_version, tier="background", reason="Synthetic B decision")
         self.assertIn('class="decision pending"', post("/decision", decision="pending"))
         self.assertNotIn("Synthetic B decision", get("/?scope=history&filter=included"))
+        for query in ("scope=history&filter=included", "topic=2&scope=history&filter=pending"):
+            html = get(f"/?{query}&type=technology&tag=in_vitro")
+            self.assertIn("技术与工程 · 体外实验（人工修订）", html)
+            self.assertIn(f'href="/fulltext/{self.work_id}"', html)
         with self.browser.open(base + f"/fulltext/{self.work_id}", timeout=3) as response:
             self.assertEqual(response.read(), PDF)
         self.assertEqual(self.state(), before)

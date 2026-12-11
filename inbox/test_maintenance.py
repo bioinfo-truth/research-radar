@@ -734,7 +734,7 @@ class MaintenanceTest(unittest.TestCase):
             history = self.get(url_port, "/?scope=history")
             pathless = next(row for row in history.split('<li class="paper">') if "PMID 900300061" in row)
             self.assertIn("发现路径待核", pathless)
-            self.assertIn("首次观察 未知", pathless)
+            self.assertIn("首次入题 未知", pathless)
 
         baseline = self.cli("status", self.source)
         self.assertEqual(baseline["tracking"], dict(original["tracking"], seed_marking_supported=True,

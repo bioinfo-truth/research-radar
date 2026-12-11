@@ -116,7 +116,7 @@ class TrackingTest(unittest.TestCase):
         topic_html = page(self.store, "all", "test", arrival="topic")
         self.assertEqual(tracking_html.count('<li class="paper">'), 1)
         self.assertIn("发表日期 2010-01-02", tracking_html)
-        self.assertIn("首次观察", tracking_html)
+        self.assertIn("首次入题", tracking_html)
         self.assertIn("另有 3 条发现路径", tracking_html)
         self.assertNotIn(f"PMID {existing}", tracking_html)
         self.assertIn(f"PMID {existing}", topic_html)
@@ -354,8 +354,8 @@ class TrackingTest(unittest.TestCase):
             db.execute("DELETE FROM discovery WHERE work_id=?", (unknown_id,))
             db.execute("INSERT INTO discovery VALUES (?,?)", (run_id, unknown_id))
         html = page(replay, "all", "test")
-        self.assertIn("首次观察 2026-01-02 05:37:05 UTC", html)
-        self.assertIn("首次观察 未知", html)
+        self.assertIn("首次入题 2026-01-02 05:37:05 UTC", html)
+        self.assertIn("首次入题 未知", html)
         self.assertNotIn("14:40:00", html)
         self.assertIn("发表日期 2025", html)
         provider.ids, provider.count = [unknown, "900001001"], 2
@@ -379,7 +379,7 @@ class TrackingTest(unittest.TestCase):
         self.store = Store(path)
         work_id = self.store.work_id(topic_only)
         self.assertEqual(self.store.view("all")[2], [])
-        self.assertIn("首次观察 未知", page(self.store, "all", "test", history=True))
+        self.assertIn("首次入题 未知", page(self.store, "all", "test", history=True))
         import_search(Store(self.path), self.store)
 
         results = {}
@@ -400,7 +400,7 @@ class TrackingTest(unittest.TestCase):
                     self.assertEqual([row["kind"] for row in paths[old["id"]]], ["pubmed"])
                     self.assertEqual((new["first_observed_at"], new["arrival"]),
                                      (runs[0]["finished_at"], "topic"))
-                    self.assertIn("首次观察 未知", page(self.store, "all", "test", history=history))
+                    self.assertIn("首次入题 未知", page(self.store, "all", "test", history=history))
                 results[pmid] = {"first_observed_at": old["first_observed_at"], "decision": old["decision"],
                                  "path_kinds": [row["kind"] for row in paths[old["id"]]]}
         self.assertEqual(Store(path).work_id(topic_only), work_id)

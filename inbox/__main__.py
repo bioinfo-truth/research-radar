@@ -82,12 +82,13 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def render(self, view, message="", error=False, *, history=False, arrival="all", topic_id=1,
-               literature_type="all", tags=()):
+               literature_type="all", tags=(), citation_detail=None):
         worker = self.server.worker
         body = page(self.server.store.for_topic(topic_id), view, self.server.token, message, error, worker.interval,
                     history=history, model_version=worker.model.version if worker.model else None,
                     offline=worker.offline, tracking_interval=worker.tracking_interval, arrival=arrival,
-                    zotero=self.server.zotero, literature_type=literature_type, tags=tags)
+                    zotero=self.server.zotero, literature_type=literature_type, tags=tags,
+                    citation_detail=citation_detail)
         self.send_content(body.encode(), "text/html; charset=utf-8", 400 if error else 200)
 
     def render_catalog(self, message="", error=False, **classification):
@@ -160,9 +161,14 @@ class Handler(BaseHTTPRequestHandler):
             if topic not in (["1"], ["2"]):
                 self.send_error(404)
                 return
+            detail = params.get("citation_run")
+            if detail and (len(detail) != 1 or not re.fullmatch(r"[1-9][0-9]{0,18}", detail[0])):
+                self.send_error(400)
+                return
             self.render(selected(params.get("filter", ["all"])[0]), message,
-                        history=params.get("scope") == ["history"],
+                        history=bool(detail) or params.get("scope") == ["history"],
                         arrival=arrival_filter(params.get("arrival", ["all"])[0]), topic_id=int(topic[0]),
+                        citation_detail=int(detail[0]) if detail else None,
                         **classification)
         elif (item := re.fullmatch(r"/zotero-item/([1-9][0-9]{0,18})", url.path)):
             try:

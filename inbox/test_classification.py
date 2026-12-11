@@ -19,6 +19,7 @@ from .classification import TYPES, classification_snapshot, infer
 from .demo import DEMO
 from .maintenance import SCHEMA_VERSION, apply_publication_types, copy_database, reconcile
 from .pubmed import Paper
+from .read_scope import READER_VIEWS
 from .store import Store
 from .test_citations import record
 
@@ -390,6 +391,10 @@ class ClassificationTest(unittest.TestCase):
         self.store.decide(self.meta, "included")
         self.b.decide(self.meta, "skipped")
         with self.store.connection(write=True) as db:
+            # These early schemas predate the reader projection and its work flag.
+            for view in reversed(READER_VIEWS):
+                db.execute(f"DROP VIEW {view}")
+            db.execute("ALTER TABLE work DROP COLUMN reader_merge_review")
             db.execute("DROP TABLE classification_revision")
             db.execute("ALTER TABLE work DROP COLUMN automatic_type")
             db.execute("ALTER TABLE work DROP COLUMN automatic_tags")
@@ -450,6 +455,9 @@ class ClassificationTest(unittest.TestCase):
         publish(self.store, (paper,))
         work = self.store.work_id(paper.pmid)
         with self.store.connection(write=True) as db:
+            for view in reversed(READER_VIEWS):
+                db.execute(f"DROP VIEW {view}")
+            db.execute("ALTER TABLE work DROP COLUMN reader_merge_review")
             db.execute("ALTER TABLE work DROP COLUMN publication_types")
             db.execute("PRAGMA user_version=10")
             db.execute("UPDATE work SET automatic_type='mechanism' WHERE id=?", (work,))

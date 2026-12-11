@@ -162,3 +162,33 @@ test -f inbox/__main__.py && python3 -m unittest discover -v && python3 -m unitt
 进一步隔离的副本完成两条初筛重建及重启、两主题决定回读和复原、60 组下钻及四次全文 HTTP 200。四次均回放获准留存的 15 页附件，摘要一致。公开临床荟萃分析仍可按临床与荟萃分析组合找回。首次真实回放脚本误在 schema 9 查询了较新版本才有的出版类型列，改用该版已有的 PMID 和自动类型后，从新副本完整复跑通过。旧回归的 18 项 HTTP 断言失败、脚本失败及复跑原始记录均留在授权证据目录。
 
 沿用[本轮复验入口](#本轮复验入口)和三个固定历史归档。直接复验四篇冲突书目可运行 `python3 -m unittest -v inbox.test_classification.ClassificationTest.test_conflicting_publication_types_and_title_evidence_in_history`。针对性检查 22 项通过。原样项目检查 134 项中 131 项通过，3 项因缺省归档目录跳过。补齐归档后 134 项全过，M0 采集专项 9 项及差异检查通过。服务运行于回环网络并关闭轮询。浏览器布局、生产、实时采集与正式 Zotero 复取本轮未运行。
+
+## 试验对象与指南综述复验
+
+2026-12-11，Linux x86_64、Python 3.14.4、SQLite 3.46.1。复审 `88a7e892-e055-4ace-9571-6fca1f003e48` 对应输入 `b7973076ef64d5aaba6b2d27dc938a05448a3d42624e46501ad10da586faea16`。将下表两篇合成书目加入原四篇 HTTP 回归，在输入版本上用同一矩阵复现三处历史范围共 30 项失败断言。
+
+| 合成书目或计数 | 输入版本 | Schema 15 复验 |
+| --- | --- | --- |
+| 小鼠 RCT 引用既往成人剂量 | 归临床，进入「临床＋RCT」明细。 | 归待核，仅有动物和 RCT 标签。三处临床计数和「临床＋RCT」明细均仅含实际纳入老年人的 RCT。该人群试验保留小鼠背景所支持的动物标签。明确兽医出版类型的试验仍归待核并保留动物、RCT。 |
+| 老年人指南依从性研究，含 `Systematic Review`、`Meta-Analysis` | 归共识，退出综述下钻。 | 三处综述各含指南系统综述与指南依从性综述，后者可用「临床＋荟萃分析」找回。三处共识仅含原声明。用系统综述作依据的中英文发布声明、只有主题词的指南研究及竞争对象待核另有交叉断言。 |
+| 全局及 A/B 各自的历史统计 | 各 6 篇，5 已分类、1 待核。 | 各 6 篇，4 已分类、2 待核。核对各受影响一级类型下钻、单标签及标签组合的精确书目集合。 |
+
+六篇经离线录入和常规 ESummary 两条路径核对。合成 Worker 连续三轮各发一次模拟 ESearch 和一次 ESummary，外部请求为 0，重放零新增、零更新。Schema 14 合成迁移从两项错误自动值重算，通过逐行对账并从原偏移继续发布已提交批次，验证人工分类、独立主题决定和全文绑定。
+
+七份获准的真实隔离状态分别从 schema 14 升级到 15，逐行对账、完整性及外键检查通过，已存自动和有效类型及标签逐篇一致。再次校验原六篇、66 篇 MED 快照的 SHA-256，分批重新离线录入原六篇及首版待核中的 18 篇，另从基准副本录入全量 66 篇。六篇和 18 篇均归综述，三批分别更新 6、18、66 条，重放更新均为 0。六加十八路径的全局及 A 各 66 篇，29 已分类、37 待核，综述 26。全量路径的全局及 A 各 66 篇，30 已分类、36 待核，已分类分项为临床 2、工程 1、综述 27。B 的唯一书目与 A 共享。迁移与录入核对 300 组统计下钻和 180 组标签筛选。
+
+进一步隔离的副本通过 60 组下钻、两条初筛重建、服务重启、主题决定复原，并保留两条全文绑定。两主题四次全文 HTTP 200，回放获准的 15 页附件且摘要一致。既有公开临床荟萃样例仍命中组合筛选。回环服务关闭自动轮询。浏览器布局、生产、实时采集与正式 Zotero 复取本轮未运行。
+
+在仓库根目录运行以下命令复验。真实隔离演练沿用[升级入口](../UPGRADE.md#在授权副本上演练)及[既有冻结快照步骤](#本轮复验入口)。项目检查沿用三个[固定历史归档](issue21-upgrade-2026-12-10.md#审查修复复跑)。
+
+```bash
+python3 -m unittest -v \
+  inbox.test_classification.ClassificationTest.test_conflicting_publication_types_and_title_evidence_in_history \
+  inbox.test_classification.ClassificationTest.test_classifies_guidelines_and_their_reviews_by_primary_contribution \
+  inbox.test_classification.ClassificationTest.test_study_population_and_publication_types_are_separate_evidence \
+  inbox.test_classification.ClassificationTest.test_migrate_version_fourteen_recomputes_and_resumes_committed_batch \
+  inbox.test_inbox.InboxTest.test_incremental_worker_uses_existing_summaries_for_shared_classification
+test -f inbox/__main__.py && python3 -m unittest discover -v && python3 -m unittest discover -s research/m0/collection -v && git diff --check
+```
+
+定向检查 23 项通过。项目检查 135 项中 132 项通过，三个归档缺省跳过。补齐归档后 135 项全过，M0 采集专项 9 项及差异检查通过。原始失败、迁移与录入回执、测试及完整全文回放记录存于授权证据目录。

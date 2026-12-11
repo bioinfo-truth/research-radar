@@ -37,6 +37,8 @@ TITLES = (
 CONSENSUS_STATEMENT = "Expert consensus statement on exercise based on a systematic review"
 GUIDELINE_REVIEW = "A systematic review of clinical practice guidelines and expert consensus statements"
 VETERINARY_TRIAL = "A randomized clinical trial in dogs"
+MOUSE_TRIAL_WITH_HUMAN_BACKGROUND = "A randomized controlled trial in mice using doses previously tested in older adults"
+GUIDELINE_ADHERENCE = "Adherence to clinical practice guidelines in older adults"
 
 
 def publish(store, records):
@@ -157,6 +159,16 @@ class ClassificationTest(unittest.TestCase):
             ("系统综述基础上的临床指南", ("Review",), "consensus"),
             ("对临床实践指南和专家共识的系统评价", ("Consensus Development Conference", "Review"), "synthesis"),
             ("A review of clinical guidelines informed by a meta-analysis", ("Guideline", "Review"), "synthesis"),
+            (GUIDELINE_ADHERENCE, ("Systematic Review", "Meta-Analysis"), "synthesis"),
+            (GUIDELINE_ADHERENCE, ("Practice Guideline", "Meta-Analysis"), "synthesis"),
+            (GUIDELINE_ADHERENCE, ("Review",), "synthesis"),
+            (GUIDELINE_ADHERENCE, ("Journal Article",), "unclassified"),
+            ("Clinical practice guideline adherence in older adults", (), "unclassified"),
+            ("老年患者临床实践指南依从性", ("Systematic Review",), "synthesis"),
+            ("Effects of exercise: a clinical practice guideline", ("Review",), "consensus"),
+            ("International expert consensus recommendations on exercise", ("Review",), "consensus"),
+            ("An expert consensus informed by a systematic review", ("Systematic Review",), "consensus"),
+            ("依据系统评价制定的临床实践指南", ("Practice Guideline", "Systematic Review"), "consensus"),
             ("An international standard for terminology", ("Review",), "standard"),
         ):
             with self.subTest(title=title, types=types):
@@ -166,7 +178,22 @@ class ClassificationTest(unittest.TestCase):
         for title, types, expected in (
             ("A randomized controlled trial among 60 older adults", (), ("clinical", ("clinical", "rct"))),
             ("Effects in adults", ("Randomized Controlled Trial",), ("clinical", ("clinical", "rct"))),
+            ("Effects in mice using doses previously tested in adults", ("Randomized Controlled Trial",),
+             ("unclassified", ("animal", "rct"))),
+            ("Effects in older adults using doses previously tested in mice", ("Randomized Controlled Trial",),
+             ("clinical", ("clinical", "animal", "rct"))),
             ("从小鼠模型到在老年人中的随机对照试验", (), ("clinical", ("clinical", "animal", "rct"))),
+            (MOUSE_TRIAL_WITH_HUMAN_BACKGROUND, (), ("unclassified", ("animal", "rct"))),
+            ("Using doses previously tested in older adults: a randomized controlled trial of exercise in mice",
+             (), ("unclassified", ("animal", "rct"))),
+            ("A randomized controlled trial in older adults using doses previously tested in mice",
+             (), ("clinical", ("clinical", "animal", "rct"))),
+            ("A randomized controlled trial in mice and in older adults", (), ("unclassified", ("animal", "rct"))),
+            ("A randomized controlled trial in older adults and mice", (), ("unclassified", ("animal", "rct"))),
+            ("Effects in older adults: a randomized controlled trial", (), ("clinical", ("clinical", "rct"))),
+            ("A randomized controlled trial of doses previously tested in adults", (), ("unclassified", ("rct",))),
+            ("Mouse models and clinical data in adults: a randomized controlled trial",
+             (), ("unclassified", ("animal", "rct"))),
             ("Clinical outcomes", ("Clinical Trial, Veterinary", "Randomized Controlled Trial"),
              ("unclassified", ("animal", "rct"))),
             ("A randomized clinical trial in adults", ("Clinical Trial", "Clinical Trial, Veterinary"),
@@ -244,6 +271,8 @@ class ClassificationTest(unittest.TestCase):
                        "From mouse models to a randomized controlled trial in older adults",
                        "基于系统综述的专家共识",
                        "A systematic review of clinical practice guidelines",
+                       MOUSE_TRIAL_WITH_HUMAN_BACKGROUND,
+                       GUIDELINE_ADHERENCE,
                    ))]
         for topic in (store, store.for_topic(2)):
             topic.save(DEMO)
@@ -253,22 +282,33 @@ class ClassificationTest(unittest.TestCase):
             {"pmid": records[index].pmid, "publication_types": types}
             for index, types in ((0, ["Clinical Trial, Veterinary"]),
                                  (2, ["Review", "Consensus Development Conference"]),
-                                 (3, ["Review", "Practice Guideline"]))
+                                 (3, ["Review", "Practice Guideline"]),
+                                 (5, ["Systematic Review", "Meta-Analysis"]))
         ]))
-        self.assertEqual(apply_publication_types(path, metadata), {"matched": 3, "updated": 3})
-        veterinary, human, consensus, review = [store.work_id(paper.pmid) for paper in records]
+        self.assertEqual(apply_publication_types(path, metadata), {"matched": 4, "updated": 4})
+        veterinary, human, consensus, review, mouse, adherence = [store.work_id(paper.pmid) for paper in records]
         with offline_inbox(path) as base:
             for scope in ("/catalog?", "/?scope=history&", "/?topic=2&scope=history&"):
-                stats = counts_and_links(self.get(base, scope))
-                for label, expected in (("临床研究", human), ("共识", consensus), ("综述与证据综合", review)):
+                html = self.get(base, scope)
+                stats = counts_and_links(html)
+                with self.subTest(scope=scope, summary=True):
+                    self.assertIn("全量 6 · 已分类 4 · 分类待核 2", html)
+                for label, expected in (("临床研究", [human]), ("共识", [consensus]),
+                                        ("综述与证据综合", [review, adherence]), ("分类待核", [veterinary, mouse])):
                     with self.subTest(scope=scope, label=label):
                         count, href = stats[label]
-                        self.assertEqual((count, work_ids(self.get(base, href))), (1, [expected]))
+                        self.assertEqual((count, sorted(work_ids(self.get(base, href)))),
+                                         (len(expected), sorted(expected)))
                 for filters, expected in (("tag=clinical&tag=rct", [human]),
                                           ("type=clinical&tag=clinical&tag=rct", [human]),
-                                          ("type=unclassified&tag=animal&tag=rct", [veterinary])):
+                                          ("type=unclassified&tag=animal&tag=rct", [veterinary, mouse]),
+                                          ("type=synthesis&tag=clinical&tag=meta_analysis", [adherence]),
+                                          ("tag=clinical", [human, review, adherence]),
+                                          ("tag=animal", [veterinary, human, mouse]),
+                                          ("tag=rct", [veterinary, human, mouse]),
+                                          ("tag=meta_analysis", [adherence])):
                     with self.subTest(scope=scope, filters=filters):
-                        self.assertEqual(work_ids(self.get(base, scope + filters)), expected)
+                        self.assertCountEqual(work_ids(self.get(base, scope + filters)), expected)
 
     def test_report_counts_match_every_drilldown_and_tag_intersection(self):
         self.store.decide(self.meta, "included")
@@ -493,6 +533,54 @@ class ClassificationTest(unittest.TestCase):
         staged_id = other.work_id(pending.pmid)
         paper = next(row for row in other.view("all", history=True)[2] if row["id"] == staged_id)
         self.assertEqual((paper["literature_type"], paper["tags"]), ("unclassified", ("animal", "rct")))
+
+    def test_migrate_version_fourteen_recomputes_and_resumes_committed_batch(self):
+        mouse = Paper("900000010", MOUSE_TRIAL_WITH_HUMAN_BACKGROUND, "2024", "2024-01-01", "Fixture")
+        review = Paper("900000011", GUIDELINE_ADHERENCE, "2024", "2024-01-01", "Fixture",
+                       publication_types=("meta-analysis", "systematic review"))
+        for topic in (self.store, self.b):
+            publish(topic, (mouse, review))
+        mouse_id, review_id = (self.store.work_id(paper.pmid) for paper in (mouse, review))
+        paper = next(row for row in self.store.catalog() if row["id"] == mouse_id)
+        self.store.revise_classification(mouse_id, "technology", ("animal",),
+                                         expected_snapshot=classification_snapshot(paper))
+        self.store.decide(mouse_id, "included", zotero_library="fixture")
+        self.b.decide(mouse_id, "skipped")
+        staged = Paper("900000012", review.title, "2024", "2024-01-01", "Fixture",
+                       publication_types=review.publication_types)
+        run_id = self.b.enqueue("backfill")
+        self.b.claim(topic_id=2)
+        self.b.snapshot(run_id, [staged.pmid], "fixture-search")
+        self.b.stage(run_id, 0, [staged], "fixture-batch")
+        with self.store.connection(write=True) as db:
+            db.execute("PRAGMA user_version=14")
+            db.executemany("UPDATE work SET automatic_type=?,automatic_tags=? WHERE id=?", (
+                ("clinical", '["clinical", "animal", "rct"]', mouse_id),
+                ("consensus", '["clinical", "meta_analysis"]', review_id),
+            ))
+            db.execute("UPDATE zotero_sync SET state='ready',item_key='FIXTURE1',attachment_key='FIXTURE2'")
+        upgraded = self.path.with_name("upgraded.sqlite3")
+        command = [sys.executable, "-m", "inbox.maintenance"]
+        self.assertTrue(json.loads(subprocess.check_output([*command, "upgrade", self.path, upgraded]))["matches"])
+        report = json.loads(subprocess.check_output([*command, "reconcile", "--upgrade", self.path, upgraded]))
+        self.assertTrue(report["matches"])
+        self.assertEqual((report["before_user_version"], report["after_user_version"]), (14, SCHEMA_VERSION))
+        reopened = Store(upgraded)
+        other = reopened.for_topic(2)
+        with reopened.connection() as db:
+            automatic = {row["id"]: (row["automatic_type"], json.loads(row["automatic_tags"]))
+                         for row in db.execute("SELECT id,automatic_type,automatic_tags FROM work WHERE id IN (?,?)",
+                                               (mouse_id, review_id))}
+        self.assertEqual(automatic, {mouse_id: ("unclassified", ["animal", "rct"]),
+                                     review_id: ("synthesis", ["clinical", "meta_analysis"])})
+        for topic, decision in ((reopened, "included"), (other, "skipped")):
+            paper = next(row for row in topic.view(decision, history=True)[2] if row["id"] == mouse_id)
+            self.assertEqual((paper["literature_type"], paper["tags"]), ("technology", ("animal",)))
+        run = other.claim(topic_id=2)
+        self.assertEqual((run["id"], run["next_offset"], run["search_sha"]), (run_id, 1, "fixture-search"))
+        other.complete(run_id)
+        paper = next(row for row in other.view("all", history=True)[2] if row["id"] == other.work_id(staged.pmid))
+        self.assertEqual((paper["literature_type"], paper["tags"]), ("synthesis", ("clinical", "meta_analysis")))
 
     def test_offline_import_is_atomic_repeatable_and_rejects_a_stale_form(self):
         source = self.records[8]

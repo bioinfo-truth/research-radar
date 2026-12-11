@@ -20,6 +20,7 @@ from .classification import classification_snapshot
 from .maintenance import apply_publication_types
 from .pubmed import BATCH_SIZE, MAX_HITS, ONE_DAY, PAGE_SIZE, PubMed
 from .store import Store
+from .test_classification import GUIDELINE_ADHERENCE, MOUSE_TRIAL_WITH_HUMAN_BACKGROUND
 from .web import page
 from .worker import Worker, collect
 
@@ -116,18 +117,21 @@ class InboxTest(unittest.TestCase):
             topic.enqueue("backfill")
             collect(self.store, Provider(0), self.store.claim())
 
-        provider = Provider(8)
-        review, imported, updated, unknown, trial, statement, guideline_review, human = provider.ids
+        provider = Provider(10)
+        review, imported, updated, unknown, trial, statement, guideline_review, human, mouse, adherence = provider.ids
         titles = {
             trial: "Canine osteoarthritis: a randomized clinical trial",
             statement: "基于系统综述的专家共识",
             guideline_review: "A systematic review of clinical practice guidelines",
             human: "From mouse models to a randomized controlled trial in older adults",
+            mouse: MOUSE_TRIAL_WITH_HUMAN_BACKGROUND,
+            adherence: GUIDELINE_ADHERENCE,
         }
         new_types = {
             trial: ["Randomized Controlled Trial", "Clinical Trial, Veterinary"],
             statement: ["Review", "Consensus Development Conference"],
             guideline_review: ["Review", "Practice Guideline"],
+            adherence: ["Systematic Review", "Meta-Analysis"],
         }
         client = PubMed()
         client.contact = None
@@ -170,11 +174,12 @@ class InboxTest(unittest.TestCase):
             updated: {"pubtype": []},
             **{pmid: {"pubtype": types} for pmid, types in new_types.items()},
         }
-        self.assertEqual(increment(self.store, date(2030, 1, 1)), (8, 0))
+        self.assertEqual(increment(self.store, date(2030, 1, 1)), (10, 0))
         ids = {pmid: self.store.work_id(pmid) for pmid in provider.ids}
         before = {row["id"]: row for row in self.store.catalog()}
         expected_types = {unknown: "unclassified", trial: "unclassified", statement: "consensus",
-                          guideline_review: "synthesis", human: "clinical"}
+                          guideline_review: "synthesis", human: "clinical", mouse: "unclassified",
+                          adherence: "synthesis"}
         self.assertEqual({pmid: before[wid]["literature_type"] for pmid, wid in ids.items()},
                          expected_types | {review: "synthesis", imported: "unclassified", updated: "unclassified"})
         self.store.revise_classification(
@@ -186,7 +191,7 @@ class InboxTest(unittest.TestCase):
         self.assertEqual(apply_publication_types(self.path, metadata), {"matched": 1, "updated": 1})
 
         provider.publication_types = {imported: {"pubtype": []}, updated: {"pubtype": ["Review"]}}
-        self.assertEqual(increment(other, date(2030, 1, 1)), (8, 1))
+        self.assertEqual(increment(other, date(2030, 1, 1)), (10, 1))
         other.decide(ids[review], "skipped")
         self.assertEqual(increment(other, date(2030, 1, 2)), (0, 0))
 
@@ -196,17 +201,18 @@ class InboxTest(unittest.TestCase):
         expected = {ids[pmid]: kind for pmid, kind in expected_types.items()}
         for papers in (reopened.catalog(), reopened.view("all", history=True)[2],
                        other.view("all", history=True)[2]):
-            self.assertEqual(len(papers), 8)
-            self.assertEqual({row["id"]: row["literature_type"] for row in papers}, expected)
-            self.assertEqual(next(row for row in papers if row["id"] == ids[review])["tags"], ("clinical",))
-            self.assertEqual(next(row for row in papers if row["id"] == ids[trial])["tags"], ("animal", "rct"))
-            self.assertEqual(next(row for row in papers if row["id"] == ids[human])["tags"],
-                             ("clinical", "animal", "rct"))
-        self.assertEqual(reopened.view("all", history=True)[1], {"included": 1, "pending": 7})
-        self.assertEqual(other.view("all", history=True)[1], {"skipped": 1, "pending": 7})
+            self.assertEqual(len(papers), 10)
+            by_id = {row["id"]: row for row in papers}
+            self.assertEqual({work: row["literature_type"] for work, row in by_id.items()}, expected)
+            for pmid, tags in ((review, ("clinical",)), (trial, ("animal", "rct")),
+                               (human, ("clinical", "animal", "rct")), (mouse, ("animal", "rct")),
+                               (adherence, ("clinical", "meta_analysis"))):
+                self.assertEqual(by_id[ids[pmid]]["tags"], tags)
+        self.assertEqual(reopened.view("all", history=True)[1], {"included": 1, "pending": 9})
+        self.assertEqual(other.view("all", history=True)[1], {"skipped": 1, "pending": 9})
         metadata.write_text(json.dumps([{"pmid": pmid, "publication_types": types} for pmid, types in new_types.items()]),
                             encoding="utf-8")
-        self.assertEqual(apply_publication_types(self.path, metadata), {"matched": 3, "updated": 0})
+        self.assertEqual(apply_publication_types(self.path, metadata), {"matched": 4, "updated": 0})
         with reopened.connection() as db:
             observed = {row["id"]: (json.loads(row["publication_types"]), row["automatic_type"])
                         for row in db.execute("SELECT id,publication_types,automatic_type FROM work")}
@@ -219,6 +225,8 @@ class InboxTest(unittest.TestCase):
             ids[statement]: (["consensus development conference", "review"], "consensus"),
             ids[guideline_review]: (["practice guideline", "review"], "synthesis"),
             ids[human]: ([], "clinical"),
+            ids[mouse]: ([], "unclassified"),
+            ids[adherence]: (["meta-analysis", "systematic review"], "synthesis"),
         })
 
     def test_process_death_resumes_committed_batch_and_keeps_config(self):

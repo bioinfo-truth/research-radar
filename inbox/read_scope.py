@@ -1,6 +1,7 @@
 """Reader-visible citation evidence and first topic observations."""
 
 from collections import defaultdict
+from itertools import groupby
 
 from .citation_history import FINISHED_TASKS, task_key
 
@@ -12,8 +13,8 @@ EVIDENCE_TABLE = """CREATE TABLE IF NOT EXISTS citation_identifier_evidence (
     FOREIGN KEY (kind,value) REFERENCES identifier(kind,value)
 )"""
 
-# Readers order observations published in the same second by the order in which
-# their write transactions committed. Old observations lack a shared order.
+# Readers use commit order for observations published in the same second.
+# The earliest candidates can agree on the channel even when the run is unknown.
 NEXT_PUBLICATION_ORDER = """(
     SELECT coalesce(max(latest),0)+1 FROM (
         SELECT max(publication_order) AS latest FROM run
@@ -22,14 +23,15 @@ NEXT_PUBLICATION_ORDER = """(
     )
 )"""
 
-READER_VIEWS = (
-    """CREATE VIEW IF NOT EXISTS reader_citation_path AS
-       SELECT path.* FROM citation_path path JOIN citation_run run ON run.id=path.run_id
+READER_VIEWS = {
+    "reader_citation_path":
+    """SELECT path.* FROM citation_path path JOIN citation_run run ON run.id=path.run_id
        JOIN topic USING(version) JOIN topic_work tw ON (tw.topic_id,tw.work_id)=(topic.topic_id,path.work_id)
-       WHERE path.confirmed""",
-    """CREATE VIEW IF NOT EXISTS reader_topic_work AS
-       SELECT tw.* FROM topic_work tw
-       WHERE EXISTS (
+       JOIN work ON work.id=path.work_id
+       WHERE path.confirmed AND NOT work.reader_merge_review""",
+    "reader_topic_work":
+    """SELECT tw.* FROM topic_work tw JOIN work ON work.id=tw.work_id
+       WHERE NOT work.reader_merge_review AND (EXISTS (
            SELECT 1 FROM discovery JOIN run ON run.id=discovery.run_id JOIN topic USING(version)
            WHERE (topic.topic_id,discovery.work_id)=(tw.topic_id,tw.work_id) AND run.state='complete'
        ) OR EXISTS (
@@ -37,122 +39,205 @@ READER_VIEWS = (
            WHERE (topic.topic_id,path.work_id)=(tw.topic_id,tw.work_id)
        ) OR EXISTS (
            SELECT 1 FROM topic_selection selected WHERE (selected.topic_id,selected.work_id)=(tw.topic_id,tw.work_id)
-       )""",
-    """CREATE VIEW IF NOT EXISTS reader_intake AS
-       WITH events AS (
-           SELECT topic.topic_id, discovery.work_id, 'pubmed' AS family, 'topic' AS arrival, run.id AS run_id,
+       ))""",
+    "reader_first_events":
+    """WITH events AS (
+           SELECT topic.topic_id, discovery.work_id, 'pubmed' AS family, 'topic' AS arrival,
+                  run.id AS run_id, run.version,
                   CASE WHEN length(run.finished_at)>=19 THEN datetime(run.finished_at) END AS observed,
-                  run.publication_order, run.id AS local_order
+                  run.publication_order, NULL AS local_order
            FROM discovery JOIN run ON run.id=discovery.run_id JOIN topic USING(version)
            WHERE run.state='complete'
            UNION ALL
            SELECT topic.topic_id, path.work_id, 'citation',
-                  CASE WHEN run.scheduled_at IS NULL THEN 'citation' ELSE 'tracking' END, run.id,
+                  CASE WHEN run.scheduled_at IS NULL THEN 'citation' ELSE 'tracking' END, run.id, run.version,
                   CASE WHEN length(task.finished_at)>=19 THEN datetime(task.finished_at) END,
                   task.publication_order, task.finished_order
            FROM reader_citation_path path JOIN citation_run run ON run.id=path.run_id JOIN topic USING(version)
            LEFT JOIN citation_task task ON (task.run_id,task.seed_id,task.source,task.direction)
                                         = (path.run_id,path.seed_id,path.source,path.direction)
            UNION ALL
-           SELECT topic_id,work_id,'selection','recommendation',NULL,datetime(selected_at),publication_order,NULL
+           SELECT topic_id,work_id,'selection','recommendation',NULL,NULL,datetime(selected_at),publication_order,NULL
            FROM topic_selection
        ), earliest AS (
-           SELECT *, count(observed) OVER membership=count(*) OVER membership AS timed,
-                     min(observed) OVER membership AS first_at
-           FROM events WINDOW membership AS (PARTITION BY topic_id,work_id)
-       ), family_order AS (
-           SELECT *, rank() OVER (
-               PARTITION BY topic_id,work_id,family
-               ORDER BY publication_order,local_order
-           ) AS family_rank
+           SELECT events.*, count(observed) OVER membership=count(*) OVER membership AS timed,
+                     min(observed) OVER membership AS first_at FROM events
+           JOIN reader_topic_work USING(topic_id,work_id)
+           WINDOW membership AS (PARTITION BY topic_id,work_id)
+       ), order_evidence AS (
+           SELECT *, min(local_order) OVER channel AS first_local_order,
+                     min(publication_order) OVER membership AS first_publication
            FROM earliest WHERE timed AND observed=first_at
-       ), ranked AS (
-           SELECT *, rank() OVER (PARTITION BY topic_id,work_id ORDER BY publication_order) AS event_rank
-           FROM family_order WHERE family_rank=1
+           WINDOW channel AS (PARTITION BY topic_id,work_id,family),
+                  membership AS (PARTITION BY topic_id,work_id)
+       ), possible AS (
+           SELECT order_evidence.*, tw.first_topic_run,
+                  max(family='pubmed' AND run_id IS tw.first_topic_run AND NOT tw.observation_unknown
+                      AND NOT EXISTS (SELECT 1 FROM work_alias WHERE work_id=tw.work_id))
+                  OVER (PARTITION BY topic_id,work_id) AS captured_pubmed
+           FROM order_evidence JOIN topic_work tw USING(topic_id,work_id)
+           WHERE (local_order IS NULL OR local_order=first_local_order)
+             AND (publication_order IS NULL OR publication_order=first_publication)
        )
+       SELECT topic_id,work_id,arrival,run_id,version,observed FROM possible
+       WHERE family!='pubmed' OR NOT captured_pubmed OR run_id=first_topic_run""",
+    "reader_intake":
+    """
        SELECT topic_id,work_id,min(observed) AS observed,
-              CASE WHEN count(DISTINCT arrival)=1 AND count(DISTINCT run_id)<=1 THEN min(arrival) END AS arrival,
+              CASE WHEN count(DISTINCT arrival)=1 THEN min(arrival) END AS arrival,
               CASE WHEN count(DISTINCT arrival)=1 AND count(DISTINCT run_id)=1 THEN min(run_id) END AS run_id,
-              min(CASE WHEN arrival='topic' THEN run_id END) AS possible_topic_run
-       FROM ranked JOIN topic_work USING(topic_id,work_id)
-       WHERE event_rank=1 GROUP BY topic_id,work_id""",
-)
+              CASE WHEN count(DISTINCT arrival)=1 AND count(DISTINCT version)=1 THEN min(version) END AS version
+       FROM reader_first_events GROUP BY topic_id,work_id""",
+}
 
 
 def recover_citation_evidence(db):
-    """Replay surviving citation observations in their recorded publication order."""
+    """Rebuild reader evidence while retaining the original owner records."""
     paths = defaultdict(set)
     for path in db.execute("SELECT run_id,seed_id,source,direction,work_id FROM citation_path"):
         paths[task_key(path)].add(path["work_id"])
-    if not paths:
-        return
 
     identifiers = {(row["kind"], row["value"]): row["work_id"] for row in db.execute("SELECT * FROM identifier")}
-    work_ids = {(work_id, kind): value for (kind, value), work_id in identifiers.items() if kind != "source"}
-    pubmed = dict(db.execute(
-        """SELECT discovery.work_id,min(datetime(run.finished_at))
-           FROM discovery JOIN run ON run.id=discovery.run_id
-           WHERE run.state='complete' AND length(run.finished_at)>=19 GROUP BY discovery.work_id"""
+    aliases = {row[0] for row in db.execute("SELECT DISTINCT work_id FROM work_alias")}
+    pubmed = defaultdict(list)
+    for work_id, observed, order in db.execute(
+        """SELECT discovery.work_id,CASE WHEN length(run.finished_at)>=19 THEN datetime(run.finished_at) END,
+                  run.publication_order
+           FROM discovery JOIN run ON run.id=discovery.run_id WHERE run.state='complete'"""
+    ):
+        pubmed[work_id].append((observed, order))
+
+    tasks = list(db.execute(
+        """SELECT run_id,seed_id,source,direction,state,finished_order,publication_order,
+                  CASE WHEN length(finished_at)>=19 THEN datetime(finished_at) END AS observed
+           FROM citation_task
+           ORDER BY finished_order IS NOT NULL,
+                    CASE WHEN finished_order IS NULL THEN datetime(finished_at) ELSE finished_order END"""
     ))
+    finished = {task_key(task) for task in tasks if task["state"] in FINISHED_TASKS}
     conflicts = defaultdict(set)
     for run_id, work_a, work_b in db.execute("SELECT run_id,work_a,work_b FROM identity_conflict"):
-        conflicts[run_id].update((work_a, work_b))
+        conflicts[run_id].add((work_a, work_b))
 
     staged = defaultdict(list)
     for row in db.execute("""SELECT run_id,seed_id,source,direction,source_key,pmid,doi FROM citation_staging
                              ORDER BY run_id,seed_id,source,direction,source_key"""):
         key = task_key(row)
-        if key in paths:
-            staged[key].append(row)
-    tasks = db.execute(
-        """SELECT run_id,seed_id,source,direction,state,finished_order,
-                  CASE WHEN length(finished_at)>=19 THEN datetime(finished_at) END AS observed
-           FROM citation_task
-           ORDER BY finished_order IS NOT NULL,
-                    CASE WHEN finished_order IS NULL THEN datetime(finished_at) ELSE finished_order END,
-                    run_id,seed_id,source,direction"""
-    )
+        source = f'{row["source"]}:{row["source_key"]}'
+        work_id = identifiers.get(("source", source))
+        if key not in finished or work_id not in paths.get(key, ()):
+            continue
+        reported = {(kind, row[kind]) for kind in ("pmid", "doi") if row[kind]}
+        matching = {pair for pair in reported if identifiers.get(pair) == work_id}
+        compatible = reported == matching
+        if not compatible:
+            involved = ({identifiers.get(pair) for pair in reported} | {work_id}) & paths[key]
+            conflicts[row["run_id"]] = {(a, b) for a, b in conflicts[row["run_id"]]
+                                       if a not in involved or b not in involved}
+        staged[key].append((source, work_id, matching, compatible))
+
+    # A run-level conflict without its original staged keys cannot certify a
+    # specific association. An alias no longer has its original memberships,
+    # metadata or bindings to split when the surviving merge evidence is unsafe.
+    unknown_conflicts = {run_id: {work_id for pair in pairs for work_id in pair}
+                         for run_id, pairs in conflicts.items()}
+    merge_review = aliases & {work_id for group in unknown_conflicts.values() for work_id in group}
     sources = {}
+    source_anchors = defaultdict(set)
+    paired_stable = set()
     trusted_stable, disputed_stable = set(), set()
     verified_paths = set()
-    for task in tasks:
-        key = task_key(task)
-        if task["state"] not in FINISHED_TASKS:
-            continue
-        observed = task["observed"]
-        for row in staged.get(key, ()):
-            source = f'{row["source"]}:{row["source_key"]}'
-            work_id = identifiers.get(("source", source))
-            if work_id not in paths[key]:
-                continue
-            reported = {(kind, row[kind]) for kind in ("pmid", "doi") if row[kind]}
-            matching = {(kind, value) for kind, value in reported if work_ids.get((work_id, kind)) == value}
-            if reported != matching:
-                sources[source] = False
-                continue
-            if not observed and task["finished_order"] is None:
-                sources.setdefault(source, False)
-                continue
-            pubmed_at = pubmed.get(work_id)
-            pmid_seen = row["pmid"] and observed and pubmed_at and pubmed_at < observed
-            independent = pmid_seen or bool(matching & trusted_stable)
-            known_source = sources.get(source)
-            if not matching and work_id in conflicts[task["run_id"]] and known_source is None:
-                sources[source] = known_source = False
-            if not independent and (known_source is False or (not known_source and matching & disputed_stable)):
-                # v25 could add fresh stable IDs solely through a disputed key.
-                sources[source] = False
-                disputed_stable.update(matching - trusted_stable)
-                continue
-            sources[source] = True
-            trusted_stable.update(matching)
-            disputed_stable.difference_update(matching)
-            verified_paths.add((*key, work_id))
+
+    def order_key(task):
+        return task["finished_order"], task["observed"] if task["finished_order"] is None else None
+
+    for _, batch in groupby(tasks, order_key):
+        group = [task for task in batch if task_key(task) in staged]
+        unordered = len(group) > 1
+        concurrent_disputes = set()
+        group_confirmed = set()
+        if unordered:
+            # Independent evidence must predate an unordered group. Do not
+            # let table order propagate an unverified key or its identifiers.
+            observations = [entry for task in group for entry in staged[task_key(task)]]
+            concurrent_disputes = {
+                source for task in group for source, work_id, _, compatible in staged[task_key(task)]
+                if not compatible or work_id in unknown_conflicts.get(task["run_id"], ())
+            }
+            prior_sources = {source: sources.get(source) for source, *_ in observations}
+            prior_stable = {pair for _, _, matching, _ in observations
+                            for pair in matching if pair in trusted_stable}
+            prior_provisional = {
+                pair for source, _, matching, _ in observations for pair in matching
+                if pair in disputed_stable or (pair not in prior_stable and (
+                    source in concurrent_disputes or prior_sources[source] is False))
+            }
+            prior_anchors = {source: source_anchors[source].copy() for source, work_id, _, _ in observations
+                             if work_id in aliases}
+            prior_pairs = {work_id for _, work_id, _, _ in observations if work_id in paired_stable}
+
+        for task in group:
+            key = task_key(task)
+            stamp, publication = task["observed"], task["publication_order"]
+            for source, work_id, matching, compatible in staged[key]:
+                if not compatible:
+                    sources[source] = False
+                    continue
+                if not stamp and task["finished_order"] is None:
+                    sources[source] = False
+                    disputed_stable.update(matching - trusted_stable)
+                    continue
+                known_source = sources.get(source)
+                stable_before = trusted_stable
+                if unordered:
+                    stable_before = prior_stable
+                    known_source = False if source in concurrent_disputes else prior_sources[source]
+                if work_id in unknown_conflicts.get(task["run_id"], ()):
+                    known_source = False
+                pmid = {pair for pair in matching if pair[0] == "pmid"}
+                pmid_seen = pmid and stamp and any(
+                    when and (when < stamp or (when == stamp and order is not None
+                                               and publication is not None and order < publication))
+                    for when, order in pubmed.get(work_id, ())
+                )
+                independently_seen = matching & stable_before
+                if pmid_seen:
+                    independently_seen |= pmid
+                provisional = matching & (prior_provisional if unordered else disputed_stable)
+
+                if work_id in aliases and matching:
+                    anchored = prior_anchors[source] if unordered else source_anchors[source]
+                    known_pair = bool(anchored) and work_id in (prior_pairs if unordered else paired_stable)
+                    disputed_bridge = known_source is False
+                    provisional_bridge = bool(provisional and independently_seen)
+                    if (disputed_bridge or provisional_bridge) and not (matching <= anchored or known_pair):
+                        merge_review.add(work_id)
+
+                if not independently_seen and (known_source is False or (not known_source and provisional)):
+                    # Older writers could copy identifiers through a disputed key.
+                    sources[source] = False
+                    disputed_stable.update(matching - trusted_stable)
+                    continue
+                sources[source] = True
+                group_confirmed.add(source)
+                if matching:
+                    trusted_stable.update(matching)
+                    disputed_stable.difference_update(matching)
+                    if work_id in aliases:
+                        source_anchors[source].update(matching)
+                        if len(matching) == 2:
+                            paired_stable.add(work_id)
+                verified_paths.add((*key, work_id))
+        if unordered:
+            for source in group_confirmed | concurrent_disputes:
+                sources[source] = source not in concurrent_disputes
 
     # A PubMed hit independently corroborates its exact PMID. Its old DOI
     # payload was discarded and cannot establish when a DOI was first known.
     disputed_stable = {(kind, value) for kind, value in disputed_stable
-                       if kind != "pmid" or not pubmed.get(identifiers[kind, value])}
+                       if kind != "pmid" or identifiers[kind, value] not in pubmed}
+    merge_review.update(aliases.intersection(identifiers[pair] for pair in disputed_stable))
+    db.executemany("UPDATE work SET reader_merge_review=1 WHERE id=?", ((work_id,) for work_id in merge_review))
     db.execute("UPDATE citation_path SET confirmed=0")
     db.executemany(
         """UPDATE citation_path SET confirmed=1

@@ -28,7 +28,7 @@ PUBMED_URL = "https://pubmed.ncbi.nlm.nih.gov/{}/"
 TASK_STATES = ("queued", "running", "complete", "empty", "incomplete", "truncated", "failed")
 TRACKING_INTERVAL = 24 * 60 * 60
 CLASSIFICATION_RULE_SCHEMA = 17
-SCHEMA_VERSION = 27
+SCHEMA_VERSION = 28
 TOPIC_IDS = (1, 2)
 DOI_PATTERN = re.compile(r"10\.\d{4,9}/\S+")
 TRIAGE_RECENCY = "r.created_at, r.rowid"
@@ -481,7 +481,8 @@ class Store:
                          "automatic_type": "TEXT NOT NULL DEFAULT 'unclassified' "
                                            f"CHECK (automatic_type IN {tuple(TYPES)})",
                          "automatic_tags": "TEXT NOT NULL DEFAULT '[]'",
-                         "publication_types": "TEXT NOT NULL DEFAULT '[]'"},
+                         "publication_types": "TEXT NOT NULL DEFAULT '[]'",
+                         "reader_merge_review": "INTEGER NOT NULL DEFAULT 0 CHECK (reader_merge_review IN (0,1))"},
                 "reading_event": {"topic_id": "INTEGER NOT NULL DEFAULT 1 CHECK (topic_id IN (1, 2))"},
                 "citation_run": {"scheduled_at": "TEXT", "started_at": "TEXT"},
                 "run": {"publication_order": "INTEGER"},
@@ -498,6 +499,7 @@ class Store:
                         db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
             db.execute("CREATE INDEX IF NOT EXISTS topic_work_intake_order ON topic_work(intake_order)")
             db.execute("CREATE INDEX IF NOT EXISTS citation_task_finished_order ON citation_task(finished_order)")
+            db.execute("CREATE INDEX IF NOT EXISTS work_alias_by_target ON work_alias(work_id)")
             if version < 7 and db.execute("""SELECT 1 FROM sqlite_master WHERE type='table'
                                               AND name='citation_schedule_legacy'""").fetchone():
                 db.execute("INSERT INTO citation_schedule SELECT * FROM citation_schedule_legacy")
@@ -521,13 +523,13 @@ class Store:
             db.execute(EVIDENCE_TABLE)
             for table in ("run", "citation_task", "topic_selection"):
                 db.execute(f"CREATE INDEX IF NOT EXISTS {table}_publication_order ON {table}(publication_order)")
-            if version < 27:
-                for view in ("reader_topic_work", "reader_citation_path", "reader_intake"):
+            if version < 28:
+                for view in reversed(READER_VIEWS):
                     db.execute(f"DROP VIEW IF EXISTS {view}")
                 db.execute("DELETE FROM citation_identifier_evidence")
                 recover_citation_evidence(db)
-            for statement in READER_VIEWS:
-                db.execute(statement)
+            for view, query in READER_VIEWS.items():
+                db.execute(f"CREATE VIEW IF NOT EXISTS {view} AS {query}")
             db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
 
     @staticmethod
@@ -962,21 +964,27 @@ class Store:
     def _resolve(self, db, record, run_id=None, *, publication_types="[]", subscription_history=None):
         """Return the linked work IDs, creation status, and confidence in the link."""
         source_value = self._source_value(record)
-        candidates = []
+        matches, candidates, verified = {}, {}, set()
         for kind, value in (("pmid", record.pmid), ("doi", record.doi), ("source", source_value)):
             if value:
                 work = self._find_work(db, kind, value)
-                if work and work["id"] not in [candidate["id"] for candidate in candidates]:
-                    candidates.append(work)
+                if work is None:
+                    continue
+                matches[kind] = work["id"]
+                candidates[work["id"]] = work
+                evidence = db.execute(
+                    "SELECT confirmed FROM citation_identifier_evidence WHERE kind=? AND value=?", (kind, value),
+                ).fetchone()
+                trusted = (evidence[0] if evidence else kind != "source" or subscription_history is not None)
+                if trusted or (kind == "pmid" and record.source == "pubmed"):
+                    verified.add(work["id"])
         pmids, dois = set(), set()
-        for candidate in candidates:
-            ids = self._identifiers(db, candidate["id"])
+        for work_id in candidates:
+            ids = self._identifiers(db, work_id)
             if ids.get("pmid"):
                 pmids.add(ids["pmid"])
             if ids.get("doi"):
                 dois.add(ids["doi"])
-        matching = [(kind, value) for kind, value, known in
-                    (("pmid", record.pmid, pmids), ("doi", record.doi, dois)) if value in known]
         if record.pmid:
             pmids.add(record.pmid)
         if record.doi:
@@ -985,52 +993,43 @@ class Store:
         if subscription_history is not None:
             dois.update(subscription_history["doi"])
             pmids.update(subscription_history["pmid"])
-        if len(pmids) > 1 or len(dois) > 1:
+        incompatible = len(pmids) > 1 or len(dois) > 1
+        unsafe_merge = len(candidates) > 1 and (
+            verified != candidates.keys() or any(work["reader_merge_review"] for work in candidates.values()))
+        if incompatible or unsafe_merge:
             # Subscription observations stay in their original source history
             # when their identifiers cannot establish one compatible work.
             if subscription_history is not None:
                 return [], False, False
-            by_source = self._find_work(db, "source", source_value) if source_value else None
-            by_pmid = self._find_work(db, "pmid", record.pmid) if record.pmid else None
-            by_doi = self._find_work(db, "doi", record.doi) if record.doi else None
-            target = by_source or by_pmid or by_doi or candidates[0]
-            detail = (f"PMID {sorted(pmids)} / DOI {sorted(dois)} 指向不同记录，未合并")
-            candidate_ids = [candidate["id"] for candidate in candidates]
-            peers = [candidate_id for candidate_id in candidate_ids if candidate_id != target["id"]]
+            target = matches.get("source") or matches.get("pmid") or matches["doi"]
+            detail = (f"PMID {sorted(pmids)} / DOI {sorted(dois)} 指向不同记录，未合并"
+                      if incompatible else f"来源标识 {source_value} 的归并依据待核")
+            peers = [work_id for work_id in candidates if work_id != target]
             # A disagreement with one existing work also counts as a conflict.
-            for other_id in (peers or [target["id"]]) if run_id is not None else ():
-                low, high = sorted((target["id"], other_id))
+            for other_id in (peers or [target]) if run_id is not None else ():
+                low, high = sorted((target, other_id))
                 db.execute(
                     """INSERT OR IGNORE INTO identity_conflict(run_id,work_a,work_b,detail)
                        VALUES (?,?,?,?)""", (run_id, low, high, detail),
                 )
-            for candidate in candidates:
-                db.execute(
+            if incompatible:
+                db.executemany(
                     """UPDATE work SET identity='review', identity_note=?,
                                        automatic_type='unclassified', automatic_tags='[]' WHERE id=?""",
-                    (detail, candidate["id"]),
+                    ((detail, work_id) for work_id in candidates),
                 )
-            if source_value and not db.execute("SELECT 1 FROM identifier WHERE kind='source' AND value=?",
-                              (source_value,)).fetchone():
-                db.execute("INSERT INTO identifier(kind,value,work_id) VALUES ('source',?,?)",
-                           (source_value, target["id"]))
-            if run_id is not None and source_value:
-                db.execute("""INSERT INTO citation_identifier_evidence VALUES ('source',?,0)
-                              ON CONFLICT(kind,value) DO UPDATE SET confirmed=0""", (source_value,))
-            return candidate_ids, False, False
+                if source_value and "source" not in matches:
+                    db.execute("INSERT INTO identifier(kind,value,work_id) VALUES ('source',?,?)",
+                               (source_value, target))
+                if run_id is not None and source_value:
+                    db.execute("""INSERT INTO citation_identifier_evidence VALUES ('source',?,0)
+                                  ON CONFLICT(kind,value) DO UPDATE SET confirmed=0""", (source_value,))
+            return list(candidates), False, False
 
         # A source association and a canonical identifier have distinct evidence.
         # A v25 identifier written through a disputed key is still provisional.
-        if run_id is not None and candidates:
-            stable_match = any(not db.execute(
-                "SELECT 1 FROM citation_identifier_evidence WHERE kind=? AND value=? AND NOT confirmed", pair
-            ).fetchone() for pair in matching)
-            source_match = source_value and db.execute(
-                "SELECT 1 FROM citation_identifier_evidence WHERE kind='source' AND value=? AND confirmed",
-                (source_value,),
-            ).fetchone()
-            if not stable_match and not source_match:
-                return [candidate["id"] for candidate in candidates], False, False
+        if candidates and not verified:
+            return ([] if subscription_history is not None else list(candidates)), False, False
 
         if not candidates:
             work_id = self._new_work(db, record, publication_types=publication_types)
@@ -1038,10 +1037,10 @@ class Store:
                 self._confirm_source(db, source_value)
             return [work_id], True, True
 
-        target_id = min(candidate["id"] for candidate in candidates)
-        for candidate in candidates:
-            if candidate["id"] != target_id:
-                self._merge_works(db, target_id, candidate["id"])
+        target_id = min(candidates)
+        for work_id in candidates:
+            if work_id != target_id:
+                self._merge_works(db, target_id, work_id)
         linked_identifier = False
         for kind, value in (("pmid", record.pmid), ("doi", record.doi), ("source", source_value)):
             if value and not db.execute(
@@ -1091,14 +1090,14 @@ class Store:
                 linked, _, _ = self._resolve(db, record, publication_types=types)
                 work = self._find_work(db, "pmid", row["pmid"])
                 if work is None:
-                    # The DOI pointed to a work with another PMID. Preserve the
-                    # search hit under its own PMID and expose the conflicting IDs.
+                    # Preserve the independently confirmed PMID when the DOI
+                    # points to a different or provisional association.
                     note, = db.execute("SELECT identity_note FROM work WHERE id=?", (linked[0],)).fetchone()
                     record.doi = None
                     work_id = self._new_work(db, record, publication_types=types)
                     db.execute("""UPDATE work SET identity='review',identity_note=?,
                                                   automatic_type='unclassified',automatic_tags='[]' WHERE id=?""",
-                               (note, work_id))
+                               (note or "DOI 的关联依据待核", work_id))
                 else:
                     work_id = work["id"]
                     if types == "[]":
@@ -1771,11 +1770,26 @@ class Store:
                 scoped = self.for_topic(visible_id)
                 topic = scoped.topic(db)
                 version = topic["version"] if topic else None
-                last = db.execute(
-                    """SELECT run.* FROM run JOIN topic USING(version)
-                       WHERE topic_id=? AND state='complete' ORDER BY datetime(finished_at) DESC,id DESC LIMIT 1""",
-                    (visible_id,),
-                ).fetchone()
+                last = None
+                if self.read_only:
+                    checks = db.execute(
+                        """SELECT run.*, datetime(finished_at) AS observed FROM run JOIN topic USING(version)
+                           WHERE topic_id=? AND state='complete'
+                           ORDER BY observed DESC, publication_order IS NULL DESC, publication_order DESC LIMIT 2""",
+                        (visible_id,),
+                    ).fetchall()
+                    if checks:
+                        last = dict(checks[0])
+                        if len(checks) == 2 and last["observed"] == checks[1]["observed"] and (
+                            last["publication_order"] is None or last["publication_order"] == checks[1]["publication_order"]
+                        ):
+                            last["id"] = None
+                else:
+                    last = db.execute(
+                        """SELECT run.* FROM run JOIN topic USING(version)
+                           WHERE topic_id=? AND state='complete' ORDER BY datetime(finished_at) DESC,id DESC LIMIT 1""",
+                        (visible_id,),
+                    ).fetchone()
                 point = db.execute("SELECT end FROM checkpoint WHERE version=?", (version,)).fetchone()
                 topics.append({"id": visible_id, "topic": topic, "last": last,
                                "checkpoint": point["end"] if point else None,
@@ -1878,18 +1892,15 @@ class Store:
             observed_at = ("observed.observed" if self.read_only else
                            "CASE WHEN NOT tw.observation_unknown THEN observed.observed END")
             reader_fields = ("""observed.arrival AS reader_arrival, observed.run_id AS reader_run,
-                                 coalesce(intake_pubmed.version,intake_citation.version) AS reader_version"""
+                                 observed.version AS reader_version"""
                              if self.read_only else
                              "NULL AS reader_arrival,NULL AS reader_run,NULL AS reader_version")
-            reader_joins = ("""LEFT JOIN run intake_pubmed ON observed.arrival='topic' AND intake_pubmed.id=observed.run_id
-                               LEFT JOIN citation_run intake_citation ON observed.arrival IN ('citation','tracking')
-                                    AND intake_citation.id=observed.run_id""" if self.read_only else "")
             rows = db.execute(
                 f"""WITH observed AS ({self._observations})
                    SELECT tw.decision, tw.reading_conflict,
                           tw.first_topic_run,tw.first_tracking_run,{reader_fields},
                           work.id,work.title,work.date,work.date_basis,work.sort_date,work.journal,work.url,
-                          work.identity,work.identity_note,work.created_at,
+                          work.identity,work.identity_note,work.created_at,work.reader_merge_review,
                           {CLASSIFICATION_FIELDS},
                           (SELECT value FROM identifier WHERE work_id=work.id AND kind='pmid') AS pmid,
                           (SELECT value FROM identifier WHERE work_id=work.id AND kind='doi') AS doi,
@@ -1907,7 +1918,6 @@ class Store:
                    LEFT JOIN observed ON observed.topic_id=tw.topic_id AND observed.work_id=tw.work_id
                    LEFT JOIN run first_topic ON first_topic.id=tw.first_topic_run
                    LEFT JOIN citation_run first_tracking ON first_tracking.id=tw.first_tracking_run
-                   {reader_joins}
                    WHERE tw.topic_id=? AND (? IS NULL OR work.id IN ({current_works}))
                    ORDER BY work.sort_date DESC, work.id DESC""",
                 (self.read_only, self.topic_id, version, version, version),
@@ -1925,14 +1935,17 @@ class Store:
                               (self.topic_id, -1 if history else 12)).fetchall()
             if self.read_only:
                 new = {row["id"]: row for row in db.execute(
-                    """WITH intake AS (SELECT * FROM reader_intake WHERE topic_id=?)
+                    """WITH first_pubmed AS (
+                           SELECT * FROM reader_first_events WHERE topic_id=? AND arrival='topic'
+                       )
                        SELECT run.id,
-                              sum(CASE WHEN intake.arrival='topic' AND intake.run_id=run.id THEN 1 ELSE 0 END) AS added,
-                              max(intake.work_id IS NULL OR
-                                  (intake.arrival IS NULL AND intake.possible_topic_run IS run.id)) AS uncertain
+                              sum(intake.arrival IS 'topic' AND intake.run_id IS run.id) AS added,
+                              max(intake.work_id IS NULL OR (intake.run_id IS NULL AND first_pubmed.run_id IS NOT NULL))
+                                  AS uncertain
                        FROM run JOIN topic USING(version) JOIN discovery ON discovery.run_id=run.id
-                       JOIN topic_work tw ON (tw.topic_id,tw.work_id)=(topic.topic_id,discovery.work_id)
-                       LEFT JOIN intake ON intake.work_id=discovery.work_id
+                       JOIN reader_topic_work tw ON (tw.topic_id,tw.work_id)=(topic.topic_id,discovery.work_id)
+                       LEFT JOIN reader_intake intake ON (intake.topic_id,intake.work_id)=(tw.topic_id,tw.work_id)
+                       LEFT JOIN first_pubmed ON (first_pubmed.work_id,first_pubmed.run_id)=(discovery.work_id,run.id)
                        WHERE topic.topic_id=? AND run.state='complete'
                        GROUP BY run.id""", (self.topic_id, self.topic_id)
                 )}

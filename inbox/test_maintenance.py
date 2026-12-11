@@ -382,6 +382,7 @@ class MaintenanceTest(unittest.TestCase):
                 with closing(sqlite3.connect(target)) as db, db:
                     if name == "citation_run":
                         db.execute("DROP VIEW reader_intake")
+                        db.execute("DROP VIEW reader_first_events")
                     db.execute(statement)
                 for before in (self.source, target):
                     for mode in (("--upgrade",), ()):

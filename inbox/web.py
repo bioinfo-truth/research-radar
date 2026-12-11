@@ -85,8 +85,12 @@ def overview(store, day, *, read_only=False):
         current = ' aria-current="true"' if topic_id == store.topic_id else ""
         last_check = "暂无"
         if last and last["finished_at"]:
-            href = escape(inbox_url(history=True, topic_id=topic_id)) + f'#run-{last["id"]}'
-            last_check = f'<a href="{href}">{escape(last["finished_at"])} UTC</a>'
+            last_check = f'{escape(last["finished_at"])} UTC'
+            if last["id"] is None:
+                last_check += " · 轮次未知"
+            else:
+                href = escape(inbox_url(history=True, topic_id=topic_id)) + f'#run-{last["id"]}'
+                last_check = f'<a href="{href}">{last_check}</a>'
         metrics = []
         for key, filter_name in (("new_count", "all"), ("pending", "pending"), ("included", "included"),
                                  ("skipped", "skipped"), ("total", "all")):
@@ -699,13 +703,20 @@ def article(paper, paths, token, view_fields, version, zotero=None):
         badges.append(f'<span class="badge {paper["bucket"]}">{BUCKETS[paper["bucket"]]}</span>')
     sources = sorted({SOURCES[row["source"]] for row in paths if row["kind"] == "citation"})
     citation_date = " · 引用建立日期未知" if sources else ""
-    intake_origin = " · 途径待核" if token is None and not paper.get("reader_arrival") else ""
+    intake_origin = ""
+    if token is None:
+        if not paper.get("reader_arrival"):
+            intake_origin = " · 途径待核"
+        elif paper["reader_arrival"] != "recommendation" and paper["reader_run"] is None:
+            intake_origin = " · 首次入题轮次未知"
     for source in sources:
         badges.append(f'<span class="badge source">{escape(source)}</span>')
     conflict = ""
+    if paper.get("reader_merge_review"):
+        conflict = '<p class="conflict">历史归并待核，单课题只读入口暂不展示。</p>'
     if paper["identity"] == "review":
         note = paper["identity_note"] if token is not None else ""
-        conflict = f'<p class="conflict">身份冲突待核：{escape(note or "标识指向不一致")}</p>'
+        conflict += f'<p class="conflict">身份冲突待核：{escape(note or "标识指向不一致")}</p>'
     href = paper["url"]
     if paper["doi"]:
         href = "https://doi.org/" + quote(paper["doi"], safe="/")

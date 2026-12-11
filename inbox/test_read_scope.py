@@ -1,5 +1,6 @@
 """Exercise the single-topic reader and the owner with an isolated synthetic inbox."""
 
+import inspect
 import json
 import re
 import shutil
@@ -34,6 +35,77 @@ PRIVATE = {1: "900000011", 2: "900000013"}
 UNKNOWN = 99999
 ALIAS = 901
 PEER_DOI = "10.1000/fixture-private-b"
+MERGE_DOI = "10.1000/fixture-b-doi-only"
+
+
+def publish_fixture(topic, *entries):
+    client = FakeCitations()
+    for source, direction, hit in entries:
+        client.add(f"91000000{topic.topic_id}", source, direction, [{"records": [hit], "total": 1}])
+    run_id = topic.enqueue_citation()
+    collect_citations(topic, client, topic.claim_citation(topic_id=topic.topic_id))
+    return run_id
+
+
+def merge_fixture(case):
+    a, b = case.store, case.store.for_topic(2)
+    peer = record("openalex", "W601", doi=MERGE_DOI, title="Synthetic private DOI article")
+    publish_fixture(b, ("openalex", "forward", peer))
+    with b.connection(write=True) as db:
+        private = db.execute("SELECT work_id FROM identifier WHERE value=?", (MERGE_DOI,)).fetchone()[0]
+        db.execute("""INSERT INTO zotero_sync(work_id,library,state,item_key,attachment_key,doi)
+                      VALUES (?,'users/42','ready','BMERGE22','BMPDF222',?)""", (private, MERGE_DOI))
+    b.decide(private, "included")
+    a.decide(case.private[1], "skipped")
+    publish_fixture(a, ("openalex", "forward", record(
+        "openalex", "W601", pmid=PRIVATE[1], doi="10.1000/fixture-different")))
+    bridge = publish_fixture(a, ("openalex", "forward", record("openalex", "W601", pmid=PRIVATE[1])))
+    # A separate pair of records can legitimately share a newly confirmed identity.
+    safe_pmid, safe_doi = "900000071", "10.1000/fixture-safe"
+    publish_fixture(a, ("europepmc", "forward", record("europepmc", "MED:SAFE", pmid=safe_pmid)))
+    publish_fixture(b, ("openalex", "forward", record("openalex", "W602", doi=safe_doi)))
+    shared = a.work_id(safe_pmid)
+    a.decide(shared, "included")
+    publish_fixture(a, ("openalex", "forward", record("openalex", "W602", pmid=safe_pmid, doi=safe_doi)))
+    return private, bridge, shared
+
+
+def ordered_citation_fixture(case):
+    a = case.store
+    publish_fixture(a.for_topic(2), ("openalex", "forward", record(
+        "openalex", "W612", pmid=PRIVATE[2], doi=PEER_DOI)))
+    doi = "10.1000/fixture-task-order"
+    first = record("europepmc", "PPR:611")
+    enriched = record("europepmc", "PPR:611", doi=doi)
+    conflict = record("openalex", "W613", pmid=PRIVATE[2], doi=doi)
+    run = publish_fixture(a, ("europepmc", "backward", first), ("europepmc", "forward", enriched),
+                          ("openalex", "backward", conflict))
+    replay = publish_fixture(a, ("europepmc", "forward", first))
+    doi_replay = publish_fixture(a, ("openalex", "forward", record("openalex", "W614", doi=doi)))
+    with a.connection() as db:
+        work = db.execute("SELECT work_id FROM identifier WHERE value=?", (doi,)).fetchone()[0]
+    return work, run, replay, doi_replay
+
+
+def pubmed_retry_fixture(case):
+    a = case.store
+    pmid = "900000082"
+    earlier_id = case.failed[1]
+    doi = "10.1000/fixture-retry-conflict"
+    publish_fixture(a, ("openalex", "forward", record("openalex", "W631", pmid=PRIVATE[1], doi=doi)))
+    publish_fixture(a, ("openalex", "forward", record("openalex", "W632", pmid=PRIVATE[2], doi=doi)))
+    provider = Provider(2)
+    provider.ids = [pmid, PRIVATE[2]]
+    first = a.enqueue("backfill")
+    collect(a, provider, a.claim())
+    a.retry(earlier_id)
+    collect(a, provider, a.claim())
+    stamp = f"{datetime.now(UTC).date()} 04:05:06"
+    with a.connection(write=True) as db:
+        db.execute("UPDATE run SET finished_at='2001-01-01 00:00:00' WHERE id=?", (case.runs[1],))
+        db.execute("UPDATE run SET finished_at=? WHERE id IN (?,?)", (stamp, first, earlier_id))
+        db.execute("UPDATE topic_selection SET selected_at='2001-01-01 00:00:00'")
+    return first, earlier_id, a.work_id(pmid), stamp
 
 
 class ReadScopeTest(unittest.TestCase):
@@ -334,6 +406,7 @@ class ReadScopeTest(unittest.TestCase):
             original = raw_facts(db)
             if upgrade:
                 db.execute("DROP VIEW reader_intake")
+                db.execute("DROP VIEW reader_first_events")
                 db.execute("DROP VIEW reader_topic_work")
                 db.execute("DROP VIEW reader_citation_path")
                 db.execute("ALTER TABLE citation_path DROP COLUMN confirmed")
@@ -416,15 +489,19 @@ class ReadScopeTest(unittest.TestCase):
         self.assertIn(f"#work-{private_b}", self.receipt(reader, verified_run))
         self.assertNotIn(f"#work-{private_b}", self.receipt(reader, conflict_run))
 
-    def test_v25_and_v26_recover_evidence_without_promoting_replayed_identifiers(self):
-        v25 = "a90362718abd2b0bfe1486df9d19f3a492cfda800a7a2c39685b7301d2a8b6be"
-        v26 = "334c1dbda004bdf3d2f1f6e43740e711a348288323b70c096271937a79c742c0"
+    def historical_code(self, *versions):
+        revisions = {
+            25: "a90362718abd2b0bfe1486df9d19f3a492cfda800a7a2c39685b7301d2a8b6be",
+            26: "334c1dbda004bdf3d2f1f6e43740e711a348288323b70c096271937a79c742c0",
+            27: "3ef473eb2642fb878abedb14792df9a6a17e3cf6c219f445af5217435a035b3f",
+        }
         archives = {}
         git = shutil.which("git")
         root = Path(__file__).resolve().parents[1]
         if not git or not (root / ".git").exists():
             self.skipTest("Git history is required to run the historical implementations")
-        for number, revision in ((25, v25), (26, v26)):
+        for number in versions:
+            revision = revisions[number]
             result = subprocess.run([git, "archive", "--format=zip", revision, "inbox", "research/m0/collection"],
                                     cwd=root, capture_output=True, timeout=10)
             if result.returncode and b"not a valid object" in result.stderr:
@@ -434,6 +511,10 @@ class ReadScopeTest(unittest.TestCase):
             root_path.mkdir()
             with zipfile.ZipFile(BytesIO(result.stdout)) as files:
                 files.extractall(root_path)
+        return archives
+
+    def test_v25_and_v26_recover_evidence_without_promoting_replayed_identifiers(self):
+        archives = self.historical_code(25, 26)
 
         # Use the original writer and normal worker publication for every v25
         # fact, including the DOI v25 mistakenly learnt through a disputed key.
@@ -529,6 +610,13 @@ finally:
                                  f"{library_url}/items/BPRIV222")
                 again = self.publish(self.store, record("openalex", "W204", doi="10.1000/fixture-poison"))
                 self.assertIn("已观察去重候选 0 篇", self.receipt(reader, again))
+                known_source = record("europepmc", "PPR:BOUNDED")
+                self.publish(self.store, known_source)
+                unsafe_bridge = self.publish(self.store, record(
+                    "europepmc", "PPR:BOUNDED", doi="10.1000/fixture-poison"))
+                self.assertIn("已观察去重候选 0 篇", self.receipt(reader, unsafe_bridge))
+                self.assertIn("已观察去重候选 2 篇", self.receipt(owner, unsafe_bridge))
+                self.assertNotIn("fixture-poison", self.html(reader, "/catalog"))
                 verified = self.publish(self.store, record("openalex", "W201"))
                 self.assertIn(f"#work-{self.private[2]}", self.receipt(reader, verified))
                 self.assertIn(self.private[2], self.works(self.html(reader, "/catalog")))
@@ -537,6 +625,125 @@ finally:
                 self.assertEqual(self.request(ports[1], f"/zotero-item/{self.private[2]}")[0], 303)
                 if shutil.which("pdfinfo"):
                     self.assertEqual(self.request(ports[1], f"/fulltext/{self.private[2]}")[2], PDF)
+
+    def historical_fixture(self, archive, fixture, target):
+        script = """
+import json
+import sqlite3
+import sys
+from datetime import UTC, datetime
+from inbox.test_read_scope import PRIVATE, ReadScopeTest
+from inbox.test_citations import FakeCitations, record
+from inbox.test_inbox import Provider
+from inbox.worker import collect, collect_citations
+"""
+        script += f"PEER_DOI = {PEER_DOI!r}\nMERGE_DOI = {MERGE_DOI!r}\n"
+        script += inspect.getsource(publish_fixture) + inspect.getsource(fixture)
+        script += f"""
+case = ReadScopeTest()
+case.setUp()
+try:
+    print(json.dumps({fixture.__name__}(case)))
+    with case.store.connection() as db, sqlite3.connect(sys.argv[1]) as output:
+        db.backup(output)
+finally:
+    case.doCleanups()
+"""
+        result = subprocess.run([sys.executable, "-c", script, str(target)], cwd=archive,
+                                capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def test_merge_requires_evidence_for_both_works(self):
+        private, bridge, shared = merge_fixture(self)
+        reader_a = self.launch("--offline", "--read-only-topic", "1")
+        reader_b = self.launch("--offline", "--read-only-topic", "2")
+        owner = self.launch("--offline")
+        self.assertNotIn(MERGE_DOI, self.html(reader_a, "/catalog"))
+        self.assertIn(MERGE_DOI, self.html(reader_b, "/catalog"))
+        self.assertNotIn(PRIVATE[1], self.html(reader_b, "/catalog"))
+        self.assertIn(private, self.works(self.html(reader_b, "/?filter=included")))
+        self.assertIn(self.private[1], self.works(self.html(reader_a, "/?filter=skipped")))
+        self.assertIn(shared, self.works(self.html(reader_a, "/?filter=included")))
+        self.assertIn(shared, self.works(self.html(reader_b, "/?filter=pending")))
+        self.assertIn("已观察去重候选 0 篇", self.receipt(reader_a, bridge))
+        self.assertIn("已观察去重候选 2 篇", self.receipt(owner, bridge))
+        with self.store.connection() as db:
+            binding = db.execute("""SELECT state,item_key,attachment_key,doi FROM zotero_sync
+                                    WHERE work_id=? AND library='users/42'""", (private,)).fetchone()
+            self.assertEqual(tuple(binding), ("ready", "BMERGE22", "BMPDF222", MERGE_DOI))
+        library, ports, _ = self.zotero_fixture()
+        calls = library.calls[:]
+        self.unavailable(ports[1], f"/zotero-item/{private}", f"/fulltext/{private}", f"/fulltext/{UNKNOWN}")
+        self.assertEqual(library.calls, calls)
+
+    def test_old_merge_is_withheld_and_owner_can_audit(self):
+        for version, archive in self.historical_code(25, 26, 27).items():
+            with self.subTest(version=version):
+                self.path = archive / "merged.sqlite3"
+                private, bridge, shared = self.historical_fixture(archive, merge_fixture, self.path)
+                with closing(sqlite3.connect(self.path)) as source:
+                    source.row_factory = sqlite3.Row
+                    before = self.path.with_suffix(".original")
+                    with closing(sqlite3.connect(before)) as original:
+                        source.backup(original)
+                old = self.launch("--offline", "--read-only-topic", "1", cwd=archive)
+                self.assertIn(MERGE_DOI, self.html(old, "/catalog"))
+                self.store = Store(self.path)
+                with closing(sqlite3.connect(before)) as original, self.store.connection() as upgraded:
+                    original.row_factory = sqlite3.Row
+                    verify_migration_facts(original, upgraded)
+                    self.assertEqual(upgraded.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+                    self.assertEqual(upgraded.execute("PRAGMA foreign_key_check").fetchall(), [])
+                    canonical = upgraded.execute("SELECT work_id FROM work_alias WHERE old_id=?",
+                                                 (private,)).fetchone()[0]
+                owner = self.launch("--offline")
+                self.assertIn(f"#work-{canonical}", self.receipt(owner, bridge))
+                self.assertIn("历史归并待核", self.html(owner, "/?scope=history"))
+                self.assertIn(canonical, self.works(self.html(owner, "/?topic=2&filter=included")))
+                _, ports, _ = self.zotero_fixture()
+                for topic, port in ((1, ports[1]), (2, ports[2])):
+                    with self.subTest(topic=topic):
+                        for path in ("/", "/?scope=history", "/catalog", "/?filter=included"):
+                            page = self.html(port, path)
+                            self.assertNotIn(MERGE_DOI, page)
+                            self.assertNotIn(canonical, self.works(page))
+                        self.assertIn(shared, self.works(self.html(port, "/catalog")))
+                        self.unavailable(port, *(f"/{route}/{work}" for route in ("fulltext", "zotero-item")
+                                                 for work in (canonical, private, UNKNOWN)))
+                self.assertIn("已观察去重候选 0 篇", self.receipt(ports[1], bridge))
+
+    def test_old_task_order_preserves_independent_source_and_doi(self):
+        for version, archive in self.historical_code(25, 26).items():
+            with self.subTest(version=version):
+                self.path = archive / "ordered.sqlite3"
+                work, run, replay, doi_replay = self.historical_fixture(archive, ordered_citation_fixture, self.path)
+                self.store = Store(self.path)
+                reader = self.launch("--offline", "--read-only-topic", "1")
+                owner = self.launch("--offline")
+                for receipt in (run, replay, doi_replay):
+                    self.assertIn(f"#work-{work}", self.receipt(reader, receipt))
+                    self.assertNotIn(f"#work-{self.private[2]}", self.receipt(reader, receipt))
+                self.assertRegex(self.receipt(reader, run), r'(?s)Europe PMC</td>\s*<td>后向参考文献</td>.*?1 / 1')
+                self.assertIn(f"#work-{self.private[2]}", self.receipt(owner, run))
+                self.assertIn(work, self.works(self.html(reader, "/catalog")))
+                again = self.publish(self.store, record("europepmc", "PPR:611"))
+                self.assertIn(f"#work-{work}", self.receipt(reader, again))
+
+    def test_old_conflict_with_missing_staged_key_remains_unverified(self):
+        archive = self.historical_code(25)[25]
+        self.path = archive / "missing-key.sqlite3"
+        work, run, replay, _ = self.historical_fixture(archive, ordered_citation_fixture, self.path)
+        # Model an incomplete archived payload while keeping the original task,
+        # path and conflict receipts for the owner.
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("DELETE FROM citation_staging WHERE run_id=? AND source_key='W613'", (run,))
+        self.store = Store(self.path)
+        reader = self.launch("--offline", "--read-only-topic", "1")
+        owner = self.launch("--offline")
+        for receipt in (run, replay):
+            self.assertNotIn(f"#work-{work}", self.receipt(reader, receipt))
+            self.assertIn(f"#work-{work}", self.receipt(owner, receipt))
 
     def test_verified_source_keys_survive_unrelated_conflicts_and_qualify_only_future_paths(self):
         a, b = self.store, self.store.for_topic(2)
@@ -590,6 +797,51 @@ finally:
         self.assertRegex(receipt, r'(?s)Europe PMC</td>\s*<td>前向引用</td>.*?完成.*?1 / 0.*?<td>1</td>')
         owner = self.launch("--offline")
         self.assertIn("已观察去重候选 2 篇", self.receipt(owner, disputed))
+
+    def test_same_work_conflict_preserves_earlier_confirmed_reader_baseline(self):
+        reader = self.launch("--offline", "--read-only-topic", "1")
+        owner = self.launch("--offline")
+        baseline = self.citations[1]
+        before = self.receipt(reader, baseline)
+        self.assertIn("基线 1 条关系", before)
+        self.publish(self.store.for_topic(2), record("openalex", "W628", pmid=PRIVATE[2], doi=PEER_DOI))
+        disputed = self.publish(self.store, record("openalex", "W629", pmid=SHARED, doi=PEER_DOI))
+        self.assertEqual(self.receipt(reader, baseline), before)
+        self.assertIn("已观察去重候选 0 篇", self.receipt(reader, disputed))
+        self.assertIn("身份冲突待核", self.html(owner, "/"))
+        self.assertIn("身份冲突 1", self.receipt(owner, disputed))
+
+    def test_pubmed_retry_with_unknown_same_second_order(self):
+        first, earlier_id, _, _ = pubmed_retry_fixture(self)
+        reader = self.launch("--offline", "--read-only-topic", "1")
+        owner = self.launch("--offline")
+        for port, expected in ((reader, 2), (owner, 1)):
+            self.assertIn(f"命中 2 · 新增 {expected}", self.receipt(port, first, citation=False))
+            self.assertIn("命中 2 · 新增 0", self.receipt(port, earlier_id, citation=False))
+        ordered_reader, ordered_retry = reader, earlier_id
+        archive = self.historical_code(25)[25]
+        self.path = archive / "retried.sqlite3"
+        first, earlier_id, work, stamp = self.historical_fixture(archive, pubmed_retry_fixture, self.path)
+        self.store = Store(self.path)
+        reader = self.launch("--offline", "--read-only-topic", "1")
+        owner = self.launch("--offline")
+        period = "/?arrival=period"
+        for path in ("/?arrival=topic", "/?scope=history&arrival=topic", period, "/?filter=pending"):
+            self.assertTrue({work, self.private[2]} <= self.works(self.html(reader, path)))
+        overview = self.html(reader, "/")
+        self.assertIn(f"首次入题 {stamp} UTC · 首次入题轮次未知", overview)
+        self.assertIn(f"<td>{stamp} UTC · 轮次未知</td>", overview)
+        period_count = re.search(r'<td><a [^>]+arrival=period[^>]*>(\d+)</a></td>', overview)
+        self.assertEqual(int(period_count[1]), len(self.works(self.html(reader, period))))
+        self.assertIn("新增 未知（已确认 1）", self.receipt(reader, first, citation=False))
+        self.assertIn("新增 未知（已确认 0）", self.receipt(reader, earlier_id, citation=False))
+        self.assertIn("命中 2 · 新增 1", self.receipt(owner, first, citation=False))
+        self.assertIn("命中 2 · 新增 0", self.receipt(owner, earlier_id, citation=False))
+        with self.store.connection(write=True) as db:
+            db.execute("UPDATE run SET finished_at=datetime(finished_at,'+1 second') WHERE id=?", (earlier_id,))
+        self.assertIn("命中 2 · 新增 2", self.receipt(reader, first, citation=False))
+        self.assertIn("命中 2 · 新增 0", self.receipt(reader, earlier_id, citation=False))
+        self.assertRegex(self.html(ordered_reader, "/"), rf'#run-{ordered_retry}">[^<]+ UTC</a>')
 
     def test_pubmed_receipt_and_reader_first_intake_use_same_verified_history(self):
         a = self.store
@@ -656,7 +908,8 @@ finally:
         self.assertIn(manual_work, self.works(self.html(reader, period)))
         self.assertNotIn(manual_work, self.works(self.html(reader, topic_filter)))
         self.assertIn("本轮是否首次入题未知", self.receipt(reader, manual))
-        self.assertIn("新增 未知（已确认 1）", self.receipt(reader, pubmed, citation=False))
+        for run in (pubmed, again):
+            self.assertIn("新增 未知（已确认 0）", self.receipt(reader, run, citation=False))
 
     def zotero_fixture(self):
         library = FixtureLibrary()

@@ -61,8 +61,11 @@ class CitationHistory:
 
         paths = defaultdict(list)
         path_table = "reader_citation_path" if read_only else "citation_path"
+        # Each reader path carries its own publication evidence. A later
+        # disagreement on this work still belongs in the owner's audit.
+        identity = "'resolved'" if read_only else "work.identity"
         for row in db.execute(
-            f"""SELECT path.*, seed.pmid AS seed_pmid, seed.doi AS seed_doi, work.identity
+            f"""SELECT path.*, seed.pmid AS seed_pmid, seed.doi AS seed_doi, {identity} AS identity
                FROM {path_table} path JOIN citation_run run ON run.id=path.run_id
                JOIN topic USING(version) JOIN seed ON seed.id=path.seed_id
                JOIN work ON work.id=path.work_id WHERE topic.topic_id=?""",

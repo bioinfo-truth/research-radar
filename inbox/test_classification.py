@@ -42,6 +42,7 @@ GUIDELINE_ADHERENCE = "Adherence to clinical practice guidelines in older adults
 HUMAN_TRIAL_WITH_CONDITION = "Exercise in older adults with hypertension: a randomized controlled trial"
 CHINESE_CONSENSUS_WITH_BASIS = "老年高血压管理专家共识（基于系统综述）"
 ENGLISH_CONSENSUS_WITH_BASIS = "Chinese expert consensus statement on hypertension (based on a systematic review)"
+CHINESE_CONSENSUS_INTERPRETATION = "解读：" + CHINESE_CONSENSUS_WITH_BASIS
 
 
 def publish(store, records):
@@ -180,6 +181,9 @@ class ClassificationTest(unittest.TestCase):
             ("关于高血压（老年人）的专家共识", ("Review",), "consensus"),
             ("共识声明（基于系统综述）（2025版）", ("Review",), "consensus"),
             ("解读老年高血压管理专家共识（基于系统综述）", ("Review",), "synthesis"),
+            (CHINESE_CONSENSUS_INTERPRETATION, (), "unclassified"),
+            (CHINESE_CONSENSUS_INTERPRETATION.replace("：", ":"), (), "unclassified"),
+            (CHINESE_CONSENSUS_INTERPRETATION.replace("：", ""), (), "unclassified"),
             ("对老年高血压管理专家共识（基于系统综述）的评价", ("Review",), "synthesis"),
             ("老年高血压管理专家共识依从性", ("Meta-Analysis",), "synthesis"),
             ("An expert consensus informed by a systematic review", ("Systematic Review",), "consensus"),
@@ -301,6 +305,12 @@ class ClassificationTest(unittest.TestCase):
                        HUMAN_TRIAL_WITH_CONDITION,
                        CHINESE_CONSENSUS_WITH_BASIS,
                        ENGLISH_CONSENSUS_WITH_BASIS,
+                       CHINESE_CONSENSUS_INTERPRETATION.replace("：", ""),
+                       CHINESE_CONSENSUS_INTERPRETATION.replace("：", ":"),
+                       CHINESE_CONSENSUS_INTERPRETATION,
+                       "评估：老年高血压管理临床实践指南（基于系统综述）",
+                       "评估老年高血压风险：临床实践指南（基于系统综述）",
+                       "老年患者的专家共识依从性：系统综述与荟萃分析",
                    ))]
         for topic in (store, store.for_topic(2)):
             topic.save(DEMO)
@@ -312,21 +322,23 @@ class ClassificationTest(unittest.TestCase):
                                  (2, ["Review", "Consensus Development Conference"]),
                                  (3, ["Review", "Practice Guideline"]),
                                  (5, ["Systematic Review", "Meta-Analysis"]),
-                                 (7, ["Review"]), (8, ["Review"]))
+                                 *((index, ["Review"]) for index in range(7, len(records))))
         ]))
-        self.assertEqual(apply_publication_types(path, metadata), {"matched": 6, "updated": 6})
-        veterinary, human, consensus, review, mouse, adherence, human_with_condition, chinese, english = (
-            store.work_id(paper.pmid) for paper in records
-        )
+        self.assertEqual(apply_publication_types(path, metadata), {"matched": 12, "updated": 12})
+        (veterinary, human, consensus, review, mouse, adherence, human_with_condition, chinese, english,
+         plain, ascii_colon, fullwidth_colon, assessment, declaration, consensus_review) = (
+             store.work_id(paper.pmid) for paper in records
+         )
         clinical = [human, human_with_condition]
+        syntheses = [review, adherence, plain, ascii_colon, fullwidth_colon, assessment, consensus_review]
         with offline_inbox(path) as base:
             for scope in ("/catalog?", "/?scope=history&", "/?topic=2&scope=history&"):
                 html = self.get(base, scope)
                 stats = counts_and_links(html)
                 with self.subTest(scope=scope, summary=True):
-                    self.assertIn("全量 9 · 已分类 7 · 分类待核 2", html)
-                for label, expected in (("临床研究", clinical), ("共识", [consensus, chinese, english]),
-                                        ("综述与证据综合", [review, adherence]), ("分类待核", [veterinary, mouse])):
+                    self.assertIn("全量 15 · 已分类 13 · 分类待核 2", html)
+                for label, expected in (("临床研究", clinical), ("共识", [consensus, chinese, english, declaration]),
+                                        ("综述与证据综合", syntheses), ("分类待核", [veterinary, mouse])):
                     with self.subTest(scope=scope, label=label):
                         count, href = stats[label]
                         self.assertEqual((count, sorted(work_ids(self.get(base, href)))),
@@ -334,11 +346,13 @@ class ClassificationTest(unittest.TestCase):
                 for filters, expected in (("tag=clinical&tag=rct", clinical),
                                           ("type=clinical&tag=clinical&tag=rct", clinical),
                                           ("type=unclassified&tag=animal&tag=rct", [veterinary, mouse]),
-                                          ("type=synthesis&tag=clinical&tag=meta_analysis", [adherence]),
-                                          ("tag=clinical", [*clinical, review, adherence]),
+                                          ("type=consensus&tag=clinical", [declaration]),
+                                          ("type=synthesis&tag=clinical", [review, adherence, assessment, consensus_review]),
+                                          ("type=synthesis&tag=clinical&tag=meta_analysis", [adherence, consensus_review]),
+                                          ("tag=clinical", [*clinical, review, adherence, assessment, declaration, consensus_review]),
                                           ("tag=animal", [veterinary, human, mouse]),
                                           ("tag=rct", [veterinary, *clinical, mouse]),
-                                          ("tag=meta_analysis", [adherence])):
+                                          ("tag=meta_analysis", [adherence, consensus_review])):
                     with self.subTest(scope=scope, filters=filters):
                         self.assertCountEqual(work_ids(self.get(base, scope + filters)), expected)
 
@@ -663,6 +677,46 @@ class ClassificationTest(unittest.TestCase):
         english = other.work_id(records[2].pmid)
         paper = next(row for row in other.view("all", history=True)[2] if row["id"] == english)
         self.assertEqual((paper["literature_type"], paper["tags"]), ("consensus", ()))
+
+    def test_migrate_version_sixteen_recomputes_consensus_interpretations(self):
+        records = [
+            Paper("900000010", CHINESE_CONSENSUS_INTERPRETATION, "2024", "2024-01-01", "Fixture",
+                  publication_types=("review",)),
+            Paper("900000011", CHINESE_CONSENSUS_INTERPRETATION.replace("：", ":"), "2024", "2024-01-01", "Fixture"),
+        ]
+        for topic in (self.store, self.b):
+            publish(topic, records)
+        automatic, edited = (self.store.work_id(paper.pmid) for paper in records)
+        self.store.decide(edited, "included", zotero_library="fixture")
+        self.b.decide(edited, "skipped")
+        with self.store.connection(write=True) as db:
+            db.executemany("UPDATE work SET automatic_type='consensus' WHERE id=?", ((automatic,), (edited,)))
+            db.execute("UPDATE zotero_sync SET state='ready',item_key='FIXTURE1',attachment_key='FIXTURE2'")
+        paper = next(row for row in self.store.catalog() if row["id"] == edited)
+        self.store.revise_classification(edited, "technology", ("clinical",),
+                                         expected_snapshot=classification_snapshot(paper))
+        with self.store.connection(write=True) as db:
+            db.execute("PRAGMA user_version=16")
+            revision = tuple(db.execute("SELECT * FROM classification_revision").fetchone())
+            binding = tuple(db.execute("SELECT * FROM zotero_sync").fetchone())
+
+        upgraded = self.path.with_name("upgraded.sqlite3")
+        self.assertTrue(copy_database(self.path, upgraded, upgrade=True)["matches"])
+        report = reconcile(self.path, upgraded, upgrade=True)
+        self.assertTrue(report["matches"])
+        self.assertEqual((report["before_user_version"], report["after_user_version"]), (16, 17))
+        with Store(upgraded).connection() as db:
+            self.assertEqual(dict(db.execute("SELECT id,automatic_type FROM work WHERE id IN (?,?)",
+                                             (automatic, edited))),
+                             {automatic: "synthesis", edited: "unclassified"})
+            self.assertEqual(tuple(db.execute("SELECT * FROM classification_revision").fetchone()), revision)
+            self.assertEqual(tuple(db.execute("SELECT * FROM zotero_sync").fetchone()), binding)
+        with offline_inbox(upgraded) as base:
+            for route in ("/catalog?", "/?topic=1&scope=history&filter=included&",
+                          "/?topic=2&scope=history&filter=skipped&"):
+                with self.subTest(route=route):
+                    html = self.get(base, route + "type=technology&tag=clinical")
+                    self.assertEqual(work_ids(html), [edited])
 
     def test_offline_import_is_atomic_repeatable_and_rejects_a_stale_form(self):
         source = self.records[8]

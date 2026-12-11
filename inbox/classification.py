@@ -79,13 +79,15 @@ TRIAL_CONTEXT = re.compile(
     r"|[，；：（）]|使用|采用|依据|基于|参考|既往|先前|此前", re.IGNORECASE,
 )
 TITLE_PARENTHETICAL = r"(?:\([^()（）]*\)|（[^()（）]*）)"
+CONSENSUS_ANALYSIS_ZH = r"(?:解读|评述|评析|评价|评估|比较|对比)"
+CONSENSUS_ANALYSIS_HEADING = re.compile(rf"^{CONSENSUS_ANALYSIS_ZH}\s*[:：]")
 CONSENSUS_TITLE = re.compile(
     r"(?:^|[:：]|-\s+)\s*(?:an? |the )?"
     r"(?:(?:international|national|joint|updated|evidence-based|chinese|european|american|who|aha|acc|esc) )*"
     r"(?:(?:expert )?consensus (?:statement|recommendations?|report)|expert consensus|"
     r"(?:clinical (?:practice )?|practice )guidelines?)"
     r"(?=\s*(?:$|[,:;(.（])|\s+(?:on|for|about|from|by|of|to)\b)"
-    r"|(?:^|[:：])(?!\s*(?:解读|评述|评析|评价|评估|比较|对比))"
+    rf"|(?:^|[:：])(?!\s*{CONSENSUS_ANALYSIS_ZH})"
     rf"(?:[^，。；：,;:()（）]|{TITLE_PARENTHETICAL})*?"
     r"(?:专家共识|临床(?:实践)?指南|共识声明)"
     rf"(?=\s*(?:{TITLE_PARENTHETICAL}\s*)*(?:$|[:：，。；]))",
@@ -202,7 +204,8 @@ def infer(title, identity, publication_types=()):
     for kind in ("synthesis", "standard"):
         if re.search(TYPE_PATTERNS[kind], contribution, re.IGNORECASE):
             return kind, labels
-    consensus_title = CONSENSUS_TITLE.search(contribution)
+    # A leading analysis heading makes the named consensus its subject.
+    consensus_title = not CONSENSUS_ANALYSIS_HEADING.match(contribution) and CONSENSUS_TITLE.search(contribution)
     consensus_type = publication_types & CONSENSUS_PUBLICATION_TYPES
     synthesis_type = publication_types & SPECIFIC_SYNTHESIS_TYPES
     if consensus_title and (review_basis or consensus_type or not synthesis_type):

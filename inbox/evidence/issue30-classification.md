@@ -223,3 +223,44 @@ test -f inbox/__main__.py && python3 -m unittest discover -v && python3 -m unitt
 ```
 
 定向回归 24 项通过。项目原样检查 136 项中 133 项通过，3 项因缺省归档目录跳过。补齐归档后 136 项全过。M0 采集专项 9 项及差异检查通过。原始失败、复跑日志、快照摘要、逐行对账及全文回放回执保存在授权证据目录。
+
+## 共识解读冒号复验
+
+2026-12-11，Linux x86_64、Python 3.14.4、SQLite 3.46.1。独立复审 `a93a8ead-ec93-4d8b-a0b3-5ee0b312687a` 的输入为草稿 #31 的 `7c6abd6903c323a2f9f423447a2eb3e50f21348d6c1b9a7e4d64ce469d8ad3ee`。旧版先运行包含原九篇与新增六篇的同一回环 HTTP 矩阵。全局、A、B 各把三篇带冒号的解读或评估误归共识，三处各为共识 7 篇、综述 4 篇。计数下钻与分类标签筛选共 12 项断言失败，另有两项无出版类型的题名断言失败。原始日志和退出码均保留。 [原草稿及九篇对照](https://github.com/bioinfo-truth/research-radar/pull/31) · [负责人回执](https://github.com/bioinfo-truth/research-radar/issues/30#issuecomment-7608518654)
+
+| 新增对照（出版类型均含 `Review`） | Schema 16 | Schema 17 |
+| --- | --- | --- |
+| `解读老年高血压管理专家共识（基于系统综述）` | 综述与证据综合 | 综述与证据综合 |
+| `解读:老年高血压管理专家共识（基于系统综述）` | 共识 | 综述与证据综合 |
+| `解读：老年高血压管理专家共识（基于系统综述）` | 共识 | 综述与证据综合 |
+| `评估：老年高血压管理临床实践指南（基于系统综述）` | 共识 | 综述与证据综合 |
+| `评估老年高血压风险：临床实践指南（基于系统综述）` | 共识 | 共识 |
+| `老年患者的专家共识依从性：系统综述与荟萃分析` | 综述与证据综合 | 综述与证据综合 |
+
+修复保留题首解读或评估标题的作用。证据不足时，三种无出版类型的解读均归待核，书目仍可在列表「编辑分类」补正。明确的题名主题后可用冒号引出共识声明。原九篇结果全部通过，含中英文共识原文。全局及 A/B 各 15 篇，其中临床 2、共识 4、综述 7、待核 2。按三处的计数链接逐一比对书目集合，也核对「共识＋临床」「综述＋临床」「综述＋临床＋荟萃分析」以及既有动物和 RCT 组合。
+
+Schema 16 持久化的自动值按正常升级入口重算。合成升级同时核对有 `Review` 的错误共识改为综述，以及缺少出版类型的错误共识改为待核。后者的原人工类型与标签、A 收录、B 略过及全文绑定均保留。常规 Worker 用相同带冒号题名回放三轮，每轮一次模拟 ESearch 和 ESummary。分类两主题共享，同样的离线出版类型录入保持零更新。
+
+对草稿提交保存的 11 份授权状态分别执行备份、16 → 17 升级、对账及回环复验。输入包括七份迁移状态、三份冻结出版类型录入状态和一份含人工覆盖及公开荟萃分析对照的初筛复验状态。核对两个冻结输入的摘要。全局及 A/B 共 330 组计数下钻和 264 组标签筛选吻合。真实书目（含一篇公开对照）逐篇比较，自动类型、自动标签及有效分类均无变化，受影响书目为 0。人工覆盖、课题决定、初筛和全文绑定逐行一致。
+
+| 真实隔离状态 | 全局及 A 各自的全量／已分类／待核 | B |
+| --- | --- | --- |
+| 全量 66 篇出版类型录入 | 66／30／36，其中临床 2、工程 1、综述 27 | 1 篇，工程，与 A 共享 |
+| 原六篇加首版待核的 18 篇录入 | 66／29／37，其中综述 26 | 1 篇，工程，与 A 共享 |
+| 人工覆盖、重筛和公开对照状态 | 67／30／37，其中临床 2、算法 1、综述 27 | 1 篇，人工归为算法，与 A 共享 |
+
+本轮修复的问题见于合成对照，已核对的真实课题中未发现归类变化。全量路径的 36 篇待核在草稿版本已存在。英文题首 `Assessment:` 合成对照在两版均可触发共识误归，真实隔离书目中未观察到由本轮修复引起的类型差异，类型和标签可人工修订。真实初筛重建和四次全文读取沿用草稿固定提交的已验收证据。本轮仅在关闭轮询的离线服务核对受影响路径，真实全文请求、实时采集和生产操作均未运行。 [固定的初筛与全文证据](https://github.com/bioinfo-truth/research-radar/blob/7c6abd6903c323a2f9f423447a2eb3e50f21348d6c1b9a7e4d64ce469d8ad3ee/inbox/evidence/issue30-classification.md#明确人群与中英文共识复验)
+
+在仓库根目录运行下列命令。复现旧版时将固定草稿提交导出至隔离目录，使用当前 `inbox/test_classification.py` 运行第一行。真实复验使用[既有升级入口](../UPGRADE.md#在授权副本上演练)。项目检查补验沿用[三个固定历史归档](issue21-upgrade-2026-12-10.md#审查修复复跑)。
+
+```bash
+python3 -m unittest -v inbox.test_classification.ClassificationTest.test_classifies_guidelines_and_their_reviews_by_primary_contribution inbox.test_classification.ClassificationTest.test_conflicting_publication_types_and_title_evidence_in_history
+python3 -m unittest -v \
+  inbox.test_classification \
+  inbox.test_inbox.InboxTest.test_incremental_worker_uses_existing_summaries_for_shared_classification \
+  inbox.test_inbox.InboxTest.test_process_death_resumes_committed_batch_and_keeps_config \
+  inbox.test_zotero.ZoteroTest.test_topic_decisions_and_retriage_share_the_same_read_only_binding
+test -f inbox/__main__.py && python3 -m unittest discover -v && python3 -m unittest discover -s research/m0/collection -v && git diff --check
+```
+
+定向回归 25 项通过。原样项目检查发现 137 项，134 项通过，3 项因缺省历史归档跳过。补齐批准的三个归档后 137 项全过。两轮 M0 采集专项各 9 项通过，差异检查通过。原版失败、补验日志及真实副本逐篇对账留在授权证据目录。

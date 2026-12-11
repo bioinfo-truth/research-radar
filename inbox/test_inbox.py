@@ -21,7 +21,7 @@ from .maintenance import apply_publication_types
 from .pubmed import BATCH_SIZE, MAX_HITS, ONE_DAY, PAGE_SIZE, PubMed
 from .store import Store
 from .test_classification import (
-    CHINESE_CONSENSUS_WITH_BASIS, ENGLISH_CONSENSUS_WITH_BASIS, GUIDELINE_ADHERENCE,
+    CHINESE_CONSENSUS_INTERPRETATION, CHINESE_CONSENSUS_WITH_BASIS, ENGLISH_CONSENSUS_WITH_BASIS, GUIDELINE_ADHERENCE,
     HUMAN_TRIAL_WITH_CONDITION, MOUSE_TRIAL_WITH_HUMAN_BACKGROUND,
 )
 from .web import page
@@ -120,9 +120,9 @@ class InboxTest(unittest.TestCase):
             topic.enqueue("backfill")
             collect(self.store, Provider(0), self.store.claim())
 
-        provider = Provider(13)
+        provider = Provider(14)
         (review, imported, updated, unknown, trial, statement, guideline_review, human, mouse, adherence,
-         human_with_condition, chinese, english) = provider.ids
+         human_with_condition, chinese, english, interpretation) = provider.ids
         titles = {
             trial: "Canine osteoarthritis: a randomized clinical trial",
             statement: "基于系统综述的专家共识",
@@ -133,6 +133,7 @@ class InboxTest(unittest.TestCase):
             human_with_condition: HUMAN_TRIAL_WITH_CONDITION,
             chinese: CHINESE_CONSENSUS_WITH_BASIS,
             english: ENGLISH_CONSENSUS_WITH_BASIS,
+            interpretation: CHINESE_CONSENSUS_INTERPRETATION,
         }
         new_types = {
             trial: ["Randomized Controlled Trial", "Clinical Trial, Veterinary"],
@@ -141,6 +142,7 @@ class InboxTest(unittest.TestCase):
             adherence: ["Systematic Review", "Meta-Analysis"],
             chinese: ["Review"],
             english: ["Review"],
+            interpretation: ["Review"],
         }
         client = PubMed()
         client.contact = None
@@ -189,7 +191,7 @@ class InboxTest(unittest.TestCase):
         expected_types = {unknown: "unclassified", trial: "unclassified", statement: "consensus",
                           guideline_review: "synthesis", human: "clinical", mouse: "unclassified",
                           adherence: "synthesis", human_with_condition: "clinical",
-                          chinese: "consensus", english: "consensus"}
+                          chinese: "consensus", english: "consensus", interpretation: "synthesis"}
         self.assertEqual({pmid: before[wid]["literature_type"] for pmid, wid in ids.items()},
                          expected_types | {review: "synthesis", imported: "unclassified", updated: "unclassified"})
         self.store.revise_classification(
@@ -217,14 +219,14 @@ class InboxTest(unittest.TestCase):
             for pmid, tags in ((review, ("clinical",)), (trial, ("animal", "rct")),
                                (human, ("clinical", "animal", "rct")), (mouse, ("animal", "rct")),
                                (adherence, ("clinical", "meta_analysis")), (human_with_condition, ("clinical", "rct")),
-                               (chinese, ()), (english, ())):
+                               (chinese, ()), (english, ()), (interpretation, ())):
                 self.assertEqual(by_id[ids[pmid]]["tags"], tags)
         self.assertEqual(reopened.view("all", history=True)[1], {"included": 1, "pending": len(provider.ids) - 1})
         self.assertEqual(other.view("all", history=True)[1], {"skipped": 1, "pending": len(provider.ids) - 1})
         metadata.write_text(json.dumps([
             {"pmid": pmid, "publication_types": new_types.get(pmid, [])} for pmid in (*new_types, human_with_condition)
         ]), encoding="utf-8")
-        self.assertEqual(apply_publication_types(self.path, metadata), {"matched": 7, "updated": 0})
+        self.assertEqual(apply_publication_types(self.path, metadata), {"matched": 8, "updated": 0})
         with reopened.connection() as db:
             observed = {row["id"]: (json.loads(row["publication_types"]), row["automatic_type"])
                         for row in db.execute("SELECT id,publication_types,automatic_type FROM work")}
@@ -242,6 +244,7 @@ class InboxTest(unittest.TestCase):
             ids[human_with_condition]: ([], "clinical"),
             ids[chinese]: (["review"], "consensus"),
             ids[english]: (["review"], "consensus"),
+            ids[interpretation]: (["review"], "synthesis"),
         })
 
     def test_process_death_resumes_committed_batch_and_keeps_config(self):

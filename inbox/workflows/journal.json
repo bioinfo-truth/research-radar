@@ -1,0 +1,80 @@
+{
+  "id": "RadarJournals032",
+  "name": "Research Radar · Journal increments",
+  "active": false,
+  "nodes": [
+    {
+      "id": "4b643171-2506-5cc0-87a3-3fda176e12b7",
+      "name": "Manual check",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        240,
+        200
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "72294fb7-496a-5a78-98fa-cad1f1e0d451",
+      "name": "Check closed UTC days",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        240,
+        400
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "17 * * * *"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "de3eb323-256e-5d4f-b225-737efcdbd995",
+      "name": "Check subscribed sources",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [
+        540,
+        200
+      ],
+      "parameters": {
+        "command": "cd \"$RR_MONITOR_ROOT\" && exec python3 -m inbox.monitor_cli --db \"${RR_MONITOR_DB:?Set RR_MONITOR_DB}\" check --kind journal",
+        "executeOnce": true
+      }
+    }
+  ],
+  "connections": {
+    "Manual check": {
+      "main": [
+        [
+          {
+            "node": "Check subscribed sources",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check closed UTC days": {
+      "main": [
+        [
+          {
+            "node": "Check subscribed sources",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "timezone": "UTC",
+    "executionOrder": "v1"
+  }
+}

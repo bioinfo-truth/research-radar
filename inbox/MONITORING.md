@@ -1,0 +1,69 @@
+# 期刊与公众号订阅
+
+在 Web 的「相关推荐」核对画像、公众号、推荐理由和操作历史。「监测与配置」列出期刊及检查回执。保留、移出、恢复作用于推荐。选入的书目进入一个已建立的课题，首次关联为待筛。已有决定保留原样，可点进该课题显式修改。同一本地书目和既有 Zotero 绑定可由多个课题共用。公众号文章按推荐内容保存，文献统计只计书目。
+
+## 启动隔离试用
+
+在仓库根目录准备私有路径。使用已有库时，按[升级演练](UPGRADE.md#在授权副本上演练)备份并升级到独立副本。下面的命令也可从空库试用。
+
+```bash
+umask 077
+mkdir -p .rr-inbox/monitor-demo
+export RR_MONITOR_ROOT="$PWD"
+export RR_MONITOR_DB="$PWD/.rr-inbox/monitor-demo/inbox.sqlite3"
+export RR_WECHAT_EXPORTS="$PWD/.rr-inbox/monitor-demo/exports"
+mkdir -p "$RR_WECHAT_EXPORTS"
+python3 -m inbox --db "$RR_MONITOR_DB" --offline --tracking-interval-seconds 0 --port 0
+```
+
+在 MCP 客户端顺序启动 `python3 -m inbox.monitor_cli --db /绝对路径/inbox.sqlite3 mcp`，工作目录为仓库根目录。入口使用 MCP 2025-11-25 的 stdio 传输，也接受列于实现中的旧版协议协商。以下是可以发送给该进程的合成 JSON Lines。实际使用时从 `monitor_status` 读出版本，首次登记传 0。保存新的画像版本会重评已检查内容，包括过去未命中的内容。命中规则在标题和摘要中匹配同一组全部词条，任一组合命中即推荐。名字、词条和理由按私有配置管理。
+
+```jsonl
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"local-test","version":"1"}}}
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+{"jsonrpc":"2.0","id":2,"method":"tools/list"}
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"monitor_save_profile","arguments":{"name":"示例画像","expected_version":0,"rules":[{"all":["microbiota","donor"],"reason":"供者相关证据"},{"all":["orbital","webinar"],"reason":"示例活动"}]}}}
+{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"monitor_save_source","arguments":{"id":"microbiome","kind":"journal","name":"Microbiome","locator":"2049-2618","start":"2026-12-09","expected_revision":0}}}
+{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"monitor_save_source","arguments":{"id":"wechat-example","kind":"wechat","name":"合成公众号","locator":"demo-publisher","start":"2026-12-09","expected_revision":0}}}
+{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"monitor_status"}}
+```
+
+订阅身份由固定类型与定位符定义。期刊用 ISSN，公众号用获准导出目录内的稳定账号别名。可用最新 `expected_revision` 修改名称和暂停状态。更换来源应登记新来源，以便分别保存水位和发现来源。暂停后续启会从原水位继续。画像和来源修改采用版本检查，过期修改会被拒绝。
+
+## 数据范围、窗口和重试
+
+- 期刊通过 [Crossref 的期刊接口](https://www.crossref.org/documentation/retrieve-metadata/rest-api/)按索引时间枚举 `journal-article`。卷、期及印刷日期仅在来源提供时补齐，同 DOI 归并。索引窗可命中旧论文的元数据更新。业务窗口是左闭右开的 UTC 日，服务端包含终点时会在本地剔除终点记录。每页核对总数、长度、重复 DOI 和时间边界。索引是动态的，索引变更而条数未变时，单次扫描无法证明源端为事务快照。
+- 公众号入口消费账号主方或项目已授权导出器交付的完整日窗。导出方应原子发布 UTF-8 JSON 到 `$RR_WECHAT_EXPORTS/<账号别名>/<开始>_<结束>.json`。推迟补交时流程继续等待同窗。公共文章链接可作溯源，完整日窗覆盖由授权导出方确认。缺少完整导出的账号保持未检查或检查失败。项目不得用单条文章链接冒充完整列表。
+- 每次执行至多为每个订阅提交一个闭合 UTC 日。事务同时写入已检查记录、画像结果、回执和水位。源端失败、窗口不完整或发布回滚时水位保持，后续从同一日起重试。进程退出时保留未完成回执，重跑可接续。并发提交以水位、画像版本和来源版本为准，过期结果记为已失效。成功的零命中照常提交。
+- 回执锁定当轮画像版本、检查数、命中数和记录快照。人工复核和保留数是这些命中对应推荐的当前去重状态，后续人工操作会改变读数。选入课题是独立操作。推荐区的主题发现标记依据本库路径，判断订阅独有收益还需对照同期主题检查成功回执。
+
+公众号合成导出示例，保存为 `demo-publisher/2026-12-09_2026-12-10.json`。
+
+```json
+{"account":"demo-publisher","start":"2026-12-09","end":"2026-12-10","complete":true,"items":[{"id":"example-event","date":"2026-12-09","title":"Orbital webinar","url":"https://example.invalid/event","summary":"An example event notice."}]}
+```
+
+直接检查并回读 JSON 回执。退出码 1 表示至少一来源失败或无可执行来源。故障修正后发起同一检查命令。
+
+```bash
+python3 -m inbox.monitor_cli --db "$RR_MONITOR_DB" check --source microbiome --until 2026-12-10
+python3 -m inbox.monitor_cli --db "$RR_MONITOR_DB" check --source wechat-example \
+  --until 2026-12-10 --wechat-dir "$RR_WECHAT_EXPORTS"
+python3 -m inbox.monitor_cli --db "$RR_MONITOR_DB" status
+```
+
+## n8n 手动复验
+
+在私有自托管 n8n 进程中导入[期刊](workflows/journal.json)与[公众号](workflows/wechat.json)工作流。两个文件分别可导入，有手动入口和各自的 UTC 定时触发器，导入后保持未发布。执行进程需要 Python 3、仓库目录、同一隔离库和已授权导出目录。n8n 2.x 默认禁用 Execute Command，需在获准隔离实例的节点配置中显式启用。启动时将前面的 `RR_MONITOR_ROOT`、`RR_MONITOR_DB` 和 `RR_WECHAT_EXPORTS` 传入该进程。更多用法见 [n8n CLI](https://docs.n8n.io/hosting/cli-commands/)。
+
+```bash
+export N8N_USER_FOLDER="$PWD/.rr-inbox/monitor-demo/n8n"
+export N8N_RUNNERS_BROKER_PORT=38971 # 在本机选用空闲端口
+export N8N_RUNNERS_BROKER_LISTEN_ADDRESS=127.0.0.1
+export NODES_EXCLUDE='["n8n-nodes-base.localFileTrigger"]'
+n8n import:workflow --input=inbox/workflows --separate
+n8n execute --id=RadarJournals032
+n8n execute --id=RadarWeChatWf032
+```
+
+CLI 和手动工作流都可复跑。若继续检查下一日，公众号需要下一日的完整导出。两套工作流分别只覆盖启用的同类来源。以上入口无需发布工作流或切换常驻服务。 [#32 验收索引](evidence/issue32-subscriptions.md)

@@ -12,6 +12,8 @@ from urllib.parse import parse_qs, urlsplit
 
 from .classification import TYPES, validate_tags
 from .demo import DEMO
+from .monitor import Monitor
+from .monitor_web import monitoring_page, recommendations_page
 from .pubmed import PubMed
 from .store import Store, TRACKING_INTERVAL
 from .triage_model import LocalModel
@@ -94,6 +96,12 @@ class Handler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         if url.path == "/style.css":
             self.send_content(CSS, "text/css; charset=utf-8")
+        elif url.path == "/recommendations":
+            saved = parse_qs(url.query).get("notice") == ["saved"]
+            body = recommendations_page(self.server.store, self.server.token, "推荐操作已保存。" if saved else "")
+            self.send_content(body.encode(), "text/html; charset=utf-8")
+        elif url.path == "/monitoring":
+            self.send_content(monitoring_page(self.server.store).encode(), "text/html; charset=utf-8")
         elif url.path in ("/", "/catalog"):
             params = parse_qs(url.query)
             try:
@@ -157,6 +165,22 @@ class Handler(BaseHTTPRequestHandler):
         store = self.server.store.for_topic(topic_id)
         zotero = self.server.zotero
         path = urlsplit(self.path).path
+        if path == "/recommendation-action":
+            try:
+                required = ("recommendation", "action", "event", "profile")
+                if any(len(values.get(key, ())) != 1 for key in required):
+                    raise ValueError("缺少有效的推荐操作参数。")
+                Monitor(store).act(int(data["recommendation"]), data["action"],
+                                   expected_event=int(data["event"]), expected_profile=int(data["profile"]),
+                                   topic_id=topic_id if "topic" in data else None)
+            except ValueError as error:
+                body = recommendations_page(store, self.server.token, str(error), error=True)
+                self.send_content(body.encode(), "text/html; charset=utf-8", 400)
+                return
+            self.send_response(303)
+            self.send_header("Location", "/recommendations?notice=saved")
+            self.end_headers()
+            return
         from_catalog = path == "/classification" and values.get("catalog") == ["1"]
         try:
             if self.server.worker.offline and path in (

@@ -1,0 +1,139 @@
+"""Run subscription checks or register research monitoring over MCP stdio."""
+
+import argparse
+import json
+import sqlite3
+import sys
+from pathlib import Path
+
+from .monitor import KINDS, Monitor
+from .store import Store
+
+PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
+STRING = {"type": "string"}
+INTEGER = {"type": "integer", "minimum": 0}
+
+
+def object_schema(properties, required):
+    return {"type": "object", "properties": properties, "required": required, "additionalProperties": False}
+
+
+PROFILE_SCHEMA = object_schema({
+    "name": STRING, "expected_version": INTEGER,
+    "rules": {"type": "array", "items": object_schema({
+        "all": {"type": "array", "items": STRING}, "reason": STRING,
+    }, ["all", "reason"])},
+}, ["name", "rules", "expected_version"])
+SOURCE_SCHEMA = object_schema({
+    "id": STRING, "kind": {"enum": list(KINDS)}, "name": STRING, "locator": STRING,
+    "start": {"type": "string", "format": "date"}, "enabled": {"type": "boolean"},
+    "expected_revision": INTEGER,
+}, ["id", "kind", "name", "locator", "start", "expected_revision"])
+TOOLS = [
+    {"name": "monitor_status", "description": "Read profile, registered sources, and recent run receipts.",
+     "inputSchema": object_schema({}, [])},
+    {"name": "monitor_save_profile", "description": "Save a profile revision and reevaluate observed content.",
+     "inputSchema": PROFILE_SCHEMA},
+    {"name": "monitor_save_source", "description":
+     "Register or update a journal ISSN or authorized WeChat export subscription. Use revision 0 for a new source.",
+     "inputSchema": SOURCE_SCHEMA},
+]
+
+
+def _result(result, *, error=False):
+    return {"isError": error, "content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}]}
+
+
+def _rpc_error(request_id, code, message):
+    return {"jsonrpc": "2.0", "id": request_id, "error": {"code": code, "message": message}}
+
+
+def serve_mcp(monitor, reader=sys.stdin, writer=sys.stdout):
+    handlers = {"monitor_status": monitor.status, "monitor_save_profile": monitor.save_profile,
+                "monitor_save_source": monitor.save_source}
+    negotiated = False
+    for line in reader:
+        try:
+            request = json.loads(line)
+        except ValueError:
+            print(json.dumps(_rpc_error(None, -32700, "Invalid JSON.")), file=writer, flush=True)
+            continue
+        if not isinstance(request, dict) or request.get("jsonrpc") != "2.0" or not isinstance(
+                request.get("method"), str) or ("id" in request and type(request["id"]) not in (int, str)):
+            print(json.dumps(_rpc_error(None, -32600, "Invalid request.")), file=writer, flush=True)
+            continue
+        if "id" not in request:
+            continue
+        request_id, method = request["id"], request["method"]
+        params = request.get("params", {})
+        base = {"jsonrpc": "2.0", "id": request_id}
+        if not isinstance(params, dict):
+            response = _rpc_error(request_id, -32602, "Expected object parameters.")
+        elif method == "initialize" and not negotiated and isinstance(params.get("protocolVersion"), str):
+            version = params["protocolVersion"]
+            response = dict(base, result={"protocolVersion": version if version in PROTOCOLS else PROTOCOLS[0],
+                                          "capabilities": {"tools": {}},
+                                          "serverInfo": {"name": "research-radar", "version": "1.0"}})
+            negotiated = True
+        elif method == "ping":
+            response = dict(base, result={})
+        elif not negotiated:
+            response = _rpc_error(request_id, -32600, "Initialize before calling tools.")
+        elif method == "tools/list":
+            response = dict(base, result={"tools": TOOLS})
+        elif method == "tools/call":
+            handler = handlers.get(params.get("name")) if isinstance(params.get("name"), str) else None
+            arguments = params.get("arguments", {})
+            if handler is None or not isinstance(arguments, dict):
+                response = _rpc_error(request_id, -32602, "Unknown tool or invalid arguments.")
+            else:
+                try:
+                    result = _result(handler(**arguments))
+                except (ValueError, TypeError) as error:
+                    result = _result({"error": str(error)}, error=True)
+                except sqlite3.Error:
+                    result = _result({"error": "Monitor database operation failed."}, error=True)
+                response = dict(base, result=result)
+        else:
+            response = _rpc_error(request_id, -32601, "Method not found.")
+        print(json.dumps(response, ensure_ascii=False), file=writer, flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--db", type=Path, required=True)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("mcp")
+    commands.add_parser("status")
+    run = commands.add_parser("check")
+    selection = run.add_mutually_exclusive_group(required=True)
+    selection.add_argument("--source")
+    selection.add_argument("--kind", choices=KINDS)
+    run.add_argument("--until", help="exclusive UTC day boundary for a single source")
+    run.add_argument("--wechat-dir", type=Path)
+    options = parser.parse_args()
+    path = options.db.expanduser().resolve()
+    if not path.parent.is_dir():
+        parser.error("Create the private database directory first.")
+    monitor = Monitor(Store(path))
+    if options.command == "mcp":
+        serve_mcp(monitor)
+        return 0
+    if options.command == "status":
+        print(json.dumps(monitor.status(), ensure_ascii=False))
+        return 0
+    if options.until and not options.source:
+        parser.error("--until requires --source")
+    try:
+        if options.source:
+            results = [monitor.run_source(options.source, until=options.until, wechat_root=options.wechat_dir)]
+        else:
+            results = monitor.run_kind(options.kind, wechat_root=options.wechat_dir)
+    except ValueError as error:
+        parser.error(str(error))
+    print(json.dumps(results, ensure_ascii=False))
+    return int(not results or any(row["state"] in ("failed", "not_checked") for row in results))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

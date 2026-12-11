@@ -10,6 +10,7 @@ from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 
 from .classification import TYPES, classification_snapshot, infer, validate_tags
+from .monitor_schema import SCHEMA as MONITOR_SCHEMA, merge_work_recommendations
 from .pubmed import BATCH_SIZE, ONE_DAY
 from .triage import TIERS, VERSION, rule_triage, screen, triage_payload
 from .triage_model import InvalidJudgment, ModelUnavailable
@@ -22,7 +23,7 @@ TASK_STATES = ("queued", "running", "complete", "empty", "incomplete", "truncate
 FINISHED_TASKS = ("complete", "empty", "incomplete", "truncated")
 TRACKING_INTERVAL = 24 * 60 * 60
 CLASSIFICATION_RULE_SCHEMA = 17
-SCHEMA_VERSION = CLASSIFICATION_RULE_SCHEMA
+SCHEMA_VERSION = 18
 TOPIC_IDS = (1, 2)
 DOI_PATTERN = re.compile(r"10\.\d{4,9}/\S+")
 TRIAGE_RECENCY = "r.created_at, r.rowid"
@@ -268,13 +269,15 @@ SCHEMA = (
         PRIMARY KEY (topic_id, work_id)
     )""",
     """CREATE INDEX IF NOT EXISTS topic_work_by_work ON topic_work (work_id, decision)""",
-)
+) + MONITOR_SCHEMA
 
 CURRENT_WORKS = """SELECT work_id FROM discovery JOIN run ON run.id=discovery.run_id
                    WHERE run.version=?
                    UNION
                    SELECT work_id FROM citation_path JOIN citation_run ON citation_run.id=citation_path.run_id
-                   WHERE citation_run.version=?"""
+                   WHERE citation_run.version=?
+                   UNION
+                   SELECT work_id FROM topic_selection WHERE topic_id=tw.topic_id"""
 
 OBSERVATION_FROM_PATHS = """(
     SELECT CASE WHEN count(*)=count(observed) THEN min(observed) END FROM (
@@ -304,6 +307,8 @@ TOPIC_OBSERVATIONS = """
         FROM citation_path path JOIN citation_run ON citation_run.id=path.run_id JOIN topic USING(version)
         LEFT JOIN citation_task task ON (task.run_id, task.seed_id, task.source, task.direction)
                                      = (path.run_id, path.seed_id, path.source, path.direction)
+        UNION ALL
+        SELECT topic_id,work_id,selected_at FROM topic_selection
     ) GROUP BY topic_id,work_id
 """
 
@@ -815,6 +820,13 @@ class Store:
         target = db.execute("SELECT * FROM work WHERE id=?", (target_id,)).fetchone()
         other = db.execute("SELECT * FROM work WHERE id=?", (other_id,)).fetchone()
         Store._merge_memberships(db, target_id, other_id)
+        db.execute("""INSERT INTO topic_selection(topic_id,work_id,selected_at)
+                      SELECT topic_id,?,selected_at FROM topic_selection WHERE work_id=?
+                      ON CONFLICT(topic_id,work_id) DO UPDATE SET
+                        selected_at=min(topic_selection.selected_at,excluded.selected_at)""",
+                   (target_id, other_id))
+        db.execute("DELETE FROM topic_selection WHERE work_id=?", (other_id,))
+        merge_work_recommendations(db, target_id, other_id)
         for table in ("reading_event", "triage_revision", "triage_result"):
             db.execute(f"UPDATE OR IGNORE {table} SET work_id=? WHERE work_id=?", (target_id, other_id))
             db.execute(f"DELETE FROM {table} WHERE work_id=?", (other_id,))
@@ -1584,6 +1596,8 @@ class Store:
                           (SELECT value FROM identifier WHERE work_id=work.id AND kind='pmid') AS pmid,
                           (SELECT value FROM identifier WHERE work_id=work.id AND kind='doi') AS doi,
                           (SELECT value FROM identifier WHERE work_id=work.id AND kind='source') AS source_key,
+                          EXISTS (SELECT 1 FROM topic_selection selected
+                                  WHERE selected.topic_id=tw.topic_id AND selected.work_id=work.id) AS manual_selection,
                           first_topic.version AS first_topic_version,
                           first_tracking.version AS first_tracking_version,
                           CASE WHEN NOT tw.observation_unknown THEN observed.observed END AS first_observed_at,
@@ -1631,6 +1645,8 @@ class Store:
                 (self.topic_id, version, version),
             ).fetchall()
             discoveries = {}
+            for row in db.execute("SELECT work_id FROM topic_selection WHERE topic_id=?", (self.topic_id,)):
+                discoveries[row["work_id"]] = [{"kind": "recommendation"}]
             citation_windows = {}
             for row in pubmed_paths:
                 discoveries.setdefault(row["work_id"], []).append({
@@ -1659,6 +1675,8 @@ class Store:
                     paper["arrival"] = "topic"
                 elif row["first_tracking_version"] is not None and (history or row["first_tracking_version"] == version):
                     paper["arrival"] = "tracking"
+                elif row["manual_selection"]:
+                    paper["arrival"] = "recommendation"
                 else:
                     paper["arrival"] = None
                 paper["triage"] = screening.get(row["id"], {"auto": None, "revisions": [], "error": ""})

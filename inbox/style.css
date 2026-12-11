@@ -139,3 +139,5 @@ button.compact { padding: 3px 7px; }
 .overview thead th { font-weight: 600; }
 .overview tbody tr { border-top: 1px solid var(--line); }
 .overview a[aria-current="true"] { color: var(--ink); font-weight: 700; }
+
+.overview-links { display: flex; flex-wrap: wrap; gap: .25rem 1rem; }

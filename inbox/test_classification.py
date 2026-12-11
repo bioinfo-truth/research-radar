@@ -704,7 +704,7 @@ class ClassificationTest(unittest.TestCase):
         self.assertTrue(copy_database(self.path, upgraded, upgrade=True)["matches"])
         report = reconcile(self.path, upgraded, upgrade=True)
         self.assertTrue(report["matches"])
-        self.assertEqual((report["before_user_version"], report["after_user_version"]), (16, 17))
+        self.assertEqual((report["before_user_version"], report["after_user_version"]), (16, SCHEMA_VERSION))
         with Store(upgraded).connection() as db:
             self.assertEqual(dict(db.execute("SELECT id,automatic_type FROM work WHERE id IN (?,?)",
                                              (automatic, edited))),

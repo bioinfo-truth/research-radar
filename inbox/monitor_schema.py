@@ -126,7 +126,8 @@ def migrate_observation_history(db):
     # The old projection could be overwritten within the same version. Keep its
     # reasons, but leave the effective inputs and evaluation time unknown.
     db.execute("""INSERT INTO monitor_assessment_snapshot(item_id,profile_version,reason,exclusion_reason,evaluated_at)
-                   SELECT item_id,profile_version,reason,exclusion_reason,NULL FROM monitor_assessment""")
+                   SELECT item_id,profile_version,reason,exclusion_reason,NULL FROM monitor_assessment
+                   ORDER BY item_id,profile_version""")
     db.execute("""UPDATE monitor_assessment SET snapshot_id=(SELECT id FROM monitor_assessment_snapshot s
                    WHERE s.item_id=monitor_assessment.item_id AND s.profile_version=monitor_assessment.profile_version)""")
 

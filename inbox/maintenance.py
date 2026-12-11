@@ -118,6 +118,33 @@ def migrated_pmid_rows(db, work_columns):
             "additional_identifiers": Counter(map(tuple, db.execute(extra)))}
 
 
+def verify_monitor_history(original, migrated):
+    """Verify the assessment reasons and first-reception facts derived during upgrade."""
+    exclusion = "exclusion_reason" if "exclusion_reason" in table_columns(original, "monitor_assessment") else "''"
+    expected = Counter(map(tuple, original.execute(f"""SELECT item_id,profile_version,reason,{exclusion},
+                          NULL,NULL,NULL,NULL,NULL FROM monitor_assessment""")))
+    snapshot_fields = ("item_id", "profile_version", "reason", "exclusion_reason", "title", "summary",
+                       "source_name", "source_revision", "evaluated_at")
+    if table_rows(migrated, "monitor_assessment_snapshot", snapshot_fields) != expected or migrated.execute("""
+        SELECT 1 FROM monitor_assessment a LEFT JOIN monitor_assessment_snapshot s ON s.id=a.snapshot_id
+        WHERE s.id IS NULL OR (a.item_id,a.profile_version,a.reason,a.exclusion_reason)
+                           != (s.item_id,s.profile_version,s.reason,s.exclusion_reason)
+        LIMIT 1""").fetchone():
+        raise ValueError("The migration changed original subscription assessments or invented historical inputs.")
+
+    reception = {}
+    for item, run, ended in original.execute("""SELECT ri.item_id,r.id,r.finished_at FROM monitor_run_item ri
+            JOIN monitor_run r ON r.id=ri.run_id WHERE r.state='succeeded' AND r.finished_at IS NOT NULL
+            ORDER BY r.finished_at,r.id"""):
+        reception.setdefault(item, (run, ended))
+    recovered = {item: (run, received) for item, run, received in migrated.execute(
+        "SELECT id,first_run_id,received_at FROM monitor_item WHERE first_run_id IS NOT NULL OR received_at IS NOT NULL")}
+    names = dict(original.execute("""SELECT r.id,s.name FROM monitor_run r LEFT JOIN monitor_source s
+                                      ON s.id=r.source_id AND s.revision=r.source_revision"""))
+    if recovered != reception or dict(migrated.execute("SELECT id,source_name FROM monitor_run")) != names:
+        raise ValueError("The migration changed subscription reception times or source revisions.")
+
+
 def verify_migration_facts(original, migrated):
     """Keep the original business records authoritative for preserved fields."""
     layout, version, original_tables = schema(original)
@@ -151,6 +178,9 @@ def verify_migration_facts(original, migrated):
             expected = Counter(map(tuple, migrated.execute(LEGACY_MEMBERSHIPS)))
             if actual != expected:
                 raise ValueError("The migration changed the original topic's memberships or decisions.")
+            continue
+        if name == "monitor_assessment_snapshot" and "monitor_assessment" in original_tables and version < 20:
+            verify_monitor_history(original, migrated)
             continue
         if migrated.execute(f"SELECT 1 FROM {identifier(name)} LIMIT 1").fetchone() is not None:
             raise ValueError(f"The migration added unexpected records: {name}")

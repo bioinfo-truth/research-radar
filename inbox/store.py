@@ -21,7 +21,7 @@ DIRECTIONS = ("backward", "forward")
 TASK_STATES = ("queued", "running", "complete", "empty", "incomplete", "truncated", "failed")
 FINISHED_TASKS = ("complete", "empty", "incomplete", "truncated")
 TRACKING_INTERVAL = 24 * 60 * 60
-CLASSIFICATION_RULE_SCHEMA = 11
+CLASSIFICATION_RULE_SCHEMA = 12
 SCHEMA_VERSION = CLASSIFICATION_RULE_SCHEMA
 TOPIC_IDS = (1, 2)
 DOI_PATTERN = re.compile(r"10\.\d{4,9}/\S+")
@@ -419,8 +419,6 @@ class Store:
                 db.execute(statement)
             if legacy:
                 cls._migrate_legacy(db)
-            if "doi" not in {row["name"] for row in db.execute("PRAGMA table_info(staging)")}:
-                db.execute("ALTER TABLE staging ADD COLUMN doi TEXT")
             work_columns = {row["name"] for row in db.execute("PRAGMA table_info(work)")}
             if "reading_conflict" not in work_columns:
                 db.execute("ALTER TABLE work ADD COLUMN reading_conflict INTEGER NOT NULL DEFAULT 0")
@@ -430,6 +428,7 @@ class Store:
                 db.execute(f"""UPDATE work SET first_observation_unknown=1
                                WHERE created_at='' OR {OBSERVATION_FROM_PATHS} IS NULL""")
             additions = {
+                "staging": {"doi": "TEXT", "publication_types": "TEXT NOT NULL DEFAULT '[]'"},
                 "topic": {"topic_id": "INTEGER NOT NULL DEFAULT 1 CHECK (topic_id IN (1, 2))"},
                 "work": {"first_topic_run": "INTEGER REFERENCES run",
                          "first_tracking_run": "INTEGER REFERENCES citation_run",
@@ -673,9 +672,12 @@ class Store:
 
     def stage(self, run_id, offset, papers, sha):
         with self.connection(write=True) as db:
-            db.executemany("INSERT INTO staging(run_id,pmid,title,date,sort_date,journal,doi) VALUES (?,?,?,?,?,?,?)", (
-                (run_id, p.pmid, p.title, p.date, p.sort_date, p.journal, normalize_doi(p.doi)) for p in papers
-            ))
+            db.executemany(
+                """INSERT INTO staging(run_id,pmid,title,date,sort_date,journal,doi,publication_types)
+                   VALUES (?,?,?,?,?,?,?,?)""",
+                ((run_id, p.pmid, p.title, p.date, p.sort_date, p.journal,
+                  normalize_doi(p.doi), json.dumps(p.publication_types)) for p in papers),
+            )
             db.execute("INSERT INTO batch VALUES (?,?,?)", (run_id, offset, sha))
             db.execute("UPDATE run SET next_offset=? WHERE id=?", (offset + len(papers), run_id))
 
@@ -691,14 +693,15 @@ class Store:
                WHERE identifier.kind=? AND identifier.value=?""", (kind, value),
         ).fetchone()
 
-    def _new_work(self, db, record):
-        literature_type, tags = self._classification_values(record.title, "resolved")
+    def _new_work(self, db, record, *, publication_types="[]"):
+        classification = self._classification_values(record.title, "resolved", publication_types)
         work_id = db.execute(
-            """INSERT INTO work(id,title,date,date_basis,sort_date,journal,url,automatic_type,automatic_tags)
+            """INSERT INTO work(id,title,date,date_basis,sort_date,journal,url,
+                                publication_types,automatic_type,automatic_tags)
                VALUES ((SELECT coalesce(max(id),0)+1 FROM
-                   (SELECT id FROM work UNION ALL SELECT old_id AS id FROM work_alias)),?,?,?,?,?,?,?,?)""",
+                   (SELECT id FROM work UNION ALL SELECT old_id AS id FROM work_alias)),?,?,?,?,?,?,?,?,?)""",
             (record.title, record.date, record.date_basis, record.sort_date,
-             record.journal, record.url, literature_type, tags),
+             record.journal, record.url, publication_types, *classification),
         ).lastrowid
         for kind, value in (("pmid", record.pmid), ("doi", record.doi),
                             ("source", self._source_value(record))):
@@ -848,7 +851,7 @@ class Store:
         db.execute("DELETE FROM identity_conflict WHERE work_a=? OR work_b=?", (other_id, other_id))
         db.execute("DELETE FROM work WHERE id=?", (other_id,))
 
-    def _resolve(self, db, record, run_id=None):
+    def _resolve(self, db, record, run_id=None, *, publication_types="[]"):
         """Return the work IDs reached by this record and whether a work was created."""
         source_value = self._source_value(record)
         candidates = []
@@ -858,7 +861,7 @@ class Store:
                 if work and work["id"] not in [candidate["id"] for candidate in candidates]:
                     candidates.append(work)
         if not candidates:
-            work_id = self._new_work(db, record)
+            work_id = self._new_work(db, record, publication_types=publication_types)
             return [work_id], True
 
         pmids, dois = set(), set()
@@ -934,33 +937,37 @@ class Store:
                 basis = "pubmed:pubdate"
                 record = SimpleNamespace(**{**dict(row), "source": "pubmed", "source_key": None,
                                             "date_basis": basis, "url": PUBMED_URL.format(row["pmid"])})
-                linked, _ = self._resolve(db, record)
+                types = row["publication_types"]
+                linked, _ = self._resolve(db, record, publication_types=types)
                 work = self._find_work(db, "pmid", row["pmid"])
                 if work is None:
                     # The DOI pointed to a work with another PMID. Preserve the
                     # search hit under its own PMID and expose the conflicting IDs.
                     note, = db.execute("SELECT identity_note FROM work WHERE id=?", (linked[0],)).fetchone()
                     record.doi = None
-                    work_id = self._new_work(db, record)
+                    work_id = self._new_work(db, record, publication_types=types)
                     db.execute("""UPDATE work SET identity='review',identity_note=?,
                                                   automatic_type='unclassified',automatic_tags='[]' WHERE id=?""",
                                (note, work_id))
                 else:
                     work_id = work["id"]
-                    if (work["title"], work["date"], work["sort_date"], work["journal"]) != (
-                            row["title"], row["date"], row["sort_date"], row["journal"]):
+                    if types == "[]":
+                        # Older staged batches and summaries without evidence preserve stored types.
+                        types = work["publication_types"]
+                    fields = ("title", "date", "sort_date", "journal")
+                    if (types != work["publication_types"]
+                            or any(work[field] != row[field] for field in fields)):
                         changed += 1
                         date_value, date_basis = row["date"], basis
                         if len(work["date"]) == 10 and len(row["date"]) != 10:
                             date_value, date_basis = work["date"], work["date_basis"]
-                        classification = self._classification_values(row["title"], work["identity"],
-                                                                     work["publication_types"])
+                        classification = self._classification_values(row["title"], work["identity"], types)
                         db.execute(
                             """UPDATE work SET title=?,date=?,sort_date=?,journal=?,date_basis=?,
-                               url=?,automatic_type=?,automatic_tags=? WHERE id=?""",
+                               url=?,publication_types=?,automatic_type=?,automatic_tags=? WHERE id=?""",
                             (row["title"], date_value, work["sort_date"] if date_basis != basis else row["sort_date"],
                              row["journal"], date_basis,
-                             PUBMED_URL.format(row["pmid"]), *classification, work_id),
+                             PUBMED_URL.format(row["pmid"]), types, *classification, work_id),
                         )
                 self._attach(db, job["topic_id"], work_id, topic_run=run_id)
                 db.execute("INSERT OR IGNORE INTO discovery(run_id,work_id) VALUES (?,?)", (run_id, work_id))

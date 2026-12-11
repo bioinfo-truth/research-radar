@@ -49,6 +49,10 @@ CLINICAL_POPULATION = (
     r"|在(?:成人|儿童)?患者中"
 )
 SYNTHESIS_PUBLICATION_TYPES = {"review", "systematic review", "scoping review", "meta-analysis"}
+CONSENSUS_PUBLICATION_TYPES = {
+    "guideline", "practice guideline", "consensus statement",
+    "consensus development conference", "consensus development conference, nih",
+}
 MECHANISM_FINDING = (
     r"\b(?:mediates|reveals?|demonstrates?|knockout mice|gene knockdown)\b"
     r"|敲除后|敲低后|揭示.{0,12}机制"
@@ -64,6 +68,10 @@ def validate_tags(tags):
 
 def classification_snapshot(paper):
     return json.dumps((paper["classification_revision"], paper["literature_type"], paper["tags"]))
+
+
+def normalize_publication_types(values):
+    return tuple(sorted({value.strip().casefold() for value in values if value.strip()}))
 
 
 def infer(title, identity, publication_types=()):
@@ -89,6 +97,8 @@ def infer(title, identity, publication_types=()):
     for kind in ("synthesis", "standard", "consensus"):
         if re.search(TYPE_PATTERNS[kind], title, re.IGNORECASE):
             return kind, labels
+    if publication_types & CONSENSUS_PUBLICATION_TYPES:
+        return "consensus", labels
     if publication_types & SYNTHESIS_PUBLICATION_TYPES:
         return "synthesis", labels
     for kind in ("resource", "model", "technology"):

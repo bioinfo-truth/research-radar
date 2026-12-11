@@ -133,6 +133,17 @@ class ClassificationTest(unittest.TestCase):
                          ("synthesis", ("clinical", "meta_analysis")))
         self.assertEqual(infer(title, "review", ("Review",)), ("unclassified", ()))
 
+    def test_classifies_guidelines_and_their_reviews_by_primary_contribution(self):
+        for title, types, expected in (
+            ("Recommendations for reporting", ("Review", "Practice Guideline"), "consensus"),
+            ("Recommendations for reporting", ("Review", "Consensus Development Conference"), "consensus"),
+            ("Clinical practice guidelines for reporting", ("Review",), "consensus"),
+            ("A systematic review of clinical practice guidelines", ("Review",), "synthesis"),
+            ("An international standard for terminology", ("Review",), "standard"),
+        ):
+            with self.subTest(title=title, types=types):
+                self.assertEqual(infer(title, "resolved", types)[0], expected)
+
     def test_preclinical_trials_and_meta_analyses_stay_out_of_clinical_filters(self):
         trial = Paper("900000010", "A randomized controlled trial in mice", "2024", "2024-01-01", "Fixture")
         meta = Paper("900000011", "A meta-analysis of randomized controlled trials in mice",
@@ -257,6 +268,28 @@ class ClassificationTest(unittest.TestCase):
             self.assertEqual(tuple(db.execute("SELECT automatic_type,automatic_tags,publication_types FROM work "
                                               "WHERE id=?", (work,)).fetchone()),
                              ("unclassified", '["animal"]', '[]'))
+
+    @unittest.skipUnless(sqlite3.sqlite_version_info >= (3, 35), "SQLite 3.35+ required to construct schema 11 fixture")
+    def test_migrate_version_eleven_resumes_staged_pubmed_batch_and_keeps_evidence(self):
+        paper = self.records[-1]
+        run_id = self.store.enqueue("backfill")
+        self.store.claim()
+        self.store.snapshot(run_id, [paper.pmid], "fixture-search")
+        self.store.stage(run_id, 0, [paper], "fixture-batch")
+        with self.store.connection(write=True) as db:
+            db.execute("ALTER TABLE staging DROP COLUMN publication_types")
+            db.execute("PRAGMA user_version=11")
+            db.execute("UPDATE work SET publication_types=?,automatic_type='synthesis' WHERE id=?",
+                       ('["practice guideline", "review"]', self.unknown))
+        upgraded = self.path.with_name("upgraded.sqlite3")
+        self.assertTrue(copy_database(self.path, upgraded, upgrade=True)["matches"])
+        resumed = Store(upgraded)
+        self.assertEqual(resumed.claim()["next_offset"], 1)
+        resumed.complete(run_id)
+        with resumed.connection() as db:
+            row = db.execute("SELECT publication_types,automatic_type FROM work WHERE id=?", (self.unknown,)).fetchone()
+            self.assertEqual(tuple(row), ('["practice guideline", "review"]', "consensus"))
+            self.assertEqual(db.execute("SELECT changed_count FROM run WHERE id=?", (run_id,)).fetchone()[0], 0)
 
     def test_offline_import_is_atomic_repeatable_and_rejects_a_stale_form(self):
         source = self.records[8]

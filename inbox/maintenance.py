@@ -12,6 +12,7 @@ from operator import itemgetter
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from .classification import normalize_publication_types
 from .store import (
     CLASSIFICATION_RULE_SCHEMA, LEGACY_MEMBERSHIPS, SCHEMA_VERSION, TOPIC_IDS, TRIAGE_RECENCY, Store, active_topic,
 )
@@ -395,7 +396,7 @@ def apply_publication_types(path, metadata_path):
             raise ValueError("PMIDs must be unique positive decimal strings.")
         if not isinstance(types, list) or any(not isinstance(value, str) or not value.strip() for value in types):
             raise ValueError("publication_types must be an array of nonblank strings.")
-        records[pmid] = sorted({value.strip().casefold() for value in types})
+        records[pmid] = normalize_publication_types(types)
     uri = path.expanduser().resolve().as_uri() + "?mode=rw"
     with closing(sqlite3.connect(uri, uri=True)) as db, db:
         db.row_factory = sqlite3.Row

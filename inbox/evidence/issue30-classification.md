@@ -84,3 +84,52 @@ python3 -m inbox.maintenance apply-publication-types "$RUN/classified.sqlite3" "
 ```
 
 分类和全文针对性回归 13 项通过，含首次陈旧表单拒绝、纯动物与临床筛选、录入回滚和归并。原样项目检查发现 126 项，123 项通过，3 项因缺省归档目录跳过。补入原批准归档后 126 项全部通过。M0 采集专项 9 项及差异检查通过。项目命令见[复验](#复验)。完整命令、分项回执、首次试验失败及修正后的结果保存在授权证据目录。
+
+## 常规增量回放与待核复验
+
+2026-12-11，Linux x86_64，Python 3.14.4，SQLite 3.46.1。续接候选 `ee3a8b6db80d615c8cca77e4aed551ad6d3fa84e1da0411695eba704707c6ffd` 和本文固定基线。在 #28 获准真实隔离副本上迁移至 schema 12，并用独立合成库回放常规采集。来源回执于同日读取。 [常规入口](https://github.com/bioinfo-truth/research-radar/issues/30#issuecomment-7607298889) · [待核验证集](https://github.com/bioinfo-truth/research-radar/issues/30#issuecomment-7607200644)
+
+### 合成回放
+
+以 `Worker.run` 消费三个正常入队的增量窗口。PubMed 客户端正常构造请求、解析 ESearch 与 ESummary JSON、计算响应摘要。仅 HTTP 传输替换为四篇合成书目的响应，关闭自动采集与引文轮询。每轮均为一次 `esearch.fcgi`（含 `crdt` 和 `mdat`）后接一次含四个 PMID 的 `esummary.fcgi`（版本 2.0）。共 6 次模拟请求，外部 PubMed 请求为 0。请求格式参考 NLM 文档与 Winter 2017 第 521 页的 ESummary 字段示例。 [NLM](https://dataguide.nlm.nih.gov/eutilities/utilities.html) · [ESummary 字段示例](https://journal.r-project.org/articles/RJ-2017-058/RJ-2017-058.pdf#page=2)
+
+| 增量轮次 | 新增课题关联／书目更新 | 验证结果 |
+| --- | --- | --- |
+| A 首轮 | 4／0 | `pubtype` 含 `Review` 的新文献归综述与证据综合，缺字段或空数组的模糊题名保留待核。 |
+| B 首轮 | 4／1 | 缺字段保留此前采集的出版类型，空数组保留此前离线录入的出版类型。另一篇仅变更出版类型便从待核转为综述。 |
+| B 重放 | 0／0 | 四篇在两个主题均可见，全局去重后仍为四篇。人工类型和标签优先，A 收录和 B 略过在重开后各自保留。 |
+
+既有进程退出用例现覆盖携带 `Review` 的已提交暂存批次。重开后仅请求剩余书目，先前暂存的综述正常发布。另验证 schema 11 在途批次迁移后继续发布，保留已录入证据。常规与离线入口共用自动规则。合成原始机制正对照为明确实验发现，只有 `Journal Article` 且题名模糊的对照仍待核。指南或共识声明有具体出版类型或题名证据时归共识，系统评价指南的论文归综述与证据综合。 [NLM 临床实践指南](https://meshb.nlm.nih.gov/record/ui?name=Practice+Guideline) · [NLM 共识声明](https://meshb.nlm.nih.gov/record/ui?ui=D016446)
+
+### 真实副本
+
+文献出版类型来自获准保存的 Europe PMC MED 快照。本轮校验了原六篇文件和全量 66 篇快照的 SHA-256，并将 66 个 PMID 与首版 schema 9 真实副本逐一匹配。首版待核集合含 53 篇，其中 18 篇明确带 `Review`。本轮逐条导入并核对这 **18/18** 篇的自动类型和有效类型，全部由待核转归综述。已公开示例 `43085462`、`42989696`、`38717124` 均通过。原六篇另由独立的六篇快照复验，全部转归综述。快照没有指南或共识出版类型，共存规则由上面的合成用例覆盖。 [六篇复验来源](https://github.com/bioinfo-truth/research-radar/issues/30#issuecomment-7607267735) · [66 篇快照来源](https://github.com/bioinfo-truth/research-radar/issues/30#issuecomment-7607382142)
+
+| 输入及历史范围 | 全量 | 已分类 | 待核 | 临床 | 机制 | 工程 | 算法 | 资源 | 综述 | 共识 | 标准 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 迁移后仅题名，全局及 A 各自 | 66 | 5 | 61 | 2 | 0 | 1 | 0 | 0 | 2 | 0 | 0 |
+| 仅录入原六篇，全局及 A 各自 | 66 | 11 | 55 | 2 | 0 | 1 | 0 | 0 | 8 | 0 | 0 |
+| 原六篇加待核 18 篇，全局及 A 各自 | 66 | 29 | 37 | 2 | 0 | 1 | 0 | 0 | 26 | 0 | 0 |
+| 独立全量 66 篇录入，全局及 A 各自 | 66 | 30 | 36 | 2 | 0 | 1 | 0 | 0 | 27 | 0 | 0 |
+| 上述各路径的 B | 1 | 1 | 0 | 0 | 0 | 1 | 0 | 0 | 0 | 0 | 0 |
+
+B 的唯一书目与 A 共享，全局只计一次。三份获准副本完成迁移对账（8 → 12 一份，11 → 12 两份）。含人工修订和公开荟萃分析对照的另一份副本加入 18 篇证据后，全局和 A 各为 67／30／37，临床 2、算法 1、综述 27，B 为 1／1／0，其算法类型和标签沿用人工修订。原六篇、待核 18 篇和全量路径分别匹配并更新 6、18、66 篇，重放均更新 0 篇。录入前后逐行核对 21 张非书目表与书目其他列，保留主题决定、人工记录、初筛和两条全文绑定。统计在七份副本或状态中通过 210 组 HTTP 下钻，逐组比对精确书目集合、计数和分类合计。
+
+在补录 18 篇后的进一步隔离副本完成 60 组下钻、两条初筛重建和回环服务重启。两主题继续显示同一人工类型和标签，B 恢复原决定后 A 保持收录。两主题合计四次全文 HTTP 200，均为原批准附件的 15 页字节回放，摘要一致。既有公开临床荟萃分析仍可用「临床＋荟萃分析」组合查回。原六篇的前轮检验、MED 快照来源和本轮实测分别存证。本轮未重查 Europe PMC、未实时采集、未复取正式 Zotero，未对生产读写。
+
+### 本轮复验入口
+
+合成回放与回归按以下命令执行。归档补验沿用 [#21 的三个固定归档](issue21-upgrade-2026-12-10.md#审查修复复跑)。
+
+```bash
+python3 -m unittest -v \
+  inbox.test_inbox.InboxTest.test_incremental_worker_uses_existing_summaries_for_shared_classification \
+  inbox.test_inbox.InboxTest.test_process_death_resumes_committed_batch_and_keeps_config \
+  inbox.test_classification \
+  inbox.test_zotero.ZoteroTest.test_topic_decisions_and_retriage_share_the_same_read_only_binding
+test -f inbox/__main__.py && python3 -m unittest discover -v && python3 -m unittest discover -s research/m0/collection -v && git diff --check
+```
+
+真实副本按[升级演练](../UPGRADE.md#在授权副本上演练)备份至独立文件。使用上面两个获准快照，分别取六篇文件中的 `records`，以及 66 篇快照里同时属于首版待核集合且出版类型含 `Review` 的 18 条。两批依次通过 `python3 -m inbox.maintenance apply-publication-types <已升级的隔离库> <输入JSON>` 录入，每次重跑检查 `updated` 为 0。全量路径另从未录入的迁移副本开始，直接使用 66 篇快照。用 `--offline --tracking-interval-seconds 0` 启动回环服务，核对全局和 A/B 历史范围。输入筛选脚本、逐篇结果、请求序列及分项日志随授权回执保存。
+
+针对性回归 17 项通过。原样项目检查发现 129 项，126 项通过，3 项因缺省归档目录跳过。补入批准归档后 129 项全部通过，M0 采集专项 9 项及差异检查通过。

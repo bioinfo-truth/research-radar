@@ -18,7 +18,8 @@ from .monitor_schema import (
     recommendation_match_evidence, run_assessment_evidence,
 )
 from .store import (
-    CLASSIFICATION_RULE_SCHEMA, LEGACY_MEMBERSHIPS, SCHEMA_VERSION, TOPIC_IDS, TRIAGE_RECENCY, Store, active_topic,
+    CLASSIFICATION_RULE_SCHEMA, LEGACY_MEMBERSHIPS, LEGACY_MEMBERSHIP_COLUMNS, SCHEMA_VERSION, TOPIC_IDS,
+    TRIAGE_RECENCY, Store, active_topic,
 )
 from .triage import VERSION, rule_triage, triage_payload
 
@@ -277,7 +278,7 @@ def verify_migration_facts(original, migrated):
             raise ValueError(f"The migration changed original records or columns: {name}")
     for name in sorted(migrated_tables - original_tables):
         if name == "topic_work":
-            actual = Counter(map(tuple, migrated.execute("SELECT * FROM topic_work")))
+            actual = table_rows(migrated, name, LEGACY_MEMBERSHIP_COLUMNS)
             expected = Counter(map(tuple, migrated.execute(LEGACY_MEMBERSHIPS)))
             if actual != expected:
                 raise ValueError("The migration changed the original topic's memberships or decisions.")

@@ -31,14 +31,6 @@ def collect(store, client, job):
     store.complete(run_id)
 
 
-def _outcome(state):
-    if state.get("truncated"):
-        return "truncated"
-    if state.get("degraded"):
-        return "incomplete"
-    return "complete"
-
-
 def _readonly(error):
     message = str(error).lower()
     return "readonly" in message or "read-only" in message
@@ -97,8 +89,7 @@ def collect_citations(store, client, run):
                     store.stage_citation(run_id, seed_id, source, direction, page.records, state)
                     if state["done"]:
                         break
-            store.publish_citation_task(run_id, seed_id, source, direction, _outcome(state),
-                                       state.get("note"))
+            store.publish_citation_task(run_id, seed_id, source, direction)
         except CitationError as error:
             store.fail_citation_task(run_id, seed_id, source, direction, str(error))
             if error.kind == "auth":

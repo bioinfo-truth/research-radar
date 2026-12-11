@@ -43,7 +43,7 @@ def classification_params(literature_type, tags):
 
 
 def inbox_url(decision="all", *, history=False, notice=None, arrival="all", topic_id=1,
-              literature_type="all", tags=()):
+              literature_type="all", tags=(), citation_detail=None):
     params = {"filter": decision}
     if topic_id != 1:
         params["topic"] = topic_id
@@ -53,6 +53,8 @@ def inbox_url(decision="all", *, history=False, notice=None, arrival="all", topi
         params["arrival"] = arrival
     if notice:
         params["notice"] = notice
+    if citation_detail:
+        params["citation_run"] = citation_detail
     return "/?" + urlencode([*params.items(), *classification_params(literature_type, tags)])
 
 
@@ -295,23 +297,70 @@ def seed_panel(topic, seeds, token, view_fields):
     """
 
 
-def citation_history(runs, token, *, offline=False):
+def citation_relation_text(relation):
+    kind = relation["kind"]
+    if kind == "baseline":
+        event = f'基线 #{relation["event_run"]}'
+    elif kind == "later":
+        event = f'跟踪后首次看到 #{relation["event_run"]}'
+    else:
+        event = "基线或后续发现未知"
+    first_seen = (f'#{relation["first_run"]} · {relation["first_seen"]} UTC'
+                  if relation["first_seen"] else "未知")
+    return f'{event} · 关系首次观察 {first_seen}'
+
+
+def citation_work_details(run, topic_id):
+    if not run["observed_works"]:
+        return ""
+    if "works" not in run:
+        url = escape(inbox_url(topic_id=topic_id, history=True, citation_detail=run["id"]))
+        return (f'<a href="{url}#citation-run-{run["id"]}">'
+                f'本轮候选明细（{run["observed_works"]} 篇）</a>')
+    items = []
+    url = escape(inbox_url(topic_id=topic_id, history=True))
+    labels = {"first": "本轮首次入题", "existing": "原已在课题", "unknown": "本轮是否首次入题未知"}
+    for work in run["works"]:
+        relations = []
+        for relation in work["relations"]:
+            sources = "、".join(SOURCES[source] for source in relation["sources"])
+            prefix = {"unknown": "本轮归类未知 · ", "seen": "本轮再次看到 · "}.get(relation["status"], "")
+            relations.append(f'<li>种子 {escape(relation["seed"])} · {DIRECTIONS[relation["direction"]]} · '
+                             f'{sources} · {prefix}{citation_relation_text(relation)}</li>')
+        title = escape(work["title"] or "（来源未提供题名）")
+        published = escape(work["date"] or "未知")
+        basis = f'（{escape(basis_label(work["date_basis"]))}）' if work["date_basis"] else ""
+        intake_at = f'{work["first_observed_at"]} UTC' if work["first_observed_at"] else "未知"
+        items.append(f'<li><a href="{url}#work-{work["id"]}">{title}</a> · {labels[work["intake"]]}'
+                     f'<div>首次入题 {intake_at} · 发表日期 {published}{basis} · 引用建立日期未知</div>'
+                     f'<ul>{"".join(relations)}</ul></li>')
+    return (f'<details open><summary>本轮候选明细（{run["observed_works"]} 篇）</summary>'
+            f'<ol>{"".join(items)}</ol></details>')
+
+
+def citation_history(runs, token, *, topic_id=1, offline=False):
     if not runs:
         return '<p class="muted">暂无引文采集记录。</p>'
     entries = []
     for run in runs:
         scheduled = run["scheduled_at"]
         label = "定期前向引文" if scheduled else "引文采集"
-        receipt = ""
-        if run["candidates"] is not None and run["state"] in ("complete", "partial", "failed"):
-            added = "净新增" if scheduled else "新增"
-            if scheduled and run["state"] == "complete" and run["new_count"] == 0:
-                added = "完整检查，净新增"
-            receipt = (f'去重候选 {run["candidates"]} · {added} {run["new_count"]}'
-                       f' · 身份冲突 {run["conflict_count"] or 0}')
-            if finished_counts := run.get("finished_counts"):
-                receipt += (f'（当前归并计数。本轮结束时去重候选 {finished_counts["candidates"]}，'
-                            f'净新增 {finished_counts["new_count"]}）')
+        coverage = run["coverage"]
+        later = "未知" if coverage["later"] is None else f'{coverage["later"]} 条关系'
+        if coverage["later"] is None and coverage["confirmed_later"]:
+            later += f'（已确认 {coverage["confirmed_later"]} 条）'
+        intake = f'{run["first_intakes"]} 篇'
+        if not coverage["complete"] or run["unknown_intakes"]:
+            intake = f'未知（已确认 {intake}）' if run["first_intakes"] else "未知"
+        receipt = (f'已观察去重候选 {run["observed_works"]} 篇 · 基线 {coverage["baseline"]} 条关系'
+                   f' · 后续首次发现 {later} · 首次入题 {intake}')
+        if coverage["unknown"]:
+            receipt += f' · 归类未知 {coverage["unknown"]} 条关系'
+        if run["conflict_count"]:
+            receipt += f' · 身份冲突 {run["conflict_count"]}'
+        if finished_counts := run.get("finished_counts"):
+            receipt += (f'（轮次结束时去重候选 {finished_counts["candidates"]}，'
+                        f'首次入题 {finished_counts["new_count"]}）')
         timing = f'{escape(run["created_at"])} UTC'
         frozen = ""
         if scheduled:
@@ -329,8 +378,14 @@ def citation_history(runs, token, *, offline=False):
             seed = task["seed_pmid"] or task["seed_doi"]
             error = f'<div class="error">{escape(task["error"])}</div>' if task["error"] else ""
             counts = f'{task["fetched"]} / {task["unique_count"]}'
-            if not scheduled:
-                counts += f' / {task["new_count"]}'
+            baseline = "尚未完整检查"
+            if task["coverage_unknown"]:
+                baseline = "未知"
+            elif task["baseline_run"] is not None:
+                prefix = "本组首次完整 · " if task["is_baseline"] else ""
+                history_url = escape(inbox_url(topic_id=topic_id, history=True))
+                baseline = (f'{prefix}<a href="{history_url}#citation-run-{task["baseline_run"]}">'
+                            f'#{task["baseline_run"]}</a> · {task["baseline_at"]} UTC')
             rows.append(f"""
               <tr>
                 <td>{escape(str(seed))}</td>
@@ -339,6 +394,7 @@ def citation_history(runs, token, *, offline=False):
                 <td><span class="run-state {task["state"]}">{TASK_STATES[task["state"]]}</span></td>
                 <td>{counts}</td>
                 <td>{task["total"] if task["total"] is not None else "—"}</td>
+                <td>{baseline}</td>
                 <td>{error}</td>
               </tr>""")
         retry = ""
@@ -354,7 +410,7 @@ def citation_history(runs, token, *, offline=False):
             retry = f'<p class="muted">{hint}</p>'
         error = f'<p class="error">{escape(run["error"])}</p>' if run["error"] else ""
         entries.append(f"""
-          <li>
+          <li id="citation-run-{run["id"]}">
             <div class="run-line"><strong>{label} · v{run["version"]}</strong>
               <span class="run-state {run["state"]}">{CITATION_STATES[run["state"]]}</span></div>
             <div>{run["start"]} 至 {run["end"]} · #{run["id"]}</div>
@@ -363,10 +419,11 @@ def citation_history(runs, token, *, offline=False):
             <details><summary>{len(rows)} 组查询明细</summary>
               <div class="table-wrap"><table class="tasks">
                 <thead><tr><th>种子</th><th>来源</th><th>方向</th><th>状态</th>
-                  <th>{"采回/去重" if scheduled else "采回/去重/新增"}</th><th>报告数</th><th></th></tr></thead>
+                  <th>采回/去重</th><th>报告数</th><th>来源首次完整检查</th><th></th></tr></thead>
                 <tbody>{"".join(rows)}</tbody>
               </table></div>
             </details>
+            {citation_work_details(run, topic_id)}
             {retry}
           </li>
         """)
@@ -598,10 +655,11 @@ def article(paper, paths, token, view_fields, version, zotero=None):
         if row["kind"] == "pubmed":
             trail.append(f'PubMed 检索 · {KINDS[row["run_kind"]]} · v{row["version"]} · {window(row)} · 轮次 {run_ids}')
         else:
-            seed = row["seed_pmid"] or row["seed_title"]
+            seed = row["seed_pmid"] or row["seed_doi"] or row["seed_title"]
             method = "定期跟踪 · " if row["scheduled"] else ""
             trail.append(f'{method}{SOURCES[row["source"]]} · {DIRECTIONS[row["direction"]]} · '
-                         f'种子 {escape(str(seed))} · v{row["version"]} · {cited_window(row)} · 轮次 {run_ids}')
+                         f'种子 {escape(str(seed))} · v{row["version"]} · {cited_window(row)} · 轮次 {run_ids}'
+                         + (f' · {citation_relation_text(row["relation"])}' if row.get("relation") else ""))
     other = ""
     if len(trail) > 1:
         items = "".join(f"<li>{value}</li>" for value in trail[1:])
@@ -610,6 +668,7 @@ def article(paper, paths, token, view_fields, version, zotero=None):
     if paper["bucket"]:
         badges.append(f'<span class="badge {paper["bucket"]}">{BUCKETS[paper["bucket"]]}</span>')
     sources = sorted({SOURCES[row["source"]] for row in paths if row["kind"] == "citation"})
+    citation_date = " · 引用建立日期未知" if sources else ""
     for source in sources:
         badges.append(f'<span class="badge source">{escape(source)}</span>')
     conflict = ""
@@ -635,7 +694,7 @@ def article(paper, paths, token, view_fields, version, zotero=None):
         <div class="paper-copy" id="work-{work_id}">
           <h3>{heading}</h3>
           <p class="metadata">发表日期 {date_text}{basis}{journal} · {identifiers}</p>
-          <p class="metadata">首次观察 {observed}</p>
+          <p class="metadata">首次入题 {observed}{citation_date}</p>
           <p class="badges">{"".join(badges)}</p>
           {conflict}
           {classification_editor(paper, token, view_fields)}
@@ -658,10 +717,11 @@ def article(paper, paths, token, view_fields, version, zotero=None):
 
 def page(store, selected, csrf, message="", error=False, interval=0, *, history=False,
          model_version=None, offline=False, tracking_interval=0, arrival="all", zotero=None,
-         literature_type="all", tags=()):
+         literature_type="all", tags=(), citation_detail=None):
     day = datetime.now(UTC).date()
-    topic, _, papers, runs, paths, collected = store.view(
-        "all", history=history, model_version=model_version, zotero_library=zotero.library if zotero else None)
+    topic, _, papers, runs, paths, collected, citation_runs = store.view(
+        "all", history=history, model_version=model_version, zotero_library=zotero.library if zotero else None,
+        with_citations=True, citation_detail=citation_detail)
     required = set(tags)
     papers = [paper for paper in papers if required.issubset(paper["tags"])]
     selected_works = {paper["id"] for paper in papers if selected in ("all", paper["decision"], effective_tier(paper))}
@@ -675,7 +735,6 @@ def page(store, selected, csrf, message="", error=False, interval=0, *, history=
     elif arrival != "all":
         papers = [paper for paper in papers if paper["arrival"] == arrival]
     seeds = store.seeds(topic["version"]) if topic else []
-    citation_runs = store.citation_runs(limit=None if history else 8)
     token = hidden("csrf", csrf) + hidden("topic", store.topic_id)
     base_fields = (hidden("filter", selected) + hidden("scope", "history" if history else "current")
                    + hidden("arrival", arrival))
@@ -834,7 +893,7 @@ def page(store, selected, csrf, message="", error=False, interval=0, *, history=
         <section class="panel">
           <div class="panel-heading"><h2>一层引文采集</h2><a href="{refresh}">刷新</a></div>
           <p class="muted">手动采集查询参考文献与前向引用。{tracking_schedule}</p>
-          {citation_history(citation_runs, token, offline=offline)}
+          {citation_history(citation_runs, token, topic_id=store.topic_id, offline=offline)}
         </section>
         <section class="panel">
           <div class="panel-heading"><h2>PubMed 采集记录</h2><a href="{refresh}">刷新</a></div>

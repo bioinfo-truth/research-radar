@@ -7,6 +7,7 @@ from collections import Counter
 from contextlib import contextmanager
 from copy import copy
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 
 from .citation_history import CitationHistory, DIRECTIONS, FINISHED_TASKS, SOURCES, seed_direction
@@ -50,6 +51,10 @@ def zotero_binding(paper, *, pdf=False):
     if pdf and (sync["state"] != "ready" or not ITEM_KEY.fullmatch(sync["attachment_key"] or "")):
         return None
     return sync
+
+
+class CitationRunUnavailable(LookupError):
+    """The requested run is outside the readable topic or does not exist."""
 
 
 SCHEMA = (
@@ -395,9 +400,16 @@ def bucket_for(text, start, end):
 
 
 class Store:
-    def __init__(self, path):
+    def __init__(self, path, *, read_only=False):
         self.path = path
         self.topic_id = 1
+        self.read_only = read_only
+        if read_only:
+            self._read_uri = Path(path).resolve().as_uri() + "?mode=ro"
+            with self.connection() as db:
+                if db.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
+                    raise ValueError("只读收件箱需要已升级到当前版本的数据库。")
+            return
         db = sqlite3.connect(self.path)
         db.row_factory = sqlite3.Row
         try:
@@ -526,7 +538,10 @@ class Store:
 
     @contextmanager
     def connection(self, *, write=False):
-        db = sqlite3.connect(self.path)
+        if self.read_only:
+            db = sqlite3.connect(self._read_uri, uri=True)
+        else:
+            db = sqlite3.connect(self.path)
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys=ON")
         try:
@@ -1088,9 +1103,10 @@ class Store:
                        (work_id, work_id, membership["decision"], topic_id))
 
     @staticmethod
-    def is_included(db, work_id, *, resolved=False):
+    def is_included(db, work_id, *, resolved=False, topic_id=None):
         return db.execute("""SELECT 1 FROM topic_work WHERE work_id=? AND decision='included'
-                             AND (NOT ? OR NOT reading_conflict)""", (work_id, resolved)).fetchone() is not None
+                             AND (NOT ? OR NOT reading_conflict) AND (? IS NULL OR topic_id=?)""",
+                          (work_id, resolved, topic_id, topic_id)).fetchone() is not None
 
     def decide(self, work_id, decision, *, zotero_library=None):
         if decision not in ("pending", "included", "skipped"):
@@ -1623,10 +1639,11 @@ class Store:
             )
 
     @staticmethod
-    def _triage_for_view(db, version, model_version):
+    def _triage_for_view(db, topic, model_version, *, uncached=()):
         results = {}
-        if version is None:
+        if topic is None:
             return results
+        version = topic["version"]
         for row in db.execute(
             f"""SELECT r.* FROM triage_result r JOIN work w ON w.id=r.work_id
                WHERE r.version=? AND r.title=w.title AND r.identity=w.identity
@@ -1637,6 +1654,13 @@ class Store:
             entry = results.setdefault(row["work_id"], {"revisions": []})
             key = "rule" if row["engine"] == VERSION else "model"
             entry[key] = dict(row)
+        for paper in uncached:
+            entry = results.setdefault(paper["id"], {"revisions": []})
+            if "rule" not in entry:
+                result, error = rule_triage(topic, paper["title"], paper["identity"])
+                tier, relevance, category, reason, _ = result
+                entry["rule"] = dict(version=version, engine=VERSION, tier=tier, relevance=relevance,
+                                     category=category, reason=reason, error=error)
         for row in db.execute("""SELECT triage_revision.* FROM triage_revision JOIN topic USING(version)
                                  WHERE active AND topic_id=(SELECT topic_id FROM topic WHERE version=?)
                                  ORDER BY id""", (version,)):
@@ -1652,7 +1676,7 @@ class Store:
             entry["auto"] = model if use_model else rule
         return results
 
-    def overview(self, *, day=None):
+    def overview(self, *, day=None, topic_id=None):
         day = day or datetime.now(UTC).date()
         with self.connection() as db:
             totals = {row["topic_id"]: dict(row) for row in db.execute(
@@ -1663,32 +1687,36 @@ class Store:
                            sum(CASE WHEN NOT tw.observation_unknown AND date(observed.observed)=?
                                     THEN 1 ELSE 0 END) AS new_count
                     FROM topic_work tw LEFT JOIN observed USING(topic_id,work_id)
-                    GROUP BY tw.topic_id""", (str(day),))}
+                    WHERE (? IS NULL OR tw.topic_id=?)
+                    GROUP BY tw.topic_id""", (str(day), topic_id, topic_id))}
             topics = []
-            for topic_id in TOPIC_IDS:
-                scoped = self.for_topic(topic_id)
+            for visible_id in TOPIC_IDS if topic_id is None else (topic_id,):
+                scoped = self.for_topic(visible_id)
                 topic = scoped.topic(db)
                 version = topic["version"] if topic else None
                 last = db.execute(
                     """SELECT run.* FROM run JOIN topic USING(version)
                        WHERE topic_id=? AND state='complete' ORDER BY datetime(finished_at) DESC,id DESC LIMIT 1""",
-                    (topic_id,),
+                    (visible_id,),
                 ).fetchone()
                 point = db.execute("SELECT end FROM checkpoint WHERE version=?", (version,)).fetchone()
-                topics.append({"id": topic_id, "topic": topic, "last": last,
+                topics.append({"id": visible_id, "topic": topic, "last": last,
                                "checkpoint": point["end"] if point else None,
-                               **totals.get(topic_id, dict.fromkeys(
+                               **totals.get(visible_id, dict.fromkeys(
                                    ("total", "pending", "included", "skipped", "new_count"), 0))})
-            return db.execute("SELECT count(*) FROM work").fetchone()[0], topics
+            unique = (db.execute("SELECT count(*) FROM work").fetchone()[0] if topic_id is None
+                      else topics[0]["total"])
+            return unique, topics
 
-    def catalog(self):
+    def catalog(self, *, topic_id=None):
         with self.connection() as db:
             rows = db.execute(f"""SELECT work.id,title,topic_id,{CLASSIFICATION_FIELDS},
                                         (SELECT value FROM identifier WHERE work_id=work.id AND kind='pmid') AS pmid,
                                         (SELECT value FROM identifier WHERE work_id=work.id AND kind='doi') AS doi
                                  FROM work LEFT JOIN topic_work ON work.id=topic_work.work_id
                                  {CLASSIFICATION_JOIN}
-                                 ORDER BY work.id DESC,topic_id""").fetchall()
+                                 WHERE (? IS NULL OR topic_id=?)
+                                 ORDER BY work.id DESC,topic_id""", (topic_id, topic_id)).fetchall()
             works = {}
             for row in rows:
                 if row["id"] not in works:
@@ -1697,19 +1725,28 @@ class Store:
                     works[row["id"]]["topics"].append(row["topic_id"])
             return list(works.values())
 
-    def zotero_open_binding(self, work_id, library, *, pdf=False):
+    def zotero_open_binding(self, work_id, library, *, pdf=False, topic_id=None):
         """Read the saved binding and its authorization in a single snapshot."""
         with self.connection() as db:
-            work = self._work(db, work_id)
+            if topic_id is None:
+                work = self._work(db, work_id)
+            else:
+                # Historical aliases lack topic provenance. Scoped URLs use canonical IDs.
+                work = db.execute("""SELECT work.* FROM work JOIN topic_work tw ON work.id=tw.work_id
+                                     WHERE work.id=? AND tw.topic_id=? AND tw.decision='included'
+                                       AND NOT tw.reading_conflict""", (work_id, topic_id)).fetchone()
+                if not work:
+                    return None
             work_id = work["id"]
             sync = db.execute("""
                 SELECT work_id,library,revision,state,item_key,attachment_key,conflicting_key,pmid,doi
                 FROM zotero_sync WHERE work_id=? AND library=?
             """, (work_id, library)).fetchone()
             ids = self._identifiers(db, work_id)
+            included = topic_id is not None or self.is_included(db, work_id, resolved=True)
             return zotero_binding({"identity": work["identity"], "zotero": sync,
                                    "pmid": ids.get("pmid"), "doi": ids.get("doi"),
-                                   "shared_included": self.is_included(db, work_id, resolved=True)}, pdf=pdf)
+                                   "shared_included": included}, pdf=pdf)
 
     def zotero_inclusions(self, library):
         """Read all topic inclusions and their current-library records in one snapshot."""
@@ -1748,8 +1785,14 @@ class Store:
 
     def view(self, decision, *, history=False, model_version=None, zotero_library=None, with_citations=False,
              citation_detail=None):
-        self.refresh_triage(history=history)
+        if not self.read_only:
+            self.refresh_triage(history=history)
         with self.connection() as db:
+            if self.read_only and citation_detail is not None and not db.execute(
+                """SELECT 1 FROM citation_run JOIN topic USING(version) WHERE id=? AND topic_id=?""",
+                (citation_detail, self.topic_id),
+            ).fetchone():
+                raise CitationRunUnavailable
             topic = self.topic(db)
             active_version = topic["version"] if topic else None
             version = None if history else active_version
@@ -1769,6 +1812,7 @@ class Store:
                           first_tracking.version AS first_tracking_version,
                           CASE WHEN NOT tw.observation_unknown THEN observed.observed END AS first_observed_at,
                           EXISTS (SELECT 1 FROM topic_work included WHERE included.work_id=work.id
+                                  AND (NOT ? OR included.topic_id=tw.topic_id)
                                   AND included.decision='included' AND NOT included.reading_conflict) AS shared_included
                    FROM topic_work tw JOIN work ON work.id=tw.work_id
                    {CLASSIFICATION_JOIN}
@@ -1777,10 +1821,13 @@ class Store:
                    LEFT JOIN citation_run first_tracking ON first_tracking.id=tw.first_tracking_run
                    WHERE tw.topic_id=? AND (? IS NULL OR work.id IN ({CURRENT_WORKS}))
                    ORDER BY work.sort_date DESC, work.id DESC""",
-                (self.topic_id, version, version, version),
+                (self.read_only, self.topic_id, version, version, version),
             ).fetchall()
-            zotero = {row["work_id"]: dict(row) for row in db.execute(
-                "SELECT * FROM zotero_sync WHERE library=?", (zotero_library,))} if zotero_library else {}
+            zotero = {row["work_id"]: dict(row) for row in db.execute("""
+                SELECT * FROM zotero_sync WHERE library=? AND (NOT ? OR EXISTS (
+                    SELECT 1 FROM topic_work WHERE work_id=zotero_sync.work_id
+                    AND topic_id=? AND decision='included' AND NOT reading_conflict))
+            """, (zotero_library, self.read_only, self.topic_id))} if zotero_library else {}
             counts = Counter()
             for paper in rows:
                 counts[paper["decision"]] += 1
@@ -1836,7 +1883,7 @@ class Store:
                     path["relation"] = citation.relations.get((*seed_direction(row), row["work_id"]))
                 discoveries.setdefault(row["work_id"], []).append(path)
             papers = []
-            screening = self._triage_for_view(db, active_version, model_version)
+            screening = self._triage_for_view(db, topic, model_version, uncached=rows if self.read_only else ())
             for row in rows:
                 paper = classified_work(row)
                 if zotero_library:

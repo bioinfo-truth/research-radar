@@ -6,7 +6,7 @@
 
 | 当前次序 | 研究者可以做什么 | 如何决定下一步 |
 | --- | --- | --- |
-| 已派发 · [登记新的监测课题 #68](https://github.com/bioinfo-truth/research-radar/issues/68) | 研究者可让获授权的智能体登记和修订课题，再从收件箱查看采集、初筛及运行依据。 | 用合成第三课题验证登记重试、重复书目归并、独立筛选与课题权限，核对既有两课题升级后的数据。 |
+| 已合并、隔离验收通过 · [登记新的监测课题 #68](https://github.com/bioinfo-truth/research-radar/issues/68) | 由负责人智能体登记或修订课题，从收件箱选择新课题并发起首次回溯，此后自动增量。 | 第三课题登记重放、配置版本、采集与初筛轮转、共享书目、读者范围及旧库升级已验证。常驻入口尚未升级。[验收回执](https://github.com/bioinfo-truth/research-radar/issues/68#issuecomment-7624405554) |
 | 已合并、隔离验收通过 · [单课题分析交付 #64](https://github.com/bioinfo-truth/research-radar/issues/64) | 从「已收录文献分析」按文献类型或发现来源汇总，点击编号回查课题内的文献与发现轮次。 | 两种汇总、课题权限、超时续跑和重复交付均已在隔离库复验，七项专项测试通过。常驻入口尚未升级。[验收回执](https://github.com/bioinfo-truth/research-radar/issues/64#issuecomment-7621997770) · [合并版本 #66](https://github.com/bioinfo-truth/research-radar/pull/66) |
 | 已合并、隔离验收通过 · [单课题只读收件箱 #60](https://github.com/bioinfo-truth/research-radar/issues/60) | 受邀研究者只读获准课题，负责人可切换两个课题并分别筛选。 | 两个课题各有一篇私有论文，共用一篇论文。三种身份的列表、统计、决定和全文权限均已隔离验证。常驻读者入口尚未部署，开放前须有可信身份与课题授权。[最终验收](https://github.com/bioinfo-truth/research-radar/issues/60#issuecomment-7620377241) · [合并版本 #62](https://github.com/bioinfo-truth/research-radar/pull/62) |
 | 已合并、隔离验收通过 · [关键文献引文基线 #56](https://github.com/bioinfo-truth/research-radar/issues/56) | 从课题回执区分首次跟踪时已有的引用、后续首次观察到的引用和首次进入课题的论文。 | 克罗恩病试验的两个来源返回 28 条和 41 条，归并后共 41 篇，5 篇原已关联，36 篇首次进入隔离收件箱。同输入复查零新增；再增加两条引用关系，仅一篇首次入题，原有人工决定保留。[验收记录](https://github.com/bioinfo-truth/research-radar/issues/56#issuecomment-7617505093)。常驻版本尚未切换。常驻每日跟踪待启用确认。[真实基线](https://github.com/bioinfo-truth/research-radar/issues/13#issuecomment-7616694713) · [补检与原检索式的对照](https://github.com/bioinfo-truth/research-radar/issues/13#issuecomment-7616754860) |

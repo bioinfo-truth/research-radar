@@ -20,7 +20,8 @@ from .store import Store, TRACKING_INTERVAL
 from .triage_model import LocalModel
 from .web import ARRIVALS, FILTERS, catalog, catalog_url, inbox_url, page
 from .worker import Worker
-from .zotero import FulltextUnavailable, ZoteroSync, configure as configure_zotero
+from .zotero import FulltextUnavailable, IdentityReview, ZoteroSync, configure as configure_zotero, match
+from .zotero_api import ZoteroError
 
 CSS = Path(__file__).with_name("style.css").read_bytes()
 MESSAGES = {"saved": "主题已保存。", "queued": "回溯已排队，请刷新采集记录查看结果。",
@@ -93,6 +94,32 @@ class Handler(BaseHTTPRequestHandler):
         body = catalog(self.server.store, csrf=self.server.token, message=message, error=error, **classification)
         self.send_content(body.encode(), "text/html; charset=utf-8", 400 if error else 200)
 
+    def personal_zotero_item_location(self, work_id):
+        zotero = self.server.zotero
+        if not zotero or not zotero.library.startswith("users/") or work_id >= 2**63:
+            return None
+        store, library = self.server.store, zotero.library
+        try:
+            binding = store.zotero_open_binding(work_id, library)
+            if not binding:
+                return None
+            key = binding["item_key"]
+            item = zotero.api.item(key)
+            if not item:
+                return None
+            ids = {kind: binding[kind] for kind in ("pmid", "doi") if binding[kind]}
+            match([item], ids, "", key)
+            owner = item["library"]
+            if owner["type"] != "user" or str(owner["id"]) != library.removeprefix("users/"):
+                return None
+            root = owner["links"]["alternate"]["href"]
+            slug = re.fullmatch(r"https://(?:www\.)?zotero\.org/([A-Za-z0-9_.-]+)/?", root)
+            if not slug or slug[1] in (".", "..") or store.zotero_open_binding(work_id, library) != binding:
+                return None
+            return f"{root.rstrip('/')}/items/{key}"
+        except (IdentityReview, ZoteroError, KeyError, TypeError, ValueError):
+            return None
+
     def do_GET(self):
         if not self.allowed_host():
             return
@@ -130,11 +157,29 @@ class Handler(BaseHTTPRequestHandler):
                         history=params.get("scope") == ["history"],
                         arrival=arrival_filter(params.get("arrival", ["all"])[0]), topic_id=int(topic[0]),
                         **classification)
+        elif (item := re.fullmatch(r"/zotero-item/([1-9][0-9]{0,18})", url.path)):
+            location = self.personal_zotero_item_location(int(item[1]))
+            if not location:
+                self.send_error(404, "Zotero item unavailable")
+                return
+            self.send_response(303)
+            self.send_header("Location", location)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.end_headers()
         elif (attachment := re.fullmatch(r"/fulltext/([1-9][0-9]{0,18})", url.path)):
             zotero = self.server.zotero
             work_id = int(attachment[1])
+            store = self.server.store
+            body = None
             try:
-                body = zotero.open_pdf(work_id, report_unavailable=True) if zotero and work_id < 2**63 else None
+                if zotero and work_id < 2**63:
+                    library = zotero.library
+                    binding = store.zotero_open_binding(work_id, library, pdf=True)
+                    if binding:
+                        body = zotero.open_pdf(work_id, report_unavailable=True)
+                        if body and store.zotero_open_binding(work_id, library, pdf=True) != binding:
+                            body = None
             except FulltextUnavailable as error:
                 self.send_content(str(error).encode(), "text/plain; charset=utf-8", error.status,
                                   retry_after=error.retry_after)

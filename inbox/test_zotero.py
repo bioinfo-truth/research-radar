@@ -32,7 +32,7 @@ from .test_classification import form_snapshot
 from .test_inbox import Provider
 from .worker import Worker, collect, collect_citations
 from .zotero import FREE_TAG, FreePDF, IdentityReview, ZoteroSync, pdf_role
-from .zotero_api import ZoteroAPI
+from .zotero_api import NoRedirect, ZoteroAPI
 
 DOI = "10.5555/radar25"
 OTHER_DOI = "10.5555/radar25-other"
@@ -67,8 +67,8 @@ PDF = fixture_pdf()
 class LoopbackAPI(ZoteroAPI):
     """Reuse the production HTTP protocol with transport restricted to the fixture."""
 
-    def __init__(self, base, linked_root=None):
-        super().__init__("group", "42", "fixture-key", shutil.which("pdfinfo"), linked_root=linked_root)
+    def __init__(self, base, linked_root=None, *, library_type="group"):
+        super().__init__(library_type, "42", "fixture-key", shutil.which("pdfinfo"), linked_root=linked_root)
         self.base = base
         self.opener.add_handler(ProxyHandler({}))
 
@@ -141,7 +141,7 @@ class ZoteroHandler(BaseHTTPRequestHandler):
 
     def authorized(self, path):
         key = self.headers.get("Zotero-API-Key")
-        api = path.startswith("/" + LIBRARY + "/")
+        api = path.startswith(("/" + LIBRARY + "/", "/users/42/"))
         if (api and (key != "fixture-key" or self.server.denied)) or (not api and key is not None):
             self.reply(403)
             return False
@@ -174,7 +174,7 @@ class ZoteroHandler(BaseHTTPRequestHandler):
                 else:
                     self.reply(200, body)
                 return
-            parts = path.path.removeprefix(f"/{LIBRARY}/items/").split("/")
+            parts = path.path.removeprefix(f"/{LIBRARY}/items/").removeprefix("/users/42/items/").split("/")
             key = parts[0]
             if key == "top" or parts[-1] == "children":
                 query = parse_qs(path.query)
@@ -484,7 +484,7 @@ class ZoteroTest(unittest.TestCase):
         self.assertEqual(self.free.fetches, [])
         self.assertFalse(self.sync.wake.is_set())
         self.assertEqual(html.count('<li class="paper">'), 2)
-        self.assertIn(f"{DEMO['name']}、Synthetic &lt;B&gt;", html)
+        self.assertIn(f"主题 A · {DEMO['name']}、主题 B · Synthetic &lt;B&gt;", html)
         item_url = self.state()["item_url"]
         pdf_link = f"/fulltext/{self.work_id}"
         self.assertEqual(html.count(f'href="{item_url}"'), 1)
@@ -513,10 +513,13 @@ class ZoteroTest(unittest.TestCase):
         self.assertIn('action="/zotero-fetch"', inbox)
         self.assertIn("PDF 已核验", inbox)
 
+        self.store.save(dict(DEMO, name="Synthetic <B>", query="shared-name"))
+        same_name = get("/monitoring/zotero")
+        self.assertIn("主题 A · Synthetic &lt;B&gt;、主题 B · Synthetic &lt;B&gt;</p>", same_name)
         with self.store.connection(write=True) as db:
             db.execute("UPDATE topic_work SET reading_conflict=1 WHERE work_id=? AND topic_id=2", (self.work_id,))
         conflicted = get("/monitoring/zotero")
-        self.assertIn(f"{DEMO['name']}、Synthetic &lt;B&gt;（决定待核）", conflicted)
+        self.assertIn("主题 A · Synthetic &lt;B&gt;、主题 B · Synthetic &lt;B&gt;（决定待核）", conflicted)
         self.assertEqual(conflicted.count(f'href="{pdf_link}"'), 1)
         with self.browser.open(base + pdf_link, timeout=3) as response:
             self.assertEqual(response.read(), PDF)
@@ -528,11 +531,11 @@ class ZoteroTest(unittest.TestCase):
     def test_monitoring_zotero_and_direct_open_respect_binding_and_inclusion_scope(self):
         b = self.store.for_topic(2)
         b.save(dict(DEMO, name="Synthetic B", query="fixture-b"))
-        provider = Provider(10)
+        provider = Provider(11)
         b.enqueue("backfill")
         collect(self.store, provider, self.store.claim())
         cases = ("unbound", "other-library", "decision-conflict", "identity-conflict", "stale",
-                 "pending", "skipped", "unseen", "binding-conflict", "unsafe-url")
+                 "pending", "skipped", "unseen", "binding-conflict", "unsafe-url", "ready-with-conflict")
         ids = dict(zip(cases, (b.work_id(pmid) for pmid in provider.ids), strict=True))
         for case, work_id in ids.items():
             if case == "skipped":
@@ -556,7 +559,8 @@ class ZoteroTest(unittest.TestCase):
                                                       conflicting_key,pmid,detail)
                               VALUES (?,?,?,?,?,?,?,?,?)""",
                            (work_id, library, state, MAIN, item_url, ATTACHMENT if state == "ready" else None,
-                            "DUPLIC22" if state == "review" else None, "999999999" if case == "stale" else pmid,
+                            "DUPLIC22" if case in ("binding-conflict", "ready-with-conflict") else None,
+                            "999999999" if case == "stale" else pmid,
                             "/fixture/private-marker credential=fixture-key"))
         server = InboxServer(0, self.store, Worker(self.store, None, 0), zotero=self.sync)
         self.addCleanup(run_server(server))
@@ -584,6 +588,89 @@ class ZoteroTest(unittest.TestCase):
         self.assertIn("Zotero 当前未配置", html)
         self.assertNotIn("/fulltext/", html)
         self.assert_fulltext_unavailable(base + f"/fulltext/{ids['other-library']}")
+
+    def test_personal_zotero_link_uses_current_library_on_explicit_open(self):
+        api = LoopbackAPI(self.library.base, library_type="user")
+        sync = ZoteroSync(self.store, api)
+        item = self.library.parent()
+        library_url = "https://www.zotero.org/current_user"
+        canonical = f"{library_url}/items/{MAIN}"
+        item["library"] = {"type": "user", "id": 42, "links": {"alternate": {"href": library_url}}}
+        item["links"]["alternate"]["href"] = canonical
+        self.store.decide(self.work_id, "included")
+        with self.store.connection(write=True) as db:
+            db.execute("""INSERT INTO zotero_sync(work_id,library,state,item_key,item_url,pmid,doi)
+                          VALUES (?,?,'missing',?,?,?,?)""",
+                       (self.work_id, api.library, MAIN, canonical, PMID, DOI))
+        server = InboxServer(0, self.store, Worker(self.store, None, 0), zotero=sync)
+        self.addCleanup(run_server(server))
+        base = f"http://127.0.0.1:{server.server_port}"
+        open_item = f"/zotero-item/{self.work_id}"
+        no_redirect = build_opener(ProxyHandler({}), NoRedirect())
+
+        def snapshot():
+            with self.store.connection() as db:
+                return tuple(db.iterdump())
+
+        for saved_url in (canonical, f"https://www.zotero.org/different_user/items/{MAIN}"):
+            with self.subTest(saved_url=saved_url):
+                with self.store.connection(write=True) as db:
+                    db.execute("UPDATE zotero_sync SET item_url=?", (saved_url,))
+                before, calls = snapshot(), self.library.calls[:]
+                with self.browser.open(base + "/monitoring/zotero", timeout=3) as response:
+                    html = response.read().decode()
+                self.assertIn(f'href="{open_item}"', html)
+                self.assertNotIn(saved_url, html)
+                self.assertEqual(self.library.calls, calls)
+                with self.assertRaises(HTTPError) as redirected:
+                    no_redirect.open(base + open_item, timeout=3)
+                with redirected.exception as response:
+                    self.assertEqual(response.code, 303)
+                    self.assertEqual(response.headers["Location"], canonical)
+                self.assertEqual(self.library.calls[len(calls):], [("GET", f"/users/42/items/{MAIN}")])
+                self.assertEqual(snapshot(), before)
+
+        item["library"]["id"] = 88
+        with self.assertRaises(HTTPError) as unavailable:
+            no_redirect.open(base + open_item, timeout=3)
+        with unavailable.exception as response:
+            self.assertEqual(response.code, 404)
+            self.assertIsNone(response.headers["Location"])
+
+    def test_fulltext_rechecks_saved_binding_after_reading_pdf(self):
+        self.library.parent()
+        self.library.attachment()
+        self.select()
+        self.assertTrue(self.sync.step())
+        server = InboxServer(0, self.store, Worker(self.store, None, 0), zotero=self.sync)
+        self.addCleanup(run_server(server))
+        url = f"http://127.0.0.1:{server.server_port}/fulltext/{self.work_id}"
+        read_pdf = self.api.read_pdf
+
+        for field, value in (("conflicting_key", "DUPLIC22"), ("item_key", "SECND222"),
+                             ("attachment_key", "SECOND22")):
+            with self.subTest(field=field):
+                original = self.state()
+
+                def change_binding(item):
+                    result = read_pdf(item)
+                    self.assertEqual(result[0], PDF)
+                    with self.store.connection(write=True) as db:
+                        db.execute(f"UPDATE zotero_sync SET {field}=? WHERE work_id=?", (value, self.work_id))
+                    return result
+
+                try:
+                    with patch.object(self.api, "read_pdf", side_effect=change_binding) as opening:
+                        self.assert_fulltext_unavailable(url)
+                        opening.assert_called_once()
+                    self.assertEqual(self.state(), original | {field: value})
+                finally:
+                    with self.store.connection(write=True) as db:
+                        db.execute(f"UPDATE zotero_sync SET {field}=? WHERE work_id=?",
+                                   (original[field], self.work_id))
+        with self.browser.open(url, timeout=3) as response:
+            self.assertEqual(response.headers.get_content_type(), "application/pdf")
+            self.assertEqual(response.read(), PDF)
 
     def test_topic_decisions_and_retriage_share_the_same_read_only_binding(self):
         self.library.parent()

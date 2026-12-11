@@ -24,3 +24,41 @@ test -f inbox/__main__.py && python3 -m unittest discover -v && python3 -m unitt
 ```
 
 命令退出 0。默认发现套件通过 172 项，含本次新增的两项。M0 采集套件通过 9 项，两套合计失败 0 项、跳过 0 项。三个旧版升级用例随完整回归运行并通过。
+
+## 原提交的独立隔离验收
+
+2026-12-11 UTC，独立测试验证工单 `777425be-ecb9-46c1-8e49-e4c0bf04f2c6` 在原授权 Linux x86_64 主机验证
+`4b870a52597f12f6e5a65f40cb14829225250d883f338406e715c1b1b4554c56`。公开源回执 SHA-256 为
+`86a05a3a25c87db143afd774ecfaf010e9b16c7161c92cfcb71383c6caa325dd`。
+工作树开始与结束均干净，受测提交未移动。
+
+| 场景 | 独立验证员实际观察 |
+| --- | --- |
+| 导航 | 在合成库和获准留存库均从首页点击「监测与配置」，核对 Gastroenterology、Gut、Microbiome，再点击 Zotero 后台。三个页面均为 HTTP 200。 |
+| 真实样例 A | 点击书目链接，目标与原绑定一致。通过隔离实例的 `/fulltext/<work_id>` 点击得到 HTTP 200、`application/pdf`、10 页，SHA-256 与 #46 对应原摘要一致。 |
+| 真实样例 B | 点击书目链接，目标与原绑定一致。同一全文路由得到 HTTP 200、`application/pdf`、15 页，SHA-256 与 #46 对应原摘要一致。 |
+| 合成与只读 | 跨课题共享、仅条目、未绑定、其他库、决定及身份冲突和可见范围通过。共享 PDF HTTP 200、1 页，字节与合成原件一致。11 次受限全文请求均为 404。重复后台 GET 前后数据库快照一致，Zotero、免费获取与同步均未触发。 |
+| 完整回归 | 指定命令使用 #21 三份固定历史归档，退出 0。默认套件 172 项通过，M0 9 项通过，失败 0、跳过 0，工作区及暂存差异检查通过。 |
+
+Chrome 直连回环超时。独立验证员通过 Chrome DevTools 渲染页面并鼠标实点，由本机 Node.js HTTP 桥接按点击发出回环请求，另用 Python HTTP 客户端沿链接复核两份 PDF。Chrome 原生联网导航与 PDF 查看器渲染未验证。留存材料未发现可隔离回放的真实条目服务响应，本轮未向两条书目链接的目的服务发出 GET，故目的服务 HTTP 响应未验证。生产端点未参与。 [#46 原验收](https://github.com/bioinfo-truth/research-radar/issues/46#issuecomment-7614574966)
+
+## 独立审查修复验证
+
+2026-12-11 UTC，Linux x86_64、Python 3.14.4、SQLite 3.46.1、Poppler 26.01.0、Git 2.53.0。
+以原独立验收提交为父提交。本轮受测代码和测试树为
+`a8cc7ca0fa87abb63cc675eec65c1c4af681e387d0210a51017885f5695d8ed4`，该树生成时尚未纳入这份验证记录。
+输入为临时合成 SQLite 数据库、回环 Zotero API 替身和合成 PDF。
+
+| 审查项 | 本轮验证 |
+| --- | --- |
+| 当前个人库 | 用库 ID、条目键、DOI 和 PMID 均匹配的两份绑定，分别保存正确与错误用户名。后台 GET 无 Zotero 调用。显式点击各发一个当前库条目读取请求，对照响应的个人库类型和 ID，从规范资料库地址构造目标。两次均为 HTTP 303，指向同一正确条目地址，数据库快照一致。替身返回其他用户库 ID 时为 HTTP 404。组库原链接和跨课题单一条目链接在共享回归中通过。 |
+| 已存与并发绑定冲突 | 初始为 `ready` 且同时有合法键和候选冲突时，后台隐藏链接，直接打开 HTTP 404，Zotero 请求数为 0。实际读回合成 PDF 后，在响应前分别注入候选冲突、条目键改变、附件键改变，三次均为 HTTP 404，未覆盖变化后的记录。恢复绑定后响应 HTTP 200，PDF 字节与原件一致。 |
+| 同名课题 | 同一篇论文保留主题 A、B 标识且只显示一条条目和全文入口。仅 B 的决定冲突时仅 B 标为「决定待核」，A 的有效收录仍允许打开共享 PDF。 |
+
+将同一份回归测试放入原提交的独立归档复跑，四项均复现问题，共 7 个失败断言。错误用户名进入页面链接，初始冲突发出 Zotero 请求，读取期间出现候选冲突或条目键、附件键变化时仍返回 PDF，页面缺少 A/B 标识。首次反例运行另有夹具恢复错误，最终使用 `finally` 恢复各子场景原绑定。修复后 `inbox.test_zotero.ZoteroTest` 下四项聚焦回归通过。
+
+按 #21 设置 `RR_TEST_ISSUE21_OLD_ROOT`、`RR_TEST_ISSUE21_CITATIONS_ROOT`、`RR_TEST_ISSUE21_TRIAGE_ROOT`，分别指向固定版本 `183bb285`、`aa1bbbad`、`0a822c5c` 的本地归档。清洁进程环境运行上文完整回归命令，退出 0。默认套件 174 项通过，含三项历史升级与四项聚焦回归，M0 9 项通过，两套均无失败或跳过。工作区和暂存差异检查通过。 [#21 固定归档](issue21-upgrade-2026-12-10.md#审查修复复跑)
+
+个人库网页地址依据 Zotero Web API v3 的当前条目响应生成，列表渲染只读本机绑定。数字 ID 用于定位和核对 API 文库。网页用户名格式于 2026-12-11 参照 Zotero Data Server 固定提交 `97267cbee6441350b66baff4c34e1f8f9833118a` 的 `model/Utilities.inc.php` 第 94–100 行（AGPL-3.0-or-later），仅阅读资料。 [Zotero Web API v3](https://www.zotero.org/support/dev/web_api/v3/basics#user_and_group_library_urls) · [Zotero Web Library 规范链接说明](https://forums.zotero.org/discussion/101169/zotero-http-links-result-in-page-not-found) · [固定源码](https://github.com/zotero/dataserver/blob/97267cbee6441350b66baff4c34e1f8f9833118a/model/Utilities.inc.php#L94-L100)
+
+本轮未重跑两份真实 PDF 与真实书目点击，也未访问真实条目目的服务。上节独立回执对应原提交。修复提交待独立复核。

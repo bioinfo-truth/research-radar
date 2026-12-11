@@ -229,8 +229,13 @@ def monitoring_page(store):
 def zotero_page(store, library):
     entries = []
     for paper in store.zotero_inclusions(library):
-        topics = "、".join(escape(name) + ("（决定待核）" if conflict else "")
-                           for name, conflict in paper["topics"])
+        labels = []
+        for topic_id, name, conflict in paper["topics"]:
+            label = "主题 A" if topic_id == 1 else "主题 B"
+            if name and name != label:
+                label += f" · {name}"
+            labels.append(escape(label) + ("（决定待核）" if conflict else ""))
+        topics = "、".join(labels)
         entries.append(f"""<li class="paper"><div class="paper-copy">
 <h3>{escape(paper["title"] or "未提供题名")}</h3>
 <p class="metadata">收录课题 · {topics}</p>{zotero_recorded_status(paper, library)}</div></li>""")

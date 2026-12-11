@@ -10,9 +10,8 @@ from urllib.parse import quote, urlencode, urlsplit
 from .classification import TAGS, TYPES, classification_snapshot
 from .pubmed import ONE_DAY
 from .standards_web import STANDARDS_PATH
-from .store import TRACKING_INTERVAL
+from .store import TRACKING_INTERVAL, zotero_binding
 from .triage import CATEGORIES, RELEVANCE, TIERS, VERSION
-from .zotero_api import ITEM_KEY
 
 LABELS = {"pending": "待筛", "included": "收录", "skipped": "略过"}
 FILTERS = {"all": "全部", **TIERS, **LABELS}
@@ -492,18 +491,16 @@ def _zotero_links(work_id, item_url, pdf):
     return actions
 
 
-def _recorded_zotero_item(sync, library):
-    # Keep the saved Web Library item URL and exclude attachment URLs and signed parameters.
-    key, url = sync["item_key"], sync["item_url"]
-    if not key or not ITEM_KEY.fullmatch(key) or not url:
+def _recorded_zotero_item(paper, library):
+    sync = zotero_binding(paper)
+    if not sync:
         return None
-    prefix = re.escape(library)
-    if library.startswith("groups/"):
-        prefix += r"(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*)?"
-    else:
-        username = r"(?![0-9]+/)[A-Za-z0-9_][A-Za-z0-9_.-]*"
-        prefix = rf"(?:{prefix}|(?:users/)?{username})"
-    if re.fullmatch(rf"https://(?:www\.)?zotero\.org/{prefix}/items/{key}/?", url):
+    if library.startswith("users/"):
+        # A saved username cannot prove that the Web Library belongs to the configured account.
+        return f'/zotero-item/{paper["id"]}'
+    key, url = sync["item_key"], sync["item_url"]
+    prefix = re.escape(library) + r"(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*)?"
+    if url and re.fullmatch(rf"https://(?:www\.)?zotero\.org/{prefix}/items/{key}/?", url):
         return url
     return None
 
@@ -523,9 +520,8 @@ def zotero_recorded_status(paper, library):
         status = FULLTEXT["review"]
     else:
         status = FULLTEXT[state]
-        item_url = _recorded_zotero_item(sync, library)
-        pdf = (state == "ready" and sync["item_key"] and ITEM_KEY.fullmatch(sync["item_key"])
-               and sync["attachment_key"] and ITEM_KEY.fullmatch(sync["attachment_key"]))
+        item_url = _recorded_zotero_item(paper, library)
+        pdf = zotero_binding(paper, pdf=True) is not None
         if state == "ready":
             status = "已有 PDF 附件记录，打开时核验" if pdf else FULLTEXT["paused"]
         links = _zotero_links(paper["id"], item_url, pdf)
@@ -542,7 +538,12 @@ def zotero_status(paper, token, view_fields, zotero):
     actions = []
     detail = ""
     if sync and state not in ("queued", "paused"):
-        actions = _zotero_links(paper["id"], sync["item_url"] if state != "review" else None, state == "ready")
+        if sync["conflicting_key"]:
+            state = "review"
+        pdf = zotero_binding(paper, pdf=True) is not None
+        if state == "ready" and not pdf:
+            state = "paused"
+        actions = _zotero_links(paper["id"], _recorded_zotero_item(paper, zotero.library), pdf)
         detail = f' · {escape(sync["checked_at"])} UTC' if sync["checked_at"] else ""
         if sync["detail"]:
             detail += f' · {escape(sync["detail"])}'

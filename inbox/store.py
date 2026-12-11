@@ -27,7 +27,7 @@ TASK_STATES = ("queued", "running", "complete", "empty", "incomplete", "truncate
 FINISHED_TASKS = ("complete", "empty", "incomplete", "truncated")
 TRACKING_INTERVAL = 24 * 60 * 60
 CLASSIFICATION_RULE_SCHEMA = 17
-SCHEMA_VERSION = 23
+SCHEMA_VERSION = 24
 TOPIC_IDS = (1, 2)
 DOI_PATTERN = re.compile(r"10\.\d{4,9}/\S+")
 TRIAGE_RECENCY = "r.created_at, r.rowid"
@@ -468,10 +468,10 @@ class Store:
                 ))
             if version < 20:
                 migrate_observation_history(db)
-            if version < 21:
+            if version < 24:
                 restore_run_assessments(db)
+                restore_first_matches(db, keep_captured_origin=version >= 23)
             if version < 23:
-                restore_first_matches(db)
                 restore_observation_links(db)
             db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
 

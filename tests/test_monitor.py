@@ -654,6 +654,134 @@ Monitor(Store(sys.argv[1])).run_source("journal", today=date(2026,5,5), fetch=la
                        (window["id"],))
         self.assertFalse(reconcile(source, target, upgrade=True)["matches"])
 
+    def test_upgrade_does_not_carry_fields_across_incomplete_receipts(self):
+        self.store.save(dict(DEMO, name="Topic A"), expected_version=0)
+        self.monitor.save_profile(name="Initial", rules=RULES, expected_version=1)
+        cases = {
+            "complete": ("", "Donor imaging archive", "", None),
+            "missing-title": ("", "Donor imaging archive", "", "title"),
+            "missing-summary": ("Original abstract", "Donor imaging revision", "Archive abstract", "summary"),
+            "explicit-empty": ("Archive abstract", "Donor imaging revision", "", None),
+        }
+
+        def entry(key, **fields):
+            return record(key, doi=f"{DOI}-{key}", **fields)
+
+        first = self.run_journal(*(entry(key, title="Donor imaging original", summary=initial)
+                                   for key, (initial, _, _, _) in cases.items()), until=NEXT)
+        second = self.run_journal(*(entry(key, title=title, summary=summary)
+                                    for key, (_, title, summary, _) in cases.items()), until=AFTER)
+        rules = [{"all": ["donor"], "reason": "Donor evidence"}]
+        exclusions = [{"all": ["archive"], "reason": "Archived"}]
+        self.monitor.save_profile(name="Skip archives", rules=rules, exclusions=exclusions, expected_version=2)
+        self.assertEqual(self.monitor.recommendations()[0], [])
+        third = self.run_journal(*(entry(key, title=f"Donor eligible {key}", summary="Current abstract")
+                                   for key in cases))
+        original = {}
+        for rec in self.monitor.recommendations()[0]:
+            self.monitor.act(rec["id"], "select", topic_id=1, expected_event=0, expected_profile=3,
+                             expected_assessment=rec["assessment_token"])
+            self.store.decide(rec["work_id"], "included")
+        for rec in self.monitor.recommendations()[0]:
+            original[rec["first"]["external_id"]] = rec
+
+        for clock, checkout in (("same-second", "00:00:00"), ("across-seconds", "00:00:02")):
+            with self.subTest(clock=clock):
+                source = self.legacy_database(19).rename(self.root / f"{clock}-source.sqlite3")
+                with closing(sqlite3.connect(source)) as db, db:
+                    db.execute("UPDATE monitor_run SET started_at='2026-05-10 00:00:00',"
+                               "finished_at='2026-05-10 00:00:00' WHERE profile_version=2")
+                    stamp = f"2026-05-10 {checkout}"
+                    db.execute("UPDATE monitor_run SET started_at=?,finished_at=? WHERE id=?",
+                               (stamp, stamp, third["id"]))
+                    db.execute("UPDATE research_profile SET created_at='2026-05-10 00:00:00' WHERE version=3")
+                    db.execute("UPDATE discovery_recommendation SET first_found_at=?", (stamp,))
+                    for key, (_, _, _, missing) in cases.items():
+                        if missing:
+                            db.execute("""UPDATE monitor_run_item SET payload=json_remove(payload,?) WHERE run_id=?
+                                AND item_id=(SELECT id FROM monitor_item WHERE external_id=?)""",
+                                       (f"$.{missing}", second["id"], key))
+
+                target = self.root / f"{clock}-upgraded.sqlite3"
+                self.assertTrue(copy_database(source, target, upgrade=True)["matches"])
+                self.assertTrue(reconcile(source, target, upgrade=True)["matches"])
+                with closing(sqlite3.connect(source)) as old, closing(sqlite3.connect(target)) as new:
+                    for table in ("monitor_run_item", "discovery_action", "topic_work"):
+                        columns = ",".join(row[1] for row in old.execute(f"PRAGMA table_info({table})"))
+                        self.assertEqual(old.execute(f"SELECT {columns} FROM {table} ORDER BY 1,2").fetchall(),
+                                         new.execute(f"SELECT {columns} FROM {table} ORDER BY 1,2").fetchall())
+
+                monitor = Monitor(Store(target))
+                recs = {rec["first"]["external_id"]: rec for rec in monitor.recommendations()[0]}
+                with patch.object(self, "store", monitor.store):
+                    def assess(version):
+                        result = self.mcp(("tools/call", {"name": "monitor_assessments",
+                                                         "arguments": {"version": version}}))[1]
+                        return {row["external_id"]: row for row in json.loads(result["content"][0]["text"])["items"]}
+
+                    latest, prior = assess(3), assess(2)
+                with offline_inbox(target) as base:
+                    page = urlopen(base + "/recommendations").read().decode()
+                for key, (initial, title, summary, missing) in cases.items():
+                    with self.subTest(case=key, clock=clock):
+                        rec = recs[key]
+                        self.assertEqual(rec["first_observation"], dict(
+                            source_id="journal", name="journal", received_at="2026-05-10 00:00:00", run_id=first["id"]))
+                        self.assertEqual(rec["first_found_at"], stamp)
+                        self.assertEqual((rec["first_profile"], rec["first_reason"]),
+                                         (original[key]["first_profile"], original[key]["first_reason"]))
+                        for field in ("first_match", "first_match_origin", "first_match_window", "first_observation"):
+                            self.assertEqual(latest[key][field], rec[field])
+                        self.assertEqual(rec["memberships"][1]["decision"], "included")
+                        self.assertEqual(rec["events"], original[key]["events"])
+                        self.assertEqual((prior[key]["title"], prior[key]["summary"]), (
+                            None if missing == "title" else title, None if missing == "summary" else summary or initial))
+                        section = page.split(f'id="recommendation-{rec["id"]}"', 1)[1].split('<li class="paper"', 1)[0]
+                        if missing:
+                            self.assertEqual([rec[field] for field in
+                                              ("first_match", "first_match_origin", "first_match_window")], [None] * 3)
+                            self.assertIn("触发途径未知</p>", section)
+                            self.assertNotIn("画像重评 ·", section)
+                        else:
+                            self.assertEqual(rec["first_match"]["title"], f"Donor eligible {key}")
+                            self.assertEqual(rec["first_match_origin"], "window")
+                            self.assertEqual(rec["first_match_window"], dict(
+                                id=third["id"], start=AFTER, end=third["end"]))
+                            self.assertIn(f"订阅窗口 [{AFTER}, {third['end']}) · Donor eligible {key}", section)
+                with monitor.store.connection(write=True) as db:
+                    db.execute("UPDATE monitor_assessment_snapshot SET title='Donor imaging original' WHERE id=?",
+                               (prior["missing-title"]["id"],))
+                self.assertFalse(reconcile(source, target, upgrade=True)["matches"])
+
+    def test_upgrade_uses_explicit_values_or_captured_inputs_after_a_gap(self):
+        first = self.run_journal(record(summary="Original abstract"), until=NEXT)
+        missing = self.run_journal(record(summary="Revised abstract"), until=AFTER)
+        empty = self.run_journal(record(title="Updated microbiota donor paper", summary=""))
+        repaired = self.run_journal(record(title="Updated microbiota donor paper", summary="Final abstract"))
+        with self.store.connection(write=True) as db:
+            db.execute("UPDATE monitor_run_item SET payload=json_remove(payload,'$.summary') WHERE run_id=?",
+                       (missing["id"],))
+        legacy = self.legacy_database(19)
+        for label, source, expected in (
+            ("legacy", legacy, ["Original abstract", None, None, "Final abstract"]),
+            ("captured", self.store.path, ["Original abstract", "Revised abstract", "Revised abstract", "Final abstract"]),
+        ):
+            with self.subTest(label=label):
+                if label == "captured":
+                    with self.store.connection(write=True) as db:
+                        db.execute("PRAGMA user_version=23")
+                target = self.root / f"{label}-recovered.sqlite3"
+                self.assertTrue(copy_database(source, target, upgrade=True)["matches"])
+                self.assertTrue(reconcile(source, target, upgrade=True)["matches"])
+                with Store(target).connection() as db:
+                    self.assertEqual([tuple(row) for row in db.execute("""SELECT ri.run_id,s.summary
+                        FROM monitor_run_item ri JOIN monitor_assessment_snapshot s ON s.id=ri.snapshot_id
+                        ORDER BY ri.run_id""")], list(zip(
+                            (first["id"], missing["id"], empty["id"], repaired["id"]), expected, strict=True)))
+                recommendation, = Monitor(Store(target)).recommendations()[0]
+                self.assertEqual(recommendation["first_match_window"]["id"], first["id"])
+                self.assertEqual(recommendation["first_match"]["summary"], "Original abstract")
+
     def test_conflicting_matched_source_never_borrows_decisions_or_marks_shared_work(self):
         for matched in (False, True):
             for decided in (False, True):

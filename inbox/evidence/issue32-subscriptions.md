@@ -65,3 +65,15 @@ python3 -m unittest -v \
 | ④ 运行和证据 | 复验原生 n8n 的接收、计数、并发失败和同窗续跑，以及既有 MCP 和网页入口。执行 UV、项目门禁及三份固定历史归档。真实人工复核与生产上线尚未发生。 |
 
 `tests.test_monitor.MonitorTest.test_upgrade_first_match_uses_serial_windows_and_profile_causality` 和 `test_conflicting_matched_source_never_borrows_decisions_or_marks_shared_work` 是两条聚焦入口。相关旧版通过固定提交导出到隔离目录，可使用同一测试矩阵及按 Schema 18–22 精确写入版本构造的旧库复验。三份历史归档沿用 [#21 固定输入](issue21-upgrade-2026-12-10.md#审查修复复跑)。已落盘的历史书目状态原样保留，后续冲突来源观察留在来源历史和原始回执。
+
+### 旧回执缺字段复验
+
+固定输入 `2e4aecf220b605e8a8b6e28db2f7aac7438594da292c4b4da6c04e59f630036b`。Schema 19 用两窗接收题名及摘要，保存排除归档条目的 v2 画像时有 0 条推荐，第三窗更新后才首次命中。仅移除第二窗回执的题名或摘要时，旧迁移仍通过对账，MCP 和网页误报画像重评。Schema 24 重新核对包括 Schema 23 已推断的历史。完整组在同秒和跨秒均指向第三窗，缺字段组仍展示已保存的首次接收、发现时间、命中理由、画像版本与人工记录，缺少证据的历史字段和触发途径留为未知。
+
+明确的空字符串按旧合并规则沿用可证的前值。缺字段后的空字符串无法补齐中间失去的证据。后续显式的新值及同窗实际评估快照可以恢复相应字段。原始回执与人工操作逐行对账。使用合成数据、本地 MCP stdio 和回环 HTTP，命令和新旧产物摘要见本轮私有交付清单。
+
+```bash
+python3 -m unittest -v \
+  tests.test_monitor.MonitorTest.test_upgrade_does_not_carry_fields_across_incomplete_receipts \
+  tests.test_monitor.MonitorTest.test_upgrade_uses_explicit_values_or_captured_inputs_after_a_gap
+```

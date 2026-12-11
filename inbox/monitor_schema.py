@@ -141,17 +141,26 @@ def migrate_observation_history(db):
 
 def run_assessment_evidence(db):
     """Read the assessment inputs recoverable from successful, immutable receipts."""
-    sql = """SELECT ri.*,r.profile_version,r.source_name,r.source_revision FROM monitor_run_item ri
-             JOIN monitor_run r ON r.id=ri.run_id WHERE r.state='succeeded'
+    sql = """SELECT ri.*,r.profile_version,r.source_name,r.source_revision,i.first_run_id,
+                    s.title AS saved_title,s.summary AS saved_summary,s.evaluated_at
+             FROM monitor_run_item ri
+             JOIN monitor_run r ON r.id=ri.run_id
+             JOIN monitor_item i ON i.id=ri.item_id
+             LEFT JOIN monitor_assessment_snapshot s ON s.id=ri.snapshot_id
+             WHERE r.state='succeeded'
              ORDER BY r.source_id,r.start,r.end,r.id,ri.item_id"""
     inputs = {}
     for row in db.execute(sql):
         payload = json.loads(row["payload"])
         known = inputs.setdefault(row["item_id"], {})
-        # Older checks assessed the merged input, keeping the last nonempty field.
+        # An omitted field breaks the chain of evidence. An explicit empty
+        # string preserves the preceding value under the legacy merge rule.
         for field in ("title", "summary"):
-            if field in payload and (payload[field] or field not in known):
-                known[field] = payload[field]
+            value = payload.get(field)
+            if row["evaluated_at"] is not None:
+                known[field] = row[f"saved_{field}"]
+            elif value != "" or row["run_id"] == row["first_run_id"]:
+                known[field] = value
         yield row, (row["reason"], row["exclusion_reason"], known.get("title"), known.get("summary"),
                     row["source_name"], row["source_revision"])
 
@@ -241,8 +250,10 @@ def recommendation_match_evidence(db):
             LEFT JOIN monitor_assessment_snapshot s ON s.id=dr.first_match_id""")
 
 
-def match_origin(db, rec):
+def match_origin(db, rec, *, keep_captured_origin=False):
     """Keep directly captured snapshots and derive legacy provenance when possible."""
+    if keep_captured_origin and rec["evaluated_at"] is not None and rec["first_match_origin"] is not None:
+        return rec["first_match_origin"], rec["first_match_run_id"], rec["first_match_id"], None
     evidence = first_match_evidence(db, rec)
     if rec["evaluated_at"] is None:
         return evidence
@@ -258,10 +269,10 @@ def match_origin(db, rec):
     return None
 
 
-def restore_first_matches(db):
+def restore_first_matches(db, *, keep_captured_origin):
     for rec in recommendation_match_evidence(db).fetchall():
         snapshot = rec["first_match_id"] if rec["evaluated_at"] is not None else None
-        evidence = match_origin(db, rec)
+        evidence = match_origin(db, rec, keep_captured_origin=keep_captured_origin)
         origin, run_id = None, None
         if evidence is not None:
             origin, run_id, window_snapshot, profile_inputs = evidence
@@ -274,6 +285,12 @@ def restore_first_matches(db):
         db.execute("""UPDATE discovery_recommendation
                       SET first_match_id=?,first_match_origin=?,first_match_run_id=? WHERE id=?""",
                    (snapshot, origin, run_id, rec["id"]))
+    # Superseded inferences must not surface again in the assessment history.
+    db.execute("""DELETE FROM monitor_assessment_snapshot WHERE evaluated_at IS NULL AND id NOT IN (
+                   SELECT snapshot_id FROM monitor_run_item WHERE snapshot_id IS NOT NULL
+                   UNION ALL SELECT snapshot_id FROM monitor_assessment WHERE snapshot_id IS NOT NULL
+                   UNION ALL SELECT first_match_id FROM discovery_recommendation WHERE first_match_id IS NOT NULL
+               )""")
 
 
 def restore_run_assessments(db):
@@ -282,8 +299,10 @@ def restore_run_assessments(db):
     latest = {}
     for row, evidence in run_assessment_evidence(db):
         key = (row["item_id"], row["profile_version"])
-        snapshot = row["snapshot_id"]
-        if snapshot is None:
+        old_id = snapshot = row["snapshot_id"]
+        if row["evaluated_at"] is not None:
+            previous.pop(key, None)
+        elif snapshot is None or evidence[2:4] != (row["saved_title"], row["saved_summary"]):
             saved = previous.get(key)
             if saved is not None and saved[0] == evidence:
                 snapshot = saved[1]
@@ -293,25 +312,24 @@ def restore_run_assessments(db):
                     VALUES (?,?,?,?,?,?,?,?,NULL)""", (*key, *evidence)).lastrowid
             db.execute("UPDATE monitor_run_item SET snapshot_id=? WHERE run_id=? AND item_id=?",
                        (snapshot, row["run_id"], row["item_id"]))
+        if row["evaluated_at"] is None:
             previous[key] = (evidence, snapshot)
-        else:
-            previous.pop(key, None)
-        latest[key] = (evidence, snapshot)
+        latest[key] = (evidence, snapshot, old_id)
 
-    partials = db.execute("""SELECT a.* FROM monitor_assessment a
+    inferred = db.execute("""SELECT a.*,s.source_revision IS NULL AND s.title IS NULL AND s.summary IS NULL
+                                      AND s.source_name IS NULL AS partial
+        FROM monitor_assessment a
         JOIN monitor_assessment_snapshot s ON s.id=a.snapshot_id
-        WHERE s.source_revision IS NULL AND s.title IS NULL AND s.summary IS NULL
-          AND s.source_name IS NULL AND s.evaluated_at IS NULL""").fetchall()
-    for row in partials:
+        WHERE s.evaluated_at IS NULL""").fetchall()
+    for row in inferred:
         key = (row["item_id"], row["profile_version"])
         outcome = latest.get(key)
         if outcome is None or outcome[0][:2] != (row["reason"], row["exclusion_reason"]):
             continue
-        db.execute("UPDATE monitor_assessment SET snapshot_id=? WHERE item_id=? AND profile_version=?",
-                   (outcome[1], *key))
-        db.execute("""DELETE FROM monitor_assessment_snapshot WHERE id=?
-            AND NOT EXISTS (SELECT 1 FROM discovery_recommendation WHERE first_match_id=?)
-            AND NOT EXISTS (SELECT 1 FROM monitor_run_item WHERE snapshot_id=?)""", (row["snapshot_id"],) * 3)
+        _, snapshot, old_id = outcome
+        if row["snapshot_id"] != snapshot and (row["partial"] or row["snapshot_id"] == old_id):
+            db.execute("UPDATE monitor_assessment SET snapshot_id=? WHERE item_id=? AND profile_version=?",
+                       (snapshot, *key))
 
 
 def identifier_disagreement(payload, doi, pmid):

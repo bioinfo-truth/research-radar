@@ -218,7 +218,7 @@ class Handler(BaseHTTPRequestHandler):
                 notice = "triage-retried"
             elif path == "/classification":
                 store.revise_classification(data["work"], data["literature_type"], values.get("literature_tag", ()),
-                                            expected_revision=int(data["classification_revision"]),
+                                            expected_snapshot=data.get("classification_snapshot"),
                                             catalog=from_catalog)
                 notice = "classification"
             else:

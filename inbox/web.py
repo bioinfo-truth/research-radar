@@ -6,7 +6,7 @@ from datetime import UTC, date, datetime
 from html import escape
 from urllib.parse import quote, urlencode, urlsplit
 
-from .classification import TAGS, TYPES
+from .classification import TAGS, TYPES, classification_snapshot
 from .pubmed import ONE_DAY
 from .store import TRACKING_INTERVAL
 from .triage import CATEGORIES, RELEVANCE, TIERS, VERSION
@@ -149,7 +149,7 @@ def classification_editor(paper, token, view_fields):
         <summary>{labels}（{source}） · 编辑分类</summary>
         <form action="/classification" method="post">
           {token}{hidden("work", paper["id"])}{view_fields}
-          {hidden("classification_revision", paper["classification_revision"] or 0)}
+          {hidden("classification_snapshot", classification_snapshot(paper))}
           {type_select("literature_type", kind)}
           {tag_choices("literature_tag", tags, "标签（可多选）")}
           <button class="quiet compact">保存共享分类</button>

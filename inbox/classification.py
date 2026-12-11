@@ -1,5 +1,6 @@
 """Global literature types and conservative title-based defaults."""
 
+import json
 import re
 
 
@@ -24,7 +25,7 @@ TAGS = {
 }
 
 TAG_PATTERNS = {
-    "clinical": r"\b(?:clinical|patients?|human subjects?|cohort study|case series)\b|临床|患者|队列研究",
+    "clinical": r"\b(?:clinical|patients?|human subjects?|humans|healthy volunteers?|cohort study|case series)\b|临床|患者|队列研究",
     "animal": r"\b(?:mice|mouse|rats?|murine|animal models?|zebrafish)\b|动物实验|动物模型|小鼠|大鼠",
     "in_vitro": r"\b(?:in[ -]vitro|cell cultures?|cultured cells|cell lines?)\b|体外|细胞培养|细胞系",
     "organoid": r"\borganoids?\b|类器官",
@@ -43,12 +44,21 @@ TYPE_PATTERNS = {
     "clinical": r"\b(?:clinical (?:study|trial|outcomes?|efficacy)|(?:prospective|retrospective) cohort|case report|in patients)\b|临床研究|临床试验|临床疗效",
 }
 
+CLINICAL_POPULATION = (
+    r"\b(?:in|among) (?:adult |pediatric )?(?:patients?(?![ -]derived)|human subjects?|humans|healthy volunteers?)\b"
+    r"|在(?:成人|儿童)?患者中"
+)
+
 
 def validate_tags(tags):
     values = set(tags)
     if values - TAGS.keys():
         raise ValueError("存在无效的文献标签。")
     return tuple(tag for tag in TAGS if tag in values)
+
+
+def classification_snapshot(paper):
+    return json.dumps((paper["classification_revision"], paper["literature_type"], paper["tags"]))
 
 
 def infer(title, identity):
@@ -58,10 +68,12 @@ def infer(title, identity):
     title = re.sub(r"[‐‑–—]", "-", title)
     tags = {tag for tag, pattern in TAG_PATTERNS.items() if re.search(pattern, title, re.IGNORECASE)}
     preclinical = tags.intersection(("animal", "in_vitro", "organoid"))
+    clinical_study = bool(re.search(TYPE_PATTERNS["clinical"], title, re.IGNORECASE))
+    if preclinical and not re.search(CLINICAL_POPULATION, title, re.IGNORECASE):
+        tags.discard("clinical")
+        clinical_study = False
     if "meta_analysis" in tags and not preclinical and re.search(
             r"\b(?:efficacy and safety|treatment outcomes?)\b|疗效和安全性", title, re.IGNORECASE):
-        tags.add("clinical")
-    if "rct" in tags:
         tags.add("clinical")
     labels = validate_tags(tags)
     if "meta_analysis" in tags:
@@ -70,7 +82,7 @@ def infer(title, identity):
         if re.search(TYPE_PATTERNS[kind], title, re.IGNORECASE):
             return kind, labels
     mechanism = re.search(TYPE_PATTERNS["mechanism"], title, re.IGNORECASE)
-    clinical = "rct" in tags or re.search(TYPE_PATTERNS["clinical"], title, re.IGNORECASE)
+    clinical = clinical_study or {"rct", "clinical"} <= tags
     if mechanism and (preclinical or not clinical):
         return "mechanism", labels
     if clinical:

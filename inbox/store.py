@@ -9,7 +9,7 @@ from copy import copy
 from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 
-from .classification import TYPES, infer, validate_tags
+from .classification import TYPES, classification_snapshot, infer, validate_tags
 from .pubmed import BATCH_SIZE, ONE_DAY
 from .triage import TIERS, VERSION, rule_triage, screen, triage_payload
 from .triage_model import InvalidJudgment, ModelUnavailable
@@ -21,7 +21,8 @@ DIRECTIONS = ("backward", "forward")
 TASK_STATES = ("queued", "running", "complete", "empty", "incomplete", "truncated", "failed")
 FINISHED_TASKS = ("complete", "empty", "incomplete", "truncated")
 TRACKING_INTERVAL = 24 * 60 * 60
-SCHEMA_VERSION = 9
+CLASSIFICATION_RULE_SCHEMA = 10
+SCHEMA_VERSION = CLASSIFICATION_RULE_SCHEMA
 TOPIC_IDS = (1, 2)
 DOI_PATTERN = re.compile(r"10\.\d{4,9}/\S+")
 TRIAGE_RECENCY = "r.created_at, r.rowid"
@@ -450,7 +451,7 @@ class Store:
                 db.execute("DROP TABLE citation_schedule_legacy")
             if not had_memberships or "topic_id" not in topic_columns:
                 db.execute("INSERT OR IGNORE INTO topic_work " + LEGACY_MEMBERSHIPS)
-            if version < 9:
+            if version < CLASSIFICATION_RULE_SCHEMA:
                 db.executemany("UPDATE work SET automatic_type=?,automatic_tags=? WHERE id=?", (
                     (*cls._classification_values(row["title"], row["identity"]), row["id"])
                     for row in db.execute("SELECT id,title,identity FROM work")
@@ -1070,7 +1071,7 @@ class Store:
                     (work["id"], int(work_id), version, tier, reason),
                 )
 
-    def revise_classification(self, work_id, literature_type, tags, *, expected_revision, catalog=False):
+    def revise_classification(self, work_id, literature_type, tags, *, expected_snapshot, catalog=False):
         if literature_type not in TYPES:
             raise ValueError("无效的文献一级类型。")
         tags = validate_tags(tags)
@@ -1081,12 +1082,13 @@ class Store:
             work = self._work(db, work_id)
             if not catalog:
                 self._membership(db, work["id"])
-            current = db.execute(
-                "SELECT * FROM classification_revision WHERE work_id=? ORDER BY id DESC LIMIT 1", (work["id"],)
-            ).fetchone()
-            if current and (current["literature_type"], tuple(json.loads(current["tags"]))) == (literature_type, tags):
+            current = classified_work(db.execute(
+                f"SELECT {CLASSIFICATION_FIELDS} FROM work {CLASSIFICATION_JOIN} WHERE work.id=?", (work["id"],)
+            ).fetchone())
+            if current["classification_revision"] and (current["literature_type"], current["tags"]) == (
+                    literature_type, tags):
                 return
-            if work_id != work["id"] or expected_revision != (current["id"] if current else 0):
+            if work_id != work["id"] or expected_snapshot != classification_snapshot(current):
                 raise ValueError("文献分类已在其他页面更新或书目已归并，请重新打开后保存。")
             db.execute("""INSERT INTO classification_revision(work_id,origin_id,literature_type,tags)
                           VALUES (?,?,?,?)""", (work["id"], work_id, literature_type, json.dumps(tags)))

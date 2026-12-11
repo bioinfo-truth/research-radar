@@ -1,5 +1,6 @@
 """Exercise shared classification through the offline inbox and migration."""
 
+import json
 import re
 import sqlite3
 import subprocess
@@ -14,7 +15,7 @@ from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
 
-from .classification import TYPES, infer
+from .classification import TYPES, classification_snapshot, infer
 from .demo import DEMO
 from .maintenance import copy_database, reconcile
 from .pubmed import Paper
@@ -71,6 +72,12 @@ def work_ids(html):
     return [int(work) for work in re.findall(r'id="work-(\d+)"', html)]
 
 
+def form_snapshot(html, work):
+    editor = re.search(rf'<form action="/classification"[^>]*>(?:(?!</form>).)*'
+                       rf'name="work" value="{work}"(.*?)</form>', html, re.S)[1]
+    return unescape(re.search(r'name="classification_snapshot" value="([^"]+)"', editor)[1])
+
+
 class ClassificationTest(unittest.TestCase):
     def setUp(self):
         directory = TemporaryDirectory()
@@ -105,6 +112,34 @@ class ClassificationTest(unittest.TestCase):
         self.assertEqual(infer(TITLES[5][1], "resolved"), ("synthesis", ("clinical", "meta_analysis")))
         self.assertEqual(infer(TITLES[0][1], "resolved"), ("clinical", ("clinical", "rct")))
         self.assertEqual(infer(TITLES[5][1], "review"), ("unclassified", ()))
+        self.assertEqual(infer("A randomized controlled trial", "resolved"), ("unclassified", ("rct",)))
+        self.assertEqual(infer("A signaling pathway in a randomized controlled trial in mice", "resolved"),
+                         ("mechanism", ("animal", "rct")))
+        self.assertEqual(infer("A randomized controlled trial in healthy volunteers", "resolved"),
+                         ("clinical", ("clinical", "rct")))
+        self.assertEqual(infer("A meta-analysis of randomized controlled trials in patient-derived organoids", "resolved"),
+                         ("synthesis", ("organoid", "rct", "meta_analysis")))
+
+    def test_preclinical_trials_and_meta_analyses_stay_out_of_clinical_filters(self):
+        trial = Paper("900000010", "A randomized controlled trial in mice", "2024", "2024-01-01", "Fixture")
+        meta = Paper("900000011", "A meta-analysis of randomized controlled trials in mice",
+                     "2024", "2024-01-01", "Fixture")
+        publish(self.store, (trial, meta))
+        trial_id, meta_id = [self.store.work_id(paper.pmid) for paper in (trial, meta)]
+        clinical_id = self.store.work_id(self.records[0].pmid)
+        with offline_inbox(self.path) as base:
+            for path in ("/catalog?", "/?scope=history&"):
+                with self.subTest(path=path):
+                    stats = counts_and_links(self.get(base, path))
+                    count, href = stats["临床研究"]
+                    self.assertEqual(count, 1)
+                    self.assertEqual(work_ids(self.get(base, href)), [clinical_id])
+                    self.assertEqual(work_ids(self.get(base, path + "tag=clinical&tag=rct")), [clinical_id])
+                    self.assertEqual(work_ids(self.get(base, path + "tag=clinical&tag=meta_analysis")), [self.meta])
+                    self.assertEqual(work_ids(self.get(base, path + "type=unclassified&tag=animal&tag=rct")),
+                                     [trial_id])
+                    self.assertEqual(work_ids(self.get(base, path + "type=synthesis&tag=animal&tag=meta_analysis")),
+                                     [meta_id])
 
     def test_report_counts_match_every_drilldown_and_tag_intersection(self):
         self.store.decide(self.meta, "included")
@@ -150,7 +185,7 @@ class ClassificationTest(unittest.TestCase):
         self.store = Store(self.path)
         migrated = reconcile(original, self.path, upgrade=True)
         self.assertTrue(migrated["matches"])
-        self.assertEqual((migrated["before_user_version"], migrated["after_user_version"]), (8, 9))
+        self.assertEqual((migrated["before_user_version"], migrated["after_user_version"]), (8, 10))
         with self.store.connection() as db:
             self.assertEqual(dict(db.execute("SELECT automatic_type,count(*) FROM work GROUP BY automatic_type")),
                              dict.fromkeys(TYPES, 1))
@@ -160,6 +195,74 @@ class ClassificationTest(unittest.TestCase):
         self.assertEqual(self.store.view("all", history=True)[1], {"included": 1, "pending": 8})
         self.assertEqual(self.store.for_topic(2).view("all", history=True)[1], {"skipped": 1, "pending": 1})
 
+    def test_migrate_version_nine_recomputes_automatic_results_and_keeps_manual_revision(self):
+        trial = Paper("900000010", "A randomized controlled trial in mice", "2024", "2024-01-01", "Fixture")
+        meta = Paper("900000011", "A meta-analysis of randomized controlled trials in mice",
+                     "2024", "2024-01-01", "Fixture")
+        publish(self.store, (trial, meta))
+        trial_id, meta_id = [self.store.work_id(paper.pmid) for paper in (trial, meta)]
+        with self.store.connection(write=True) as db:
+            db.execute("PRAGMA user_version=9")
+            db.executemany("UPDATE work SET automatic_type=?,automatic_tags=? WHERE id=?", (
+                ("clinical", '["clinical", "animal", "rct"]', trial_id),
+                ("synthesis", '["clinical", "animal", "rct", "meta_analysis"]', meta_id),
+            ))
+            db.execute("""INSERT INTO classification_revision(work_id,origin_id,literature_type,tags)
+                          VALUES (?,?,?,?)""", (meta_id, meta_id, "mechanism", '["animal"]'))
+            revision = tuple(db.execute("SELECT * FROM classification_revision").fetchone())
+        original = self.path
+        self.path = original.with_name("upgraded.sqlite3")
+        copy_database(original, self.path, upgrade=True)
+        migrated = reconcile(original, self.path, upgrade=True)
+        self.assertTrue(migrated["matches"])
+        self.assertEqual((migrated["before_user_version"], migrated["after_user_version"]), (9, 10))
+        self.store = Store(self.path)
+        with self.store.connection() as db:
+            self.assertEqual([tuple(row) for row in db.execute(
+                "SELECT automatic_type,automatic_tags FROM work WHERE id IN (?,?) ORDER BY id", (trial_id, meta_id)
+            )], [("unclassified", '["animal", "rct"]'), ("synthesis", '["animal", "rct", "meta_analysis"]')])
+            self.assertEqual(tuple(db.execute("SELECT * FROM classification_revision").fetchone()), revision)
+        meta_paper = next(paper for paper in self.store.catalog() if paper["id"] == meta_id)
+        self.assertEqual((meta_paper["literature_type"], meta_paper["tags"]), ("mechanism", ("animal",)))
+        with self.store.connection(write=True) as db:
+            db.execute("UPDATE work SET automatic_type='clinical' WHERE id=?", (trial_id,))
+        self.assertFalse(reconcile(original, self.path, upgrade=True)["matches"])
+
+    def test_stale_automatic_form_is_rejected_on_type_or_tag_change(self):
+        paper = self.records[8]
+        catalog = "/catalog"
+        topic = "/?topic=2&scope=history"
+        with offline_inbox(self.path) as base:
+            html = self.get(base, catalog)
+            token = re.search(r'name="csrf" value="([^"]+)"', html)[1]
+            payload = {"csrf": token, "work": self.unknown}
+            for path, view_fields, old, new, edit, title in (
+                    (catalog, {"catalog": 1}, [None, "unclassified", []],
+                     [None, "synthesis", ["clinical", "meta_analysis"]], ["animal"], TITLES[5][1]),
+                    (topic, {"topic": 2, "scope": "history"}, [None, "synthesis", ["clinical", "meta_analysis"]],
+                     [None, "synthesis", ["animal", "meta_analysis"]], ["clinical", "meta_analysis", "rct"],
+                     "A meta-analysis in mice")):
+                with self.subTest(path=path):
+                    snapshot = form_snapshot(self.get(base, path), self.unknown)
+                    self.assertEqual(json.loads(snapshot), old)
+                    publish(self.store, (Paper(paper.pmid, title, paper.date, paper.sort_date, paper.journal),))
+                    with self.assertRaises(HTTPError) as failed:
+                        self.post(base, "/classification", dict(
+                            payload, **view_fields, classification_snapshot=snapshot,
+                            literature_type=old[1], literature_tag=edit))
+                    with failed.exception as response:
+                        self.assertEqual(response.code, 400)
+                        html = response.read().decode()
+                    self.assertIn("请重新打开后保存", html)
+                    self.assertEqual(json.loads(form_snapshot(html, self.unknown)), new)
+            fresh = form_snapshot(self.get(base, topic), self.unknown)
+            _, html = self.post(base, "/classification", dict(
+                payload, topic=2, scope="history", classification_snapshot=fresh,
+                literature_type="synthesis", literature_tag=["animal", "meta_analysis", "rct"]))
+            revision, kind, tags = json.loads(form_snapshot(html, self.unknown))
+            self.assertIsInstance(revision, int)
+            self.assertEqual((kind, tags), ("synthesis", ["animal", "rct", "meta_analysis"]))
+
     def test_edit_rescreen_and_restart_preserve_topic_decisions(self):
         self.store.decide(self.meta, "included")
         self.b.decide(self.meta, "skipped")
@@ -167,7 +270,7 @@ class ClassificationTest(unittest.TestCase):
             html = self.get(base, "/?topic=2&scope=history&filter=skipped")
             token = re.search(r'name="csrf" value="([^"]+)"', html)[1]
             payload = {"csrf": token, "topic": 2, "scope": "history", "filter": "skipped", "work": self.meta,
-                       "literature_type": "unclassified", "classification_revision": 0,
+                       "literature_type": "unclassified", "classification_snapshot": form_snapshot(html, self.meta),
                        "literature_tag": ["clinical", "meta_analysis"], "type": "unclassified",
                        "tag": ["meta_analysis", "clinical"]}
             url, html = self.post(base, "/classification", payload)
@@ -180,9 +283,10 @@ class ClassificationTest(unittest.TestCase):
                     self.post(base, "/classification", dict(payload, **changes))
                 self.assertEqual(failed.exception.code, 400)
                 failed.exception.close()
-            revision = re.search(r'name="classification_revision" value="([^"]+)"', html)[1]
+            revision = json.loads(form_snapshot(html, self.meta))[0]
+            snapshot = form_snapshot(self.get(base, "/catalog"), self.unknown)
             self.post(base, "/classification", {"csrf": token, "catalog": 1, "work": self.unknown,
-                                               "classification_revision": 0, "literature_type": "standard"})
+                                               "classification_snapshot": snapshot, "literature_type": "standard"})
             self.assertEqual(work_ids(self.get(base, "/catalog?type=standard")), [
                 self.unknown, self.store.work_id(self.records[7].pmid)])
             self.post(base, "/triage-retry", {"csrf": token, "topic": 2, "version": self.b_version,
@@ -203,7 +307,7 @@ class ClassificationTest(unittest.TestCase):
         with self.store.connection() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM classification_revision").fetchone()[0], 2)
             self.assertEqual(db.execute("SELECT id FROM classification_revision WHERE work_id=?",
-                                        (self.meta,)).fetchone()[0], int(revision))
+                                        (self.meta,)).fetchone()[0], revision)
             self.assertEqual(db.execute("SELECT count(*) FROM triage_result WHERE work_id=? AND title=?",
                                         (self.meta, "A prospective cohort in patients")).fetchone()[0], 2)
             self.assertEqual(tuple(db.execute("SELECT automatic_type,automatic_tags FROM work WHERE id=?",
@@ -217,11 +321,15 @@ class ClassificationTest(unittest.TestCase):
         with self.store.connection(write=True) as db:
             other, = self.b._resolve(db, doi_only)[0]
             self.b._attach(db, 2, other)
-        self.store.revise_classification(work, "clinical", ("rct",), expected_revision=0)
-        self.b.revise_classification(other, "technology", ("in_vitro",), expected_revision=0)
+        a_snapshot = classification_snapshot(next(paper for paper in self.store.catalog() if paper["id"] == work))
+        b_snapshot = classification_snapshot(next(paper for paper in self.store.catalog() if paper["id"] == other))
+        self.store.revise_classification(work, "clinical", ("rct",), expected_snapshot=a_snapshot)
+        self.b.revise_classification(other, "technology", ("in_vitro",), expected_snapshot=b_snapshot)
         paper = self.records[0]
         publish(self.store, (Paper(paper.pmid, paper.title, paper.date, paper.sort_date, paper.journal,
                                    doi_only.doi),))
+        with self.assertRaisesRegex(ValueError, "书目已归并"):
+            self.b.revise_classification(other, "standard", (), expected_snapshot=b_snapshot)
         a_paper = next(paper for paper in self.store.view("all", history=True)[2] if paper["id"] == work)
         b_paper = next(paper for paper in self.b.view("all", history=True)[2] if paper["id"] == work)
         for paper in (a_paper, b_paper):

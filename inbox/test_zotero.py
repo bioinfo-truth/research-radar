@@ -26,6 +26,7 @@ from .demo import DEMO
 from .maintenance import copy_database, reconcile
 from .store import Store
 from .test_citations import FakeCitations, record
+from .test_classification import form_snapshot
 from .test_inbox import Provider
 from .worker import Worker, collect, collect_citations
 from .zotero import FREE_TAG, FreePDF, IdentityReview, ZoteroSync, pdf_role
@@ -447,7 +448,9 @@ class ZoteroTest(unittest.TestCase):
             self.assertEqual(get(path).count('<li class="paper">'), count, path)
         self.assertEqual(get("/catalog").count('<li class="paper">'), 1)
         self.assertIn("主题 A</a> · <a", get("/catalog"))
-        post("/classification", literature_type="technology", literature_tag="in_vitro", classification_revision=0)
+        snapshot = form_snapshot(get("/?topic=2&scope=history"), self.work_id)
+        post("/classification", literature_type="technology", literature_tag="in_vitro",
+             classification_snapshot=snapshot)
         post("/triage", version=b_version, tier="background", reason="Synthetic B decision")
         self.assertIn('class="decision pending"', post("/decision", decision="pending"))
         self.assertNotIn("Synthetic B decision", get("/?scope=history&filter=included"))

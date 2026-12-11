@@ -11,7 +11,9 @@ from operator import itemgetter
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from .store import LEGACY_MEMBERSHIPS, SCHEMA_VERSION, TOPIC_IDS, TRIAGE_RECENCY, Store, active_topic
+from .store import (
+    CLASSIFICATION_RULE_SCHEMA, LEGACY_MEMBERSHIPS, SCHEMA_VERSION, TOPIC_IDS, TRIAGE_RECENCY, Store, active_topic,
+)
 from .triage import VERSION, rule_triage, triage_payload
 
 CORE = {"topic", "run", "checkpoint", "discovery", "batch", "staging"}
@@ -116,8 +118,14 @@ def migrated_pmid_rows(db, work_columns):
 
 def verify_migration_facts(original, migrated):
     """Keep the original business records authoritative for preserved fields."""
-    layout, _, original_tables = schema(original)
+    layout, version, original_tables = schema(original)
     migrated_tables = schema(migrated)[2]
+    reclassified = version < CLASSIFICATION_RULE_SCHEMA
+    if reclassified:
+        for title, identity, kind, tags in migrated.execute(
+                "SELECT title,identity,automatic_type,automatic_tags FROM work"):
+            if (kind, tags) != Store._classification_values(title, identity):
+                raise ValueError("The migration produced invalid automatic classifications.")
     if layout == "legacy":
         columns = [column for column in table_columns(original, "paper") if column != "pmid"]
         projection = migrated_pmid_rows(migrated, columns)
@@ -130,6 +138,8 @@ def verify_migration_facts(original, migrated):
 
     for name in sorted(original_tables):
         columns = table_columns(original, name)
+        if name == "work" and reclassified:
+            columns = [column for column in columns if column not in ("automatic_type", "automatic_tags")]
         if (not set(columns) <= set(table_columns(migrated, name))
                 or table_rows(original, name, columns) != table_rows(migrated, name, columns)):
             raise ValueError(f"The migration changed original records or columns: {name}")

@@ -4,6 +4,7 @@ import json
 import re
 from datetime import date, datetime
 from html.parser import HTMLParser
+from http.client import HTTPException
 from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 
@@ -81,7 +82,6 @@ def _journal_record(row):
     online = _publication(row, "published-online")
     printed = _publication(row, "published-print")
     volume, issue = text_field(row.get("volume")), text_field(row.get("issue"))
-    final = bool(printed or volume or issue)
     return {
         "external_id": doi, "kind": "paper", "doi": doi, "pmid": "",
         "title": _plain(_first_text(row, "title")), "summary": _plain(row.get("abstract")),
@@ -89,7 +89,7 @@ def _journal_record(row):
         "journal": _first_text(row, "container-title"), "volume": volume, "issue": issue,
         "online_date": online, "print_date": printed,
         "date": printed or online or _publication(row, "published") or _publication(row, "issued"),
-        "stage": "issue" if final else "online",
+        "stage": "issue" if printed else "online",
     }
 
 
@@ -97,8 +97,11 @@ def _crossref_request(url):
     request = Request(url, headers={"User-Agent": "ResearchRadar/1.0 (public journal monitoring)"})
     with urlopen(request, timeout=20) as response:
         raw = response.read(MAX_BYTES + 1)
+        length = response.headers.get("Content-Length") if not response.headers.get("Transfer-Encoding") else None
     if len(raw) > MAX_BYTES:
         raise ValueError("Crossref response exceeded the byte limit.")
+    if length is not None and len(raw) != int(length):
+        raise HTTPException("Incomplete Crossref response body.")
     return json.loads(raw)
 
 

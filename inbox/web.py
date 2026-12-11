@@ -28,7 +28,8 @@ FULLTEXT = {"queued": "等待核对", "paused": "待核对", "ready": "PDF 已�
             "missing": "全文缺失", "unreadable": "已有 PDF 附件，当前无法核验",
             "not_found": "文库未匹配到条目", "review": "待核对", "failed": "同步未完成"}
 BASES = {"pubmed:pubdate": "PubMed 发表日期", "subscription:online": "期刊在线发表",
-         "subscription:issue": "期刊卷期出版",
+         "subscription:print": "期刊卷期出版", "subscription:issue": "期刊订阅记录日期",
+         "subscription:reported": "期刊来源日期",
          "europepmc:firstPublicationDate": "Europe PMC 首次发表日期",
          "openalex:publication_date": "OpenAlex 发表日期"}
 

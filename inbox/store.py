@@ -10,7 +10,8 @@ from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 
 from .classification import TYPES, classification_snapshot, infer, validate_tags
-from .monitor_schema import ADDITIONS as MONITOR_ADDITIONS, SCHEMA as MONITOR_SCHEMA, merge_work_recommendations
+from .monitor_schema import ADDITIONS as MONITOR_ADDITIONS, SCHEMA as MONITOR_SCHEMA
+from .monitor_schema import link_work_observations, merge_work_recommendations, migrate_observation_history
 from .pubmed import BATCH_SIZE, ONE_DAY
 from .triage import TIERS, VERSION, rule_triage, screen, triage_payload
 from .triage_model import InvalidJudgment, ModelUnavailable
@@ -23,7 +24,7 @@ TASK_STATES = ("queued", "running", "complete", "empty", "incomplete", "truncate
 FINISHED_TASKS = ("complete", "empty", "incomplete", "truncated")
 TRACKING_INTERVAL = 24 * 60 * 60
 CLASSIFICATION_RULE_SCHEMA = 17
-SCHEMA_VERSION = 19
+SCHEMA_VERSION = 20
 TOPIC_IDS = (1, 2)
 DOI_PATTERN = re.compile(r"10\.\d{4,9}/\S+")
 TRIAGE_RECENCY = "r.created_at, r.rowid"
@@ -462,6 +463,8 @@ class Store:
                     for work_id, title, identity, types in db.execute(
                         "SELECT id,title,identity,publication_types FROM work")
                 ))
+            if version < 20:
+                migrate_observation_history(db)
             db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
 
     @staticmethod
@@ -722,9 +725,11 @@ class Store:
     @staticmethod
     def _merge_metadata(db, work, record):
         date_value, basis = work["date"], work["date_basis"]
-        if record.date and (not date_value or (len(record.date) == 10 and len(date_value) != 10)):
-            date_value, basis = record.date, record.date_basis
         sort_date = work["sort_date"]
+        if Store._prefer_date(date_value, basis, record.date, record.date_basis):
+            date_value, basis = record.date, record.date_basis
+            if basis == "subscription:print":
+                sort_date = record.sort_date or date_value
         if len(date_value) == 10:
             sort_date = date_value
         title = work["title"] or record.title
@@ -735,6 +740,16 @@ class Store:
             (title, date_value, basis, sort_date, work["journal"] or record.journal,
              work["url"] or record.url, *classification, work["id"]),
         )
+
+    @staticmethod
+    def _prefer_date(current, basis, proposed, proposed_basis):
+        if not proposed or not current:
+            return bool(proposed)
+        if basis.startswith("subscription:") and proposed_basis.startswith("subscription:"):
+            if basis == "subscription:print" or proposed_basis == "subscription:print":
+                return proposed_basis == "subscription:print" and (
+                    basis != proposed_basis or len(proposed) > len(current))
+        return len(proposed) == 10 and len(current) != 10
 
     @staticmethod
     def _classification_values(title, identity, publication_types="[]"):
@@ -839,7 +854,7 @@ class Store:
             db.execute(f"UPDATE OR IGNORE {table} SET work_id=? WHERE work_id=?", (target_id, other_id))
             db.execute(f"DELETE FROM {table} WHERE work_id=?", (other_id,))
         date_value, date_basis, sort_date = target["date"], target["date_basis"], target["sort_date"]
-        if other["date"] and (not date_value or (len(other["date"]) == 10 and len(date_value) != 10)):
+        if Store._prefer_date(date_value, date_basis, other["date"], other["date_basis"]):
             date_value, date_basis = other["date"], other["date_basis"]
             sort_date = other["sort_date"] or date_value
         note = target["identity_note"]
@@ -919,12 +934,16 @@ class Store:
         for candidate in candidates:
             if candidate["id"] != target_id:
                 self._merge_works(db, target_id, candidate["id"])
+        linked_identifier = False
         for kind, value in (("pmid", record.pmid), ("doi", record.doi), ("source", source_value)):
             if value and not db.execute(
                 "SELECT 1 FROM identifier WHERE kind=? AND value=?", (kind, value),
             ).fetchone():
                 db.execute("INSERT INTO identifier(kind,value,work_id) VALUES (?,?,?)",
                            (kind, value, target_id))
+                linked_identifier |= kind != "source"
+        if len(candidates) > 1 or linked_identifier:
+            link_work_observations(db, target_id)
         if record.source != "pubmed":
             self._merge_metadata(db, db.execute("SELECT * FROM work WHERE id=?", (target_id,)).fetchone(), record)
         return [target_id], False

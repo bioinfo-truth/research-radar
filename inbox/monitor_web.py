@@ -33,6 +33,9 @@ def _sources(sources, kind):
             outcome = RUN_STATE[run["state"]]
             if run["state"] == "succeeded" and not run["matched"]:
                 outcome += "（零命中）"
+            if run["state"] == "superseded":
+                winner = run["committed_run_id"]
+                outcome += f"（同窗已由 #{winner} 提交）" if winner else "（同窗待重试）"
             detail = f' · {escape(run["error"])}' if run["error"] else ""
             counts = "—"
             if run["checked"] is not None:
@@ -68,6 +71,13 @@ def _assessment_reason(item):
     return f'命中 · {reason}' if reason else '未命中'
 
 
+def _assessment_line(item):
+    name = item["name"] if item["name"] is not None else "历史来源名称未知"
+    title = item["title"]
+    title = "历史题名未知" if title is None else title or "（来源未提供题名）"
+    return f'{escape(title)} · {escape(name)} · {escape(_assessment_reason(item))}'
+
+
 def _recommendation(rec, topics, csrf):
     fields = (hidden("csrf", csrf) + hidden("recommendation", rec["id"])
               + hidden("profile", rec["profile_version"])
@@ -76,14 +86,20 @@ def _recommendation(rec, topics, csrf):
     published = first["payload"]
     # Prefer a citation with assigned issue metadata when several journals index the same DOI.
     if rec["work_id"] is not None:
-        published = max((item["payload"] for item in rec["items"]),
-                        key=lambda record: (record.get("stage") == "issue",
-                                            bool(record.get("volume")), bool(record.get("issue"))))
+        citation_source = max(rec["items"], key=lambda item: (
+            bool(item["payload"].get("print_date")), bool(item["payload"].get("volume")),
+            bool(item["payload"].get("issue")), bool(item["reason"] and not item["exclusion_reason"]),
+            item["id"] == first["id"]))
+        published = citation_source["payload"]
     name = escape(published["title"] or "（来源未提供题名）")
     href = published["url"]
     title = f'<a href="{escape(href)}">{name}</a>' if href else name
+    online, printed = published.get("online_date"), published.get("print_date")
+    dates = [f"在线发表 {online}" if online else "", f"卷期出版 {printed}" if printed else ""]
+    if not (online or printed):
+        dates = [published.get("date")]
     citation = " · ".join(escape(value) for value in (
-        published.get("doi"), published.get("date"),
+        published.get("doi"), *dates,
         f'卷 {published["volume"]}' if published.get("volume") else "",
         f'期 {published["issue"]}' if published.get("issue") else "",
     ) if value)
@@ -110,19 +126,25 @@ def _recommendation(rec, topics, csrf):
                           f'<button class="quiet compact">选入 {escape(topic)}</button></form>')
             topic_rows.append(f'<li>{escape(topic)}{status}{select}</li>')
     identity = '<p class="conflict">书目标识待核。</p>' if rec["work_identity"] == "review" else ""
-    reasons = "".join(f'<li>{escape(item["name"])} · {escape(_assessment_reason(item))}</li>' for item in rec["items"])
-    history_rows = "".join(f'<li>v{item["profile_version"]} · {escape(item["name"])} · '
-                           f'{escape(_assessment_reason(item))}</li>' for item in rec["history"])
+    reasons = "".join(f'<li>{_assessment_line(item)}</li>' for item in rec["items"] if item["reason"] is not None)
+    history_rows = "".join(f'<li>v{item["profile_version"]} · {_assessment_line(item)}</li>' for item in rec["history"])
     history = f'<details><summary>历版画像依据</summary><ul>{history_rows}</ul></details>' if history_rows else ""
     audit = "".join(f'<li>{event["created_at"]} UTC · {EVENT[event["action"]]}'
                     f' {escape(topics.get(event["topic_id"], ""))}</li>' for event in rec["events"])
     audit = f'<details><summary>操作历史</summary><ul>{audit}</ul></details>' if audit else ""
+    observation = rec["first_observation"]
+    received = f'{observation["received_at"]} UTC' if observation["received_at"] else "接收时间未知"
+    source_id = observation["source_id"]
+    source = observation["name"] or f"{source_id}（历史名称未知）"
+    match = rec["first_match"]
+    match_name = match["source_name"] if match else f'{first["source_id"]}（历史名称未知）'
     found = (" · 已有主题或引文发现路径" if rec["topic_discovered"] else
              " · 本库仅有订阅发现路径") if rec["work_id"] is not None else ""
     return f"""<li class="paper" id="recommendation-{rec['id']}"><div class="paper-copy">
 <h3>{title}</h3><p class="metadata">{SOURCE_KIND[first['kind']]} · {REC_STATE[rec['state']]}{found}</p>
 <p class="metadata">{citation}</p>
-<p>首次订阅发现 {rec['first_found_at']} UTC · {escape(first['name'])} · 画像 v{rec['first_profile']}</p>
+<p>首次订阅接收 {received} · {escape(source)}</p>
+<p>首次命中 {rec['first_found_at']} UTC · {escape(match_name)} · 画像 v{rec['first_profile']}</p>
 <p>{escape(rec['first_reason'])}</p>{identity}
 <details><summary>当前画像 v{rec['profile_version']} · 来源和依据</summary><ul>{reasons}</ul></details>
 {history}
@@ -132,7 +154,7 @@ def _recommendation(rec, topics, csrf):
 
 def recommendations_page(store, csrf, message="", error=False):
     monitor = Monitor(store)
-    status = monitor.status()
+    status, recs, topics, exclusions, audit = monitor.recommendation_page_data()
     profile = status["profile"]
     if profile:
         info = f'<p>{escape(profile["name"])} · v{profile["version"]}</p>{_profile_rules(profile)}'
@@ -142,12 +164,12 @@ def recommendations_page(store, csrf, message="", error=False):
                        f'{_profile_rules(old)}</details>' for old in status["profile_history"])
     if versions:
         info += f'<details><summary>画像历史</summary>{versions}</details>'
-    exclusions = monitor.assessments(version=profile["version"], excluded_only=True)["items"][:20] if profile else []
-    excluded_rows = "".join(f'<li>{escape(item["title"] or "（来源未提供题名）")} · {escape(item["name"])}'
-                            f' · {escape(_assessment_reason(item))}</li>' for item in exclusions)
+    excluded_rows = "".join(f'<li>{_assessment_line(item)}</li>' for item in exclusions)
     excluded = (f'<details><summary>当前画像排除记录（最多 20 条）</summary><ul>{excluded_rows}</ul></details>'
                 if excluded_rows else "")
-    recs, topics = monitor.recommendations()
+    evaluations = "".join(f'<li>v{item["profile_version"]} · {_assessment_line(item)}</li>' for item in audit)
+    history = (f'<details><summary>历史命中与排除（最多 20 条）</summary><ul>{evaluations}</ul></details>'
+               if evaluations else "")
     visible = "".join(_recommendation(rec, topics, csrf) for rec in recs if rec["state"] != "removed" and rec["matched"])
     reviewed = "".join(_recommendation(rec, topics, csrf) for rec in recs if rec["state"] != "removed" and not rec["matched"])
     hidden_recs = "".join(_recommendation(rec, topics, csrf) for rec in recs if rec["state"] == "removed")
@@ -156,7 +178,7 @@ def recommendations_page(store, csrf, message="", error=False):
                 if reviewed else "")
     removed = (f'<details><summary>已移出推荐</summary><ul class="paper-list">{hidden_recs}</ul></details>'
                if hidden_recs else "")
-    body = f"""<section class="panel"><h2>研究画像</h2>{info}{excluded}</section>
+    body = f"""<section class="panel"><h2>研究画像</h2>{info}{excluded}{history}</section>
 <section class="panel"><h2>公众号来源</h2>{_sources(status['sources'], 'wechat')}</section>
 <section aria-label="推荐内容">{rows}{previous}{removed}</section>"""
     return _page("相关推荐", body, message, error)

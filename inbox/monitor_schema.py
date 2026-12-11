@@ -57,6 +57,22 @@ SCHEMA = (
         PRIMARY KEY(item_id,profile_version)
     )""",
     """CREATE INDEX IF NOT EXISTS monitor_assessment_version ON monitor_assessment(profile_version,item_id)""",
+    """CREATE TABLE IF NOT EXISTS monitor_assessment_snapshot (
+        id INTEGER PRIMARY KEY,
+        item_id INTEGER NOT NULL REFERENCES monitor_item,
+        profile_version INTEGER NOT NULL REFERENCES research_profile,
+        reason TEXT NOT NULL,
+        exclusion_reason TEXT NOT NULL,
+        title TEXT,
+        summary TEXT,
+        source_name TEXT,
+        source_revision INTEGER,
+        evaluated_at TEXT DEFAULT CURRENT_TIMESTAMP
+    )""",
+    """CREATE INDEX IF NOT EXISTS monitor_assessment_snapshots
+        ON monitor_assessment_snapshot(item_id,profile_version,id)""",
+    """CREATE INDEX IF NOT EXISTS monitor_assessment_snapshot_profile
+        ON monitor_assessment_snapshot(profile_version,id)""",
     """CREATE TABLE IF NOT EXISTS monitor_run_item (
         run_id INTEGER NOT NULL REFERENCES monitor_run,
         item_id INTEGER NOT NULL REFERENCES monitor_item,
@@ -64,6 +80,11 @@ SCHEMA = (
         payload TEXT NOT NULL,
         PRIMARY KEY(run_id,item_id)
     )""",
+    """CREATE INDEX IF NOT EXISTS monitor_run_item_observation ON monitor_run_item(item_id,run_id)""",
+    """CREATE INDEX IF NOT EXISTS monitor_item_doi ON monitor_item(json_extract(payload,'$.doi'))""",
+    """CREATE INDEX IF NOT EXISTS monitor_item_pmid ON monitor_item(json_extract(payload,'$.pmid'))""",
+    """CREATE INDEX IF NOT EXISTS monitor_succeeded_window ON monitor_run(source_id,start,end)
+        WHERE state='succeeded'""",
     """CREATE TABLE IF NOT EXISTS discovery_action (
         id INTEGER PRIMARY KEY,
         recommendation_id INTEGER NOT NULL REFERENCES discovery_recommendation,
@@ -82,9 +103,48 @@ SCHEMA = (
 
 ADDITIONS = {
     "research_profile": {"exclusions": "TEXT NOT NULL DEFAULT '[]'"},
-    "monitor_assessment": {"exclusion_reason": "TEXT NOT NULL DEFAULT ''"},
-    "monitor_run_item": {"exclusion_reason": "TEXT NOT NULL DEFAULT ''"},
+    "monitor_run": {"source_name": "TEXT"},
+    "monitor_item": {"first_run_id": "INTEGER REFERENCES monitor_run", "received_at": "TEXT"},
+    "monitor_assessment": {"exclusion_reason": "TEXT NOT NULL DEFAULT ''",
+                           "snapshot_id": "INTEGER REFERENCES monitor_assessment_snapshot"},
+    "monitor_run_item": {"exclusion_reason": "TEXT NOT NULL DEFAULT ''",
+                         "snapshot_id": "INTEGER REFERENCES monitor_assessment_snapshot"},
+    "discovery_recommendation": {"first_match_id": "INTEGER REFERENCES monitor_assessment_snapshot"},
 }
+
+
+def migrate_observation_history(db):
+    # Old source names are recoverable only while the recorded revision is still current.
+    db.execute("""UPDATE monitor_run SET source_name=(SELECT name FROM monitor_source
+                   WHERE id=monitor_run.source_id AND revision=monitor_run.source_revision)""")
+    db.execute("""UPDATE monitor_item SET first_run_id=(SELECT r.id FROM monitor_run_item ri
+                   JOIN monitor_run r ON r.id=ri.run_id WHERE ri.item_id=monitor_item.id
+                     AND r.state='succeeded' AND r.finished_at IS NOT NULL
+                   ORDER BY r.finished_at,r.id LIMIT 1)""")
+    db.execute("""UPDATE monitor_item SET received_at=(SELECT finished_at FROM monitor_run
+                   WHERE id=monitor_item.first_run_id)""")
+    # The old projection could be overwritten within the same version. Keep its
+    # reasons, but leave the effective inputs and evaluation time unknown.
+    db.execute("""INSERT INTO monitor_assessment_snapshot(item_id,profile_version,reason,exclusion_reason,evaluated_at)
+                   SELECT item_id,profile_version,reason,exclusion_reason,NULL FROM monitor_assessment""")
+    db.execute("""UPDATE monitor_assessment SET snapshot_id=(SELECT id FROM monitor_assessment_snapshot s
+                   WHERE s.item_id=monitor_assessment.item_id AND s.profile_version=monitor_assessment.profile_version)""")
+
+
+def link_work_observations(db, work_id):
+    """Attach prior unmatched observations with compatible, resolved identifiers."""
+    rec = db.execute("SELECT id FROM discovery_recommendation WHERE work_id=?", (work_id,)).fetchone()
+    if rec is None:
+        return
+    ids = dict(db.execute("SELECT kind,value FROM identifier WHERE work_id=?", (work_id,)))
+    doi, pmid = ids.get("doi", ""), ids.get("pmid", "")
+    db.execute("""UPDATE monitor_item SET recommendation_id=?
+                  WHERE recommendation_id IS NULL AND json_extract(payload,'$.kind')='paper'
+                    AND ((?!='' AND json_extract(payload,'$.doi')=?) OR
+                         (?!='' AND json_extract(payload,'$.pmid')=?))
+                    AND coalesce(nullif(json_extract(payload,'$.doi'),''),?)=?
+                    AND coalesce(nullif(json_extract(payload,'$.pmid'),''),?)=?""",
+               (rec["id"], doi, doi, pmid, pmid, doi, doi, pmid, pmid))
 
 
 def merge_work_recommendations(db, target_id, other_id):

@@ -139,7 +139,10 @@ def main():
     except ValueError as error:
         parser.error(str(error))
     print(json.dumps(results, ensure_ascii=False))
-    return int(not results or any(row["state"] in ("failed", "not_checked") for row in results))
+    return int(not results or any(
+        row["state"] not in ("succeeded", "up_to_date")
+        and not (row["state"] == "superseded" and row["committed_run_id"] is not None)
+        for row in results))
 
 
 if __name__ == "__main__":

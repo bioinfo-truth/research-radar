@@ -6,14 +6,18 @@ import subprocess
 import sys
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date
+from contextlib import contextmanager
+from datetime import UTC, date, datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Event
+from threading import Event, Thread
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import urlopen
+from unittest.mock import patch
 
+from inbox.__main__ import Handler, InboxServer
 from inbox.demo import DEMO
 from inbox.monitor import Monitor
 from inbox.monitor_sources import journal_window
@@ -41,6 +45,18 @@ def crossref(number, *, stamp="2026-05-01T11:00:00Z", **metadata):
             "indexed": {"date-time": stamp}, **metadata}
 
 
+@contextmanager
+def serve(server):
+    thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+    with server:
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}"
+        finally:
+            server.shutdown()
+            thread.join()
+
+
 class MonitorTest(unittest.TestCase):
     def setUp(self):
         self.tmp = TemporaryDirectory()
@@ -52,8 +68,8 @@ class MonitorTest(unittest.TestCase):
         self.register("journal", "journal", "1234-5678")
 
     def register(self, id, kind, locator, **changes):
-        return self.monitor.save_source(**dict(
-            id=id, kind=kind, name=id, locator=locator, start=START, expected_revision=0, **changes))
+        return self.monitor.save_source(**(dict(
+            id=id, kind=kind, name=id, locator=locator, start=START, expected_revision=0) | changes))
 
     def run_journal(self, *rows, until=str(TODAY)):
         return self.monitor.run_source("journal", today=TODAY, until=until, fetch=lambda *_: list(rows))
@@ -63,6 +79,109 @@ class MonitorTest(unittest.TestCase):
         event = rec["events"][-1]["id"] if rec["events"] else 0
         self.monitor.act(rec["id"], action, expected_event=event if expected is None else expected,
                          expected_profile=rec["profile_version"], topic_id=topic)
+
+    def check_journals(self, reply):
+        class CrossrefHandler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                params = parse_qs(urlsplit(self.path).query)
+                issn = self.path.split("/")[2]
+                start = params["filter"][0].split("from-index-date:")[1][:10]
+                body, failure = reply(issn, start)
+                self.send_response(200)
+                if failure == "chunked":
+                    self.send_header("Transfer-Encoding", "chunked")
+                    self.end_headers()
+                    self.wfile.write(b"20\r\n{}")
+                else:
+                    self.send_header("Content-Length", str(len(body) + (10 if failure else 0)))
+                    self.end_headers()
+                    self.wfile.write(body)
+
+            def log_message(self, *_):
+                pass
+
+        with serve(ThreadingHTTPServer(("127.0.0.1", 0), CrossrefHandler)) as base:
+            # Use the workflow's CLI entry point with a loopback HTTP source in place of Crossref.
+            process = subprocess.run([sys.executable, "-c", """
+import runpy, sys
+from urllib.parse import urlsplit
+from urllib.request import urlopen
+from inbox import monitor_sources
+base = sys.argv.pop(1)
+monitor_sources.urlopen = lambda request, **kwargs: urlopen(base + urlsplit(request.full_url).path
+    + '?' + urlsplit(request.full_url).query, **kwargs)
+runpy.run_module('inbox.monitor_cli', run_name='__main__')
+""", base, "--db", str(self.store.path), "check", "--kind", "journal"],
+                text=True, capture_output=True, timeout=15)
+        self.assertEqual(process.stderr, "")
+        return process.returncode, {row["source_id"]: row for row in json.loads(process.stdout)}
+
+    @staticmethod
+    def crossref_body(*items):
+        return json.dumps({"status": "ok", "message": {"total-results": len(items), "items": items}}).encode()
+
+    def test_http_read_failures_are_terminal_and_batch_retry_preserves_window(self):
+        self.register("b-length", "journal", "0000-1111")
+        self.register("c-chunked", "journal", "0000-2222")
+        self.register("z-next", "journal", "0000-3333")
+        attempts = []
+
+        def reply(issn, start):
+            attempts.append((issn, start))
+            failure = {"0000-1111": "length", "0000-2222": "chunked"}.get(issn)
+            return self.crossref_body(), failure
+
+        code, rows = self.check_journals(reply)
+        self.assertEqual(code, 1)
+        for source in ("b-length", "c-chunked"):
+            row = rows[source]
+            self.assertEqual((row["state"], row["start"], row["end"], row["watermark"]),
+                             ("failed", START, NEXT, None))
+            self.assertIsNotNone(row["finished_at"])
+            self.assertIn("transport", row["error"])
+        self.assertEqual(attempts[-1], ("0000-3333", START))
+        self.assertEqual((rows["z-next"]["state"], rows["z-next"]["watermark"]), ("succeeded", NEXT))
+        code, retried = self.check_journals(lambda *_: (self.crossref_body(), None))
+        self.assertEqual(code, 0)
+        for source in ("b-length", "c-chunked"):
+            self.assertEqual((retried[source]["state"], retried[source]["start"], retried[source]["watermark"]),
+                             ("succeeded", START, NEXT))
+        self.assertEqual(retried["z-next"]["start"], NEXT)
+
+    def test_cli_requires_committed_success_for_the_exact_superseded_window(self):
+        self.register("other", "journal", "0000-3333")
+        self.run_journal(record(), record())  # A failed same-window receipt.
+
+        def stale(issn, start):
+            if issn == "1234-5678":
+                self.monitor.save_profile(name="Revision 2", rules=RULES, expected_version=1)
+            return self.crossref_body(), None
+
+        code, rows = self.check_journals(stale)
+        row = rows["journal"]
+        self.assertEqual((code, row["state"], row["watermark"], row["committed_run_id"]),
+                         (1, "superseded", None, None))
+        self.assertEqual(rows["other"]["state"], "succeeded")
+
+        def winner(issn, start):
+            if issn == "1234-5678":
+                self.monitor.save_source(id="journal", kind="journal", name="Renamed",
+                                         locator="1234-5678", start=START, expected_revision=1)
+                committed = self.run_journal(record())
+                self.assertEqual((committed["state"], committed["start"], committed["end"]),
+                                 ("succeeded", START, NEXT))
+            return self.crossref_body(), None
+
+        code, rows = self.check_journals(winner)
+        row = rows["journal"]
+        self.assertEqual((code, row["state"], row["watermark"], row["start"]), (0, "superseded", NEXT, START))
+        runs = next(source["runs"] for source in self.monitor.status()["sources"] if source["id"] == "journal")
+        self.assertEqual(row["committed_run_id"], runs[0]["id"])
+        self.assertEqual(runs[0]["state"], "succeeded")
+        self.assertEqual(self.run_journal(until=NEXT)["state"], "up_to_date")
+        with self.store.connection() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM monitor_run_item").fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT count(*) FROM discovery_recommendation").fetchone()[0], 1)
 
     def test_concurrent_stale_profile_source_and_duplicate_runs(self):
         def competing(update):
@@ -112,7 +231,8 @@ class MonitorTest(unittest.TestCase):
     def test_process_exit_before_publish_can_resume_same_window(self):
         run = subprocess.run([sys.executable, "-c", """
 import os, sys
-from datetime import date
+from datetime import UTC, date, datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from inbox.monitor import Monitor
 from inbox.store import Store
 Monitor(Store(sys.argv[1])).run_source("journal", today=date(2026,5,5), fetch=lambda *_: os._exit(73))
@@ -187,6 +307,39 @@ Monitor(Store(sys.argv[1])).run_source("journal", today=date(2026,5,5), fetch=la
             journal_window("1234-5678", START, NEXT, request=lambda _: {
                 "status": "ok", "message": {"total-results": 3, "items": []}})
 
+    def test_volume_and_online_date_wait_for_explicit_issue_publication(self):
+        def publish(stamp, **metadata):
+            raw = crossref(32, stamp=f"{stamp}T11:00:00Z", volume="75", **metadata)
+            result = self.monitor.run_source("journal", today=TODAY,
+                fetch=lambda source, start, end: journal_window(source["locator"], start, end, request=lambda _: {
+                    "status": "ok", "message": {"total-results": 1, "items": [raw]}}))
+            self.assertEqual(result["state"], "succeeded")
+            return self.monitor.recommendations()[0][0]
+
+        first = publish(START, **{"published-online": {"date-parts": [[2025, 11, 26]]},
+                                  "issued": {"date-parts": [[2025, 11, 26]]}})
+        payload = first["first"]["payload"]
+        self.assertEqual((payload["stage"], payload["volume"], payload["online_date"], payload["print_date"]),
+                         ("online", "75", "2025-11-26", ""))
+        with self.store.connection() as db:
+            self.assertEqual(self.store._work(db, first["work_id"])["date_basis"], "subscription:online")
+        with offline_inbox(self.store.path) as base:
+            page = urlopen(base + "/recommendations").read().decode()
+            self.assertIn("在线发表 2025-11-26", page)
+            self.assertNotIn("卷期出版 2025-11-26", page)
+        updated = publish(NEXT, issue="3", **{"published-print": {"date-parts": [[2026, 3]]}})
+        payload = updated["first"]["payload"]
+        self.assertEqual((payload["stage"], payload["online_date"], payload["print_date"]),
+                         ("issue", "2025-11-26", "2026-03"))
+        with self.store.connection() as db:
+            self.assertEqual([tuple(row) for row in db.execute("SELECT date,date_basis FROM work")],
+                             [("2026-03", "subscription:print")])
+        self.assertEqual([updated[key] for key in ("work_id", "first_observation", "first_match")],
+                         [first[key] for key in ("work_id", "first_observation", "first_match")])
+        with offline_inbox(self.store.path) as base:
+            self.assertIn("在线发表 2025-11-26 · 卷期出版 2026-03 · 卷 75 · 期 3",
+                          urlopen(base + "/recommendations").read().decode())
+
     def test_topic_actions_protect_decisions_and_aliases(self):
         self.store.save(dict(DEMO, name="Topic A"), expected_version=0)
         self.store.for_topic(2).save(dict(DEMO, name="Topic B"), expected_version=0)
@@ -236,17 +389,153 @@ Monitor(Store(sys.argv[1])).run_source("journal", today=date(2026,5,5), fetch=la
         self.assertEqual({key: row["decision"] for key, row in rec["memberships"].items()},
                          {1: "included", 2: "pending"})
 
-    def test_profile_revision_reconsiders_previously_unmatched_observations(self):
+    def test_first_observation_survives_first_match_aliases_and_manual_decisions(self):
+        self.store.save(dict(DEMO, name="Topic A"), expected_version=0)
+        before = datetime.now(UTC)
         initial = self.run_journal(record(title="Engineered fiber intervention"))
+        after = datetime.now(UTC)
         self.assertEqual((initial["checked"], initial["matched"]), (1, 0))
         self.assertEqual(self.store.catalog(), [])
-        revised = self.monitor.save_profile(name="Fiber interests", expected_version=1,
-                                           rules=[{"all": ["fiber"], "reason": "Fiber interventions"}])
+        self.monitor.save_source(id="journal", kind="journal", name="Renamed journal",
+                                 locator="1234-5678", start=START, expected_revision=1)
+        rules = [{"all": ["fiber"], "reason": "Fiber interventions"}]
+        revised = self.monitor.save_profile(name="Fiber interests", expected_version=1, rules=rules)
         self.assertEqual(revised, {"version": 2, "reevaluated": 1})
-        rec = self.monitor.recommendations()[0][0]
-        self.assertEqual(rec["first_profile"], 2)
+        first, = self.monitor.recommendations()[0]
+        observed = first["first_observation"]
+        received = datetime.fromisoformat(observed["received_at"]).replace(tzinfo=UTC)
+        self.assertLessEqual(before.replace(microsecond=before.microsecond // 1000 * 1000), received)
+        self.assertLessEqual(received, after)
+        self.assertLessEqual(received, datetime.fromisoformat(first["first_found_at"]).replace(tzinfo=UTC))
+        self.assertEqual((observed["source_id"], observed["name"], observed["run_id"]), ("journal", "journal", initial["id"]))
+        self.assertEqual((first["first_profile"], first["first_reason"], first["first_match"]["source_name"]),
+                         (2, "Fiber interventions（fiber）", "Renamed journal"))
         self.assertEqual(self.monitor.status()["sources"][0]["runs"][0]["matched"], 0)
+        self.action("select", 1)
+        self.store.decide(first["work_id"], "included")
+        self.action("retain")
+        self.register("later", "journal", "0000-1111", start=NEXT)
+        other = self.monitor.run_source("later", today=TODAY, fetch=lambda *_: [
+            record(external_id="pmid-only", doi="", pmid=PMID, title="Later fiber intervention")])
+        self.assertEqual(other["matched"], 1)
+        self.assertEqual(len(self.store.catalog()), 2)
+        self.run_journal(record(pmid=PMID, title="Updated fiber intervention"), until=AFTER)
+        self.assertEqual(self.run_journal(until=AFTER)["state"], "up_to_date")
+        rec, = self.monitor.recommendations()[0]
         self.assertEqual(len(self.store.catalog()), 1)
+        self.assertEqual(len(rec["items"]), 2)
+        for key in ("first_observation", "first_found_at", "first_profile", "first_reason", "first_match"):
+            self.assertEqual(rec[key], first[key])
+        self.assertEqual(rec["memberships"][1]["decision"], "included")
+        self.assertEqual([event["action"] for event in rec["events"]], ["select", "retain"])
+        with offline_inbox(self.store.path) as base:
+            page = urlopen(base + "/recommendations").read().decode()
+            self.assertIn(f'首次订阅接收 {observed["received_at"]} UTC · journal', page)
+            self.assertIn(f'首次命中 {first["first_found_at"]} UTC · Renamed journal · 画像 v2', page)
+
+    def test_prior_unmatched_source_attaches_only_after_alias_is_resolved(self):
+        old = self.run_journal(record(title="Unmatched catalog deposit"), record(
+            external_id="conflict", pmid="900000099", title="Conflicting deposit"))
+        self.assertEqual((old["checked"], old["matched"]), (2, 0))
+        self.register("later", "journal", "0000-1111", start=NEXT)
+        self.monitor.run_source("later", today=TODAY, fetch=lambda *_: [record(doi="", pmid=PMID)])
+        first, = self.monitor.recommendations()[0]
+        self.assertEqual(first["first_observation"]["source_id"], "later")
+        self.run_journal(record(external_id="bridge", pmid=PMID))
+        linked, = self.monitor.recommendations()[0]
+        self.assertEqual((linked["first_observation"]["source_id"], linked["first_observation"]["run_id"]),
+                         ("journal", old["id"]))
+        self.assertEqual({item["external_id"] for item in linked["items"]}, {DOI, "bridge"})
+        self.assertEqual((linked["first_match"], linked["first_reason"]), (first["first_match"], first["first_reason"]))
+
+    def test_history_preserves_hit_and_exclusion_inputs_after_rename_and_retitle(self):
+        rules = [{"all": ["donor"], "reason": "Donor evidence"}]
+        exclusions = [{"all": ["imaging"], "reason": "Outside scope"}]
+        self.monitor.save_profile(name="Version 2", rules=rules, exclusions=exclusions, expected_version=1)
+        old_titles = ["Original donor paper", "Original donor imaging paper"]
+        items = [record(title=old_titles[0], summary="First abstract"),
+                 record(external_id="second", doi=DOI + "-second", title=old_titles[1])]
+        first = self.run_journal(*items)
+        self.assertEqual((first["matched"], first["excluded"]), (1, 1))
+        old = self.monitor.assessments(version=2)["items"]
+        self.action("retain")
+        self.monitor.save_source(id="journal", kind="journal", name="New Journal",
+                                 locator="1234-5678", start=START, expected_revision=1)
+        renamed = [dict(item, title=f"Amended {item['title']}") for item in items]
+        self.run_journal(*renamed)
+        self.run_journal(*renamed)  # Same version and effective evidence, a new check receipt only.
+        changes = self.monitor.assessments(version=2)["items"]
+        for previous, current in zip(old, changes):
+            self.assertEqual((current["title"], current["name"]), ("Amended " + previous["title"], "New Journal"))
+            saved, = current["history"]
+            self.assertEqual(saved, {key: previous[key] for key in saved})
+        self.monitor.save_profile(name="Version 3", rules=rules, exclusions=[], expected_version=2)
+        result = self.mcp(("tools/call", {"name": "monitor_assessments", "arguments": {"version": 2}}))[1]
+        self.assertFalse(result["isError"])
+        actual = json.loads(result["content"][0]["text"])["items"]
+        for saved, current in zip(changes, actual, strict=True):
+            self.assertEqual(current, dict(saved, recommendation_id=current["recommendation_id"]))
+        with self.store.connection() as db:
+            snapshots = db.execute("""SELECT s.title,s.source_name,s.summary FROM monitor_run_item r
+                                      JOIN monitor_assessment_snapshot s ON s.id=r.snapshot_id
+                                      WHERE r.run_id=? ORDER BY r.item_id""", (first["id"],)).fetchall()
+            self.assertEqual([tuple(row) for row in snapshots],
+                             [(old_titles[0], "journal", "First abstract"), (old_titles[1], "journal", "")])
+        with offline_inbox(self.store.path) as base:
+            page = urlopen(base + "/recommendations").read().decode()
+            self.assertIn("Original donor paper · journal · 命中", page)
+            self.assertIn("Original donor imaging paper · journal · 已排除", page)
+            self.assertIn("Amended Original donor paper · New Journal", page)
+            self.assertIn("操作历史", page)
+
+    def test_recommendation_response_uses_one_snapshot_and_rejects_stale_form(self):
+        self.store.save(dict(DEMO, name="Topic A"), expected_version=0)
+        self.monitor.save_profile(name="Version A", rules=RULES, expected_version=1,
+                                  exclusions=[{"all": ["imaging"], "reason": "Original exclusion"}])
+        self.run_journal(record(pmid=PMID), record(external_id="exclude", doi=DOI + "-exclusion",
+                                                  title="Microbiota donor imaging"))
+        self.action("select", 1)
+        self.store.decide(self.store.work_id(PMID), "included")
+        waiting, proceed = Event(), Event()
+        original = Monitor._assessments
+
+        def paused(db, version, **options):
+            waiting.set()
+            self.assertTrue(proceed.wait(8))
+            return original(db, version, **options)
+
+        def get(url):
+            with urlopen(url, timeout=10) as response:
+                return response.read().decode()
+
+        with serve(InboxServer(0, self.store, None)) as base, patch.object(Handler, "log_message"):
+            with ThreadPoolExecutor() as pool, patch.object(Monitor, "_assessments", side_effect=paused):
+                pending = pool.submit(get, base + "/recommendations")
+                try:
+                    self.assertTrue(waiting.wait(8))
+                    self.monitor.save_profile(name="Version B", rules=RULES, expected_version=2,
+                                              exclusions=[{"all": ["donor"], "reason": "Revised exclusion"}])
+                finally:
+                    proceed.set()
+                page = pending.result(timeout=10)
+            self.assertIn("Version A · v2", page)
+            self.assertIn("已排除 · Original exclusion", page)
+            self.assertIn("查看课题 · 收录", page)
+            self.assertNotIn("Revised exclusion", page)
+            self.assertEqual(set(re.findall(r'name="profile" value="(\d+)"', page)), {"2"})
+            fields = dict(re.findall(r'name="(csrf|recommendation|profile|event)" value="([^"]+)"', page))
+            with self.assertRaises(HTTPError) as rejected:
+                urlopen(base + "/recommendation-action", urlencode(dict(fields, action="remove")).encode(), timeout=10)
+            with rejected.exception as response:
+                self.assertEqual(response.code, 400)
+                latest = response.read().decode()
+            self.assertIn("Version B · v3", latest)
+            self.assertIn("已排除 · Revised exclusion", latest)
+            self.assertIn("当前未推荐的人工记录", latest)
+            self.assertEqual(set(re.findall(r'name="profile" value="(\d+)"', latest)), {"3"})
+        rec, = self.monitor.recommendations()[0]
+        self.assertEqual([event["action"] for event in rec["events"]], ["select"])
+        self.assertEqual(rec["memberships"][1]["decision"], "included")
 
     def test_exclusion_priority_through_mcp_and_recommendations_page(self):
         core = [{"all": [term], "reason": term, "category": "core"}

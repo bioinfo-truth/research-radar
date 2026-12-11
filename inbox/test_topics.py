@@ -9,6 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Barrier, Thread
 from time import monotonic, sleep
+from unittest.mock import Mock
 
 from .demo import DEMO
 from .maintenance import status
@@ -16,6 +17,8 @@ from .pubmed import BATCH_SIZE, Paper
 from .store import Store
 from .test_citations import FakeCitations, record
 from .test_inbox import Provider
+from .test_triage import Model
+from .triage_model import ModelUnavailable
 from .worker import Worker, collect, collect_citations
 
 
@@ -53,6 +56,59 @@ class TopicsTest(unittest.TestCase):
         self.assertEqual(job["id"], run)
         collect(self.a, provider, job)
         return run
+
+    def run_screening(self, sizes, *, unavailable=None):
+        submissions = []
+
+        class TopicModel(Model):
+            def screen(self, topic, title):
+                topic_id = topic["topic_id"]
+                submissions.append((topic_id, title))
+                if topic_id == unavailable:
+                    raise ModelUnavailable("synthetic pause")
+                return super().screen(topic, title)
+
+        topics = (self.a, self.b)
+        for topic, size in zip(topics, sizes):
+            if size:
+                self.finish(topic, Provider(size))
+        if all(sizes):
+            work_id = self.a.work_id(Provider().ids[0])
+            self.a.decide(work_id, "included")
+            self.b.decide(work_id, "skipped")
+
+        model = TopicModel()
+        worker = Worker(self.a, None, 0, model=model, offline=True)
+        worker.wake.wait = Mock(side_effect=lambda _: worker.stop.set())
+        worker.run()
+        worker.wake.wait.assert_called_once_with(1)
+        self.assertEqual(len(submissions), len(set(submissions)))
+
+        remaining = []
+        for topic, size in zip(topics, sizes):
+            with topic.connection() as db:
+                version = topic.topic(db)["version"]
+                rows = db.execute("SELECT title FROM triage_result WHERE version=? AND engine=?",
+                                  (version, model.version))
+                titles = {row["title"] for row in rows}
+            self.assertEqual(titles, {title for topic_id, title in submissions if topic_id == topic.topic_id})
+            remaining.append(size - len(titles))
+        if all(sizes):
+            self.assertEqual(self.a.view("all")[1].get("included"), 1)
+            self.assertEqual(self.b.view("all")[1].get("skipped"), 1)
+        return [topic_id for topic_id, _ in submissions], remaining
+
+    def test_screening_rotates_after_success_with_long_first_queue(self):
+        self.assertEqual(self.run_screening((12, 1)), ([1, 2] + [1] * 11, [0, 0]))
+
+    def test_screening_drains_long_second_queue(self):
+        self.assertEqual(self.run_screening((1, 12)), ([1] + [2] * 12, [0, 0]))
+
+    def test_screening_waits_when_both_queues_are_empty(self):
+        self.assertEqual(self.run_screening((0, 0)), ([], [0, 0]))
+
+    def test_screening_continues_when_peer_is_paused(self):
+        self.assertEqual(self.run_screening((3, 2), unavailable=2), ([1, 2, 1, 1], [0, 1]))
 
     def test_admission_and_decision_are_safe_across_concurrent_topic_requests(self):
         barrier = Barrier(4)

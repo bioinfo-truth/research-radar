@@ -133,6 +133,7 @@ class Worker:
         topic_ids = (scope,) if tracking_once else TOPIC_IDS
         next_tracking = dict.fromkeys(topic_ids, 0)
         topics = [self.store.for_topic(topic_id) for topic_id in topic_ids]
+        next_screening = 0
         prefer_citation = False
         while not self.stop.is_set():
             self.wake.clear()
@@ -191,7 +192,15 @@ class Worker:
                     return citation["id"]
                 prefer_citation = False
                 continue
-            if self.model and any(topic.screen_one(self.model) for topic in topics):
+            screened = False
+            if self.model:
+                for offset in range(len(topics)):
+                    index = (next_screening + offset) % len(topics)
+                    if topics[index].screen_one(self.model):
+                        next_screening = (index + 1) % len(topics)
+                        screened = True
+                        break
+            if screened:
                 continue
             waits = [1]
             if self.interval and not self.offline:

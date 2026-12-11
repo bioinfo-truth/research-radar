@@ -20,17 +20,16 @@ INTERESTS = ("core", "exploratory")
 ASSESSMENT_PAGE_SIZE = 100
 
 FMT = re.compile(r"\b(?:(?:multi[-– ]donor )?fa?ecal microbiota transplant(?:ation|s)?|fmt)\b|粪菌移植|菌群移植", re.I)
-IBD = re.compile(
-    r"\b(?:inflammatory bowel diseases?|ibd|crohn(?:['’]s)?|"
-    r"(?:ulcerative |experimental |immune checkpoint inhibitor[-– ]associated )?colitis)\b|炎症性肠病|结肠炎|克罗恩", re.I)
+NAMED_IBD = re.compile(
+    r"\b(?:inflammatory bowel diseases?|ibd|ulcerative colitis|crohn(?:['’]s)?)\b|炎症性肠病|溃疡性结肠炎|克罗恩", re.I)
+IBD = re.compile(rf"{NAMED_IBD.pattern}|\b(?:experimental )?colitis\b|结肠炎", re.I)
+ICI_COLITIS = re.compile(
+    r"\b(?:immune[- ]checkpoint[- ]inhibitors?(?: \(ici\))?|ici)[\s–-]+(?:associated|induced|mediated)[\s–-]+colitis\b|"
+    r"免疫检查点抑制剂(?:相关|所致|诱发)(?:性)?结肠炎", re.I)
 PAIRING = re.compile(
     r"\b(?:(?:patient|recipient)[\s/‐‑–—-]+donor|donor[\s/‐‑–—-]+(?:patient|recipient))\s+"
     r"(?:microbiome\s+)?(?:similarity|matching|complementarity)\b|供受体(?:相似性|配型|匹配|互补性)|"
     r"\b(?:strain engraftment|engraftment of (?:donor )?strains)\b|菌株定植", re.I)
-PRIORITY_TOPICS = (
-    ("菌群移植与炎症性肠病", (FMT, IBD)),
-    ("菌群移植供受体配型算法", (FMT, PAIRING)),
-)
 
 
 def _profile(db):
@@ -95,12 +94,14 @@ def _topic_priority(items):
         if paper["kind"] != "paper":
             continue
         fields = {field: " ".join((paper.get(field) or "").split()) for field in ("title", "summary")}
-        for topic, patterns in PRIORITY_TOPICS:
+        # An explicitly ICI-related colitis needs a separate IBD term to support this topic.
+        ibd = NAMED_IBD if any(ICI_COLITIS.search(text) for text in fields.values()) else IBD
+        for topic, signal in (("菌群移植与炎症性肠病", ibd), ("菌群移植供受体配型算法", PAIRING)):
             if topic in evidence_by_topic:
                 continue
             # Prefer a complete rationale in the title, then the abstract, then both fields.
             for field_names in (("title",), ("summary",), ("title", "summary")):
-                terms = tuple(_evidence_term(pattern, fields, field_names) for pattern in patterns)
+                terms = tuple(_evidence_term(pattern, fields, field_names) for pattern in (FMT, signal))
                 if all(terms):
                     evidence_by_topic[topic] = {
                         "topic": topic, "source": item["name"] or item["source_id"], "url": paper["url"],

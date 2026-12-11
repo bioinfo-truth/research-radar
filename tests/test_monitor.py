@@ -410,6 +410,33 @@ Monitor(Store(sys.argv[1])).run_source("journal", today=date(2026,5,5), fetch=la
         self.assertTrue(rec["matched"])
         self.assertEqual(rec["topic_priority"], [])
 
+    def test_topic_priority_distinguishes_drug_associated_and_ulcerative_colitis(self):
+        self.monitor.save_profile(name="Microbiota", rules=[{"all": ["microbiota"], "reason": "Microbiota"}],
+                                  expected_version=1)
+        drug_doi = "10.1038/s41591-018-0238-9"
+        uc_doi = "10.1093/ecco-jcc/jjaf054"
+        self.run_journal(
+            record(drug_doi, doi=drug_doi, url="https://doi.org/" + drug_doi,
+                   title="Fecal microbiota transplantation for refractory immune checkpoint inhibitor-associated colitis"),
+            record(uc_doi, doi=uc_doi, url="https://doi.org/" + uc_doi,
+                   title="Patient–donor similarity and donor-derived species contribute to the outcome "
+                         "of fecal microbiota transplantation for ulcerative colitis"),
+        )
+        priority, ordinary = self.monitor.recommendations()[0]
+        self.assertEqual(priority["first"]["payload"]["doi"], uc_doi)
+        self.assertEqual([evidence["topic"] for evidence in priority["topic_priority"]],
+                         ["菌群移植与炎症性肠病", "菌群移植供受体配型算法"])
+        self.assertEqual(ordinary["first"]["payload"]["doi"], drug_doi)
+        self.assertTrue(ordinary["matched"])
+        self.assertEqual(ordinary["topic_priority"], [])
+        with offline_inbox(self.store.path) as base:
+            page = urlopen(base + "/recommendations").read().decode()
+            preferred, others = page.split("<h2>其他候选</h2>", 1)
+            self.assertIn(f'id="recommendation-{priority["id"]}"', preferred)
+            self.assertIn("「ulcerative colitis」", preferred)
+            self.assertIn(f'id="recommendation-{ordinary["id"]}"', others)
+            self.assertIn("仅题名（缺摘要）", others)
+
     def test_topic_actions_protect_decisions_and_aliases(self):
         self.store.save(dict(DEMO, name="Topic A"), expected_version=0)
         self.store.for_topic(2).save(dict(DEMO, name="Topic B"), expected_version=0)

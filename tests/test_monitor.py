@@ -344,6 +344,99 @@ Monitor(Store(sys.argv[1])).run_source("journal", today=date(2026,5,5), fetch=la
             self.assertIn("在线发表 2025-11-26 · 卷期出版 2026-03 · 卷 75 · 期 3",
                           urlopen(base + "/recommendations").read().decode())
 
+    def test_topic_priority_groups_keep_order_and_reader_decisions(self):
+        self.store.save(dict(DEMO, name="Topic A"), expected_version=0)
+        self.store.for_topic(2).save(dict(DEMO, name="Topic B"), expected_version=0)
+        titles = [
+            "Microbiota donor screening and stool banking",
+            "Microbiota donor study: strain engraftment after FMT",
+            "Microbiota donor review and tissue transplantation in colitis",
+            "Microbiota study of colitis",
+            "Patient–donor similarity after fecal microbiota transplantation for ulcerative colitis",
+            "Microbiota donor study of strain engraftment after FMT and colitis",
+        ]
+        summaries = {3: "We performed faecal microbiota transplantation in donor experiments.",
+                     4: "The study examines a possible association."}
+        papers = []
+        for i, title in enumerate(titles):
+            doi = f"10.5555/priority-{i}"
+            papers.append(record(doi, doi=doi, title=title, summary=summaries.get(i, "")))
+        self.run_journal(*papers)
+        initial = {rec["first"]["payload"]["title"]: rec for rec in self.monitor.recommendations()[0]}
+        for title, action, topic in ((titles[1], "select", 2), (titles[2], "retain", None),
+                                     (titles[5], "remove", None)):
+            rec = initial[title]
+            self.monitor.act(rec["id"], action, expected_event=0, expected_profile=rec["profile_version"],
+                             expected_assessment=rec["assessment_token"], topic_id=topic)
+        self.store.for_topic(2).decide(initial[titles[1]]["work_id"], "included")
+
+        before, _ = self.monitor.recommendations()
+        by_title = {rec["first"]["payload"]["title"]: rec for rec in before}
+        priority_ids = sorted((by_title[titles[i]]["id"] for i in (1, 3, 4)), reverse=True)
+        ordinary_ids = sorted((by_title[titles[i]]["id"] for i in (0, 2)), reverse=True)
+        removed_id = by_title[titles[5]]["id"]
+        self.assertEqual([rec["id"] for rec in before if rec["state"] != "removed"], priority_ids + ordinary_ids)
+        self.assertEqual(by_title[titles[3]]["topic_priority"][0]["terms"],
+                         (("summary", "faecal microbiota transplantation"), ("title", "colitis")))
+        self.assertEqual(len(by_title[titles[4]]["topic_priority"]), 2)
+        self.assertEqual(by_title[titles[2]]["state"], "retained")
+        self.assertEqual(by_title[titles[1]]["memberships"][2]["decision"], "included")
+        with offline_inbox(self.store.path) as base:
+            for _ in range(2):
+                page = urlopen(base + "/recommendations").read().decode()
+                self.assertEqual([int(i) for i in re.findall(r'id="recommendation-(\d+)"', page)],
+                                 priority_ids + ordinary_ids + [removed_id])
+                self.assertLess(page.index("<h2>课题优先</h2>"), page.index("<h2>研究画像</h2>"))
+                self.assertIn("仅题名（缺摘要）提及「FMT」与「strain engraftment」", page)
+                self.assertIn("摘要提及「faecal microbiota transplantation」，题名提及「colitis」", page)
+                self.assertIn("题名提及「fecal microbiota transplantation」与「Patient–donor similarity」", page)
+                self.assertIn("查看课题 · 收录", page)
+                self.assertIn("<summary>已移出推荐</summary>", page)
+        self.assertEqual(self.monitor.recommendations()[0], before)
+
+    def test_topic_priority_uses_one_current_matching_observation(self):
+        self.register("another", "journal", "1234-5679")
+        self.register("excluded", "journal", "1234-5680")
+        self.run_journal(record(title="Microbiota donor and fecal microbiota transplantation"))
+        for source, title in (("another", "Microbiota donor and colitis"),
+                              ("excluded", "Excluded microbiota donor trial of FMT for colitis")):
+            self.monitor.run_source(source, today=TODAY, until=str(TODAY), fetch=lambda *_: [record(title=title)])
+        self.assertTrue(self.monitor.recommendations()[0][0]["topic_priority"])
+        self.monitor.save_profile(name="Cross topic", rules=RULES,
+                                  exclusions=[{"all": ["excluded"], "reason": "Exclude this observation"}],
+                                  expected_version=1)
+        rec, = self.monitor.recommendations()[0]
+        self.assertEqual(len(rec["items"]), 3)
+        self.assertTrue(rec["matched"])
+        self.assertEqual(rec["topic_priority"], [])
+
+    def test_topic_priority_distinguishes_drug_associated_and_ulcerative_colitis(self):
+        self.monitor.save_profile(name="Microbiota", rules=[{"all": ["microbiota"], "reason": "Microbiota"}],
+                                  expected_version=1)
+        drug_doi = "10.1038/s41591-018-0238-9"
+        uc_doi = "10.1093/ecco-jcc/jjaf054"
+        self.run_journal(
+            record(drug_doi, doi=drug_doi, url="https://doi.org/" + drug_doi,
+                   title="Fecal microbiota transplantation for refractory immune checkpoint inhibitor-associated colitis"),
+            record(uc_doi, doi=uc_doi, url="https://doi.org/" + uc_doi,
+                   title="Patient–donor similarity and donor-derived species contribute to the outcome "
+                         "of fecal microbiota transplantation for ulcerative colitis"),
+        )
+        priority, ordinary = self.monitor.recommendations()[0]
+        self.assertEqual(priority["first"]["payload"]["doi"], uc_doi)
+        self.assertEqual([evidence["topic"] for evidence in priority["topic_priority"]],
+                         ["菌群移植与炎症性肠病", "菌群移植供受体配型算法"])
+        self.assertEqual(ordinary["first"]["payload"]["doi"], drug_doi)
+        self.assertTrue(ordinary["matched"])
+        self.assertEqual(ordinary["topic_priority"], [])
+        with offline_inbox(self.store.path) as base:
+            page = urlopen(base + "/recommendations").read().decode()
+            preferred, others = page.split("<h2>其他候选</h2>", 1)
+            self.assertIn(f'id="recommendation-{priority["id"]}"', preferred)
+            self.assertIn("「ulcerative colitis」", preferred)
+            self.assertIn(f'id="recommendation-{ordinary["id"]}"', others)
+            self.assertIn("仅题名（缺摘要）", others)
+
     def test_topic_actions_protect_decisions_and_aliases(self):
         self.store.save(dict(DEMO, name="Topic A"), expected_version=0)
         self.store.for_topic(2).save(dict(DEMO, name="Topic B"), expected_version=0)

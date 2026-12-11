@@ -3,7 +3,7 @@
 import json
 import re
 import sqlite3
-from collections import Counter
+from collections import Counter, defaultdict
 from contextlib import contextmanager
 from copy import copy
 from datetime import UTC, date, datetime, timedelta
@@ -526,8 +526,7 @@ class Store:
             if version < 28:
                 for view in reversed(READER_VIEWS):
                     db.execute(f"DROP VIEW IF EXISTS {view}")
-                db.execute("DELETE FROM citation_identifier_evidence")
-                recover_citation_evidence(db)
+                recover_citation_evidence(db, retain_pending=version == 27)
             for view, query in READER_VIEWS.items():
                 db.execute(f"CREATE VIEW IF NOT EXISTS {view} AS {query}")
             db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
@@ -1579,6 +1578,13 @@ class Store:
                 WHERE tw.topic_id=? AND EXISTS (SELECT 1 FROM {self._citation_paths} WHERE work_id=work.id)""",
             (self.topic_id,),
         )}
+        possible_citations = defaultdict(set)
+        if self.read_only:
+            for work_id, candidate_run in db.execute(
+                """SELECT work_id,run_id FROM reader_first_events
+                   WHERE topic_id=? AND arrival IN ('citation','tracking')""", (self.topic_id,),
+            ):
+                possible_citations[work_id].add(candidate_run)
         runs = []
         for run in rows:
             entry = dict(run)
@@ -1595,7 +1601,10 @@ class Store:
                 if first_citation == run["id"]:
                     intake = "first"
                 elif self.read_only:
-                    intake = "existing" if work["arrival"] else "unknown"
+                    # A known channel does not imply a known first round.
+                    # Only rounds still eligible to be first are uncertain.
+                    intake = ("unknown" if work["first_observed_at"] is None
+                              or run["id"] in possible_citations[work_id] else "existing")
                 elif run["scheduled_at"] or all(relation["recorded"] for relation in relations):
                     intake = "existing"
                 else:

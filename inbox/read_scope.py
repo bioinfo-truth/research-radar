@@ -91,8 +91,20 @@ READER_VIEWS = {
 }
 
 
-def recover_citation_evidence(db):
+def recover_citation_evidence(db, *, retain_pending=False):
     """Rebuild reader evidence while retaining the original owner records."""
+    # v27 persisted negative evidence is itself a surviving observation.
+    # Missing staging cannot turn it into a positive or an absent (implicitly
+    # trusted for PMID/DOI) flag. A pending source's current state cannot be
+    # inferred from older compatible hits if the later dispute was lost.
+    pending = set(map(tuple, db.execute(
+        "SELECT kind,value FROM citation_identifier_evidence WHERE NOT confirmed"
+    ))) if retain_pending else set()
+    pending_sources = {value for kind, value in pending if kind == "source"}
+    prior_confirmed = {tuple(row) for row in db.execute(
+        "SELECT run_id,seed_id,source,direction,work_id FROM citation_path WHERE confirmed"
+    )} if retain_pending else set()
+    db.execute("DELETE FROM citation_identifier_evidence")
     paths = defaultdict(set)
     for path in db.execute("SELECT run_id,seed_id,source,direction,work_id FROM citation_path"):
         paths[task_key(path)].add(path["work_id"])
@@ -142,10 +154,11 @@ def recover_citation_evidence(db):
     unknown_conflicts = {run_id: {work_id for pair in pairs for work_id in pair}
                          for run_id, pairs in conflicts.items()}
     merge_review = aliases & {work_id for group in unknown_conflicts.values() for work_id in group}
-    sources = {}
+    sources = dict.fromkeys(pending_sources, False)
     source_anchors = defaultdict(set)
     paired_stable = set()
-    trusted_stable, disputed_stable = set(), set()
+    trusted_stable = set()
+    disputed_stable = {pair for pair in pending if pair[0] != "source"}
     verified_paths = set()
 
     def order_key(task):
@@ -192,7 +205,7 @@ def recover_citation_evidence(db):
                 if unordered:
                     stable_before = prior_stable
                     known_source = False if source in concurrent_disputes else prior_sources[source]
-                if work_id in unknown_conflicts.get(task["run_id"], ()):
+                if source in pending_sources or work_id in unknown_conflicts.get(task["run_id"], ()):
                     known_source = False
                 pmid = {pair for pair in matching if pair[0] == "pmid"}
                 pmid_seen = pmid and stamp and any(
@@ -214,12 +227,21 @@ def recover_citation_evidence(db):
                         merge_review.add(work_id)
 
                 if not independently_seen and (known_source is False or (not known_source and provisional)):
+                    # Preserve a previously confirmed sighting that did not
+                    # report pending identifiers, but never use it to clear
+                    # the current pending flag or to certify new identifiers.
+                    if (source in pending_sources and not (matching & pending)
+                            and (*key, work_id) in prior_confirmed
+                            and work_id not in unknown_conflicts.get(task["run_id"], ())):
+                        verified_paths.add((*key, work_id))
+                        continue
                     # Older writers could copy identifiers through a disputed key.
                     sources[source] = False
                     disputed_stable.update(matching - trusted_stable)
                     continue
-                sources[source] = True
-                group_confirmed.add(source)
+                if source not in pending_sources:
+                    sources[source] = True
+                    group_confirmed.add(source)
                 if matching:
                     trusted_stable.update(matching)
                     disputed_stable.difference_update(matching)

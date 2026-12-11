@@ -87,6 +87,22 @@ def ordered_citation_fixture(case):
     return work, run, replay, doi_replay
 
 
+def provisional_identifier_fixture(case):
+    a, b = case.store, case.store.for_topic(2)
+    key, pmid, doi = "W701", "900000091", "10.1000/fixture-provisional"
+    own_doi = "10.1000/fixture-known-a"
+    original = publish_fixture(b, ("openalex", "forward", record("openalex", key)))
+    publish_fixture(a, ("europepmc", "forward", record("europepmc", "MED:701",
+                                                       pmid=PRIVATE[1], doi=own_doi)))
+    conflict = publish_fixture(a, ("openalex", "forward", record(
+        "openalex", key, pmid=PRIVATE[1], doi="10.1000/fixture-other")))
+    disputed = publish_fixture(a, ("openalex", "forward", record("openalex", key, pmid=pmid, doi=doi)))
+    work = a.work_id(pmid)
+    a.decide(work, "included")
+    b.decide(work, "included")
+    return work, original, conflict, disputed
+
+
 def pubmed_retry_fixture(case):
     a = case.store
     pmid = "900000082"
@@ -744,6 +760,190 @@ finally:
         for receipt in (run, replay):
             self.assertNotIn(f"#work-{work}", self.receipt(reader, receipt))
             self.assertIn(f"#work-{work}", self.receipt(owner, receipt))
+
+    def test_v27_pending_evidence_survives_missing_staging_and_requires_confirmation(self):
+        archives = self.historical_code(25, 27)
+        self.path = self.path.parent / "provisional.sqlite3"
+        work, original, conflict, disputed = self.historical_fixture(
+            archives[25], provisional_identifier_fixture, self.path)
+        pmid, doi, key = "900000091", "10.1000/fixture-provisional", "W701"
+        result = subprocess.run(
+            [sys.executable, "-c", "from inbox.store import Store; import sys; Store(sys.argv[1])", str(self.path)],
+            cwd=archives[27], capture_output=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        pending = {("pmid", pmid), ("doi", doi), ("source", f"openalex:{key}")}
+        with closing(sqlite3.connect(self.path)) as db, db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 27)
+            self.assertTrue(pending <= set(db.execute(
+                "SELECT kind,value FROM citation_identifier_evidence WHERE NOT confirmed")))
+            db.execute("DELETE FROM citation_staging WHERE run_id IN (?,?)", (conflict, disputed))
+        before = self.path.with_suffix(".original")
+        with closing(sqlite3.connect(self.path)) as db, closing(sqlite3.connect(before)) as backup:
+            db.backup(backup)
+        self.store = Store(self.path)
+        with closing(sqlite3.connect(before)) as source, self.store.connection() as upgraded:
+            source.row_factory = sqlite3.Row
+            verify_migration_facts(source, upgraded)
+        owner = self.launch("--offline")
+        reader = self.launch("--offline", "--read-only-topic", "1")
+        with self.store.connection() as db:
+            self.assertTrue(pending <= {tuple(row) for row in db.execute(
+                "SELECT kind,value FROM citation_identifier_evidence WHERE NOT confirmed")})
+            self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+            self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+        reader_b = self.launch("--offline", "--read-only-topic", "2")
+        self.assertIn(work, self.works(self.html(reader_b, "/catalog")))
+        self.assertIn(f"#work-{work}", self.receipt(reader_b, original))
+        for path in ("/", "/catalog", "/?scope=history", "/?scope=history&filter=included"):
+            self.assertNotIn(work, self.works(self.html(reader, path)))
+        self.assertIn(f"#work-{work}", self.receipt(owner, disputed))
+        for candidate in (record("europepmc", "MED:702", pmid=pmid),
+                          record("europepmc", "PPR:703", doi=doi),
+                          record("openalex", key)):
+            replay = self.publish(self.store, candidate)
+            self.assertNotIn(f"#work-{work}", self.receipt(reader, replay))
+            self.assertIn(f"#work-{work}", self.receipt(owner, replay))
+        self.assertNotIn(work, self.works(self.html(reader, "/?scope=history&filter=included")))
+        bridge_key = "PPR:705"
+        self.publish(self.store, record("europepmc", bridge_key))
+        unsafe_bridge = self.publish(self.store, record("europepmc", bridge_key, doi=doi))
+        self.assertIn("已观察去重候选 0 篇", self.receipt(reader, unsafe_bridge))
+        self.assertIn("已观察去重候选 2 篇", self.receipt(owner, unsafe_bridge))
+        with self.store.connection() as db:
+            bridge_work = db.execute("SELECT work_id FROM identifier WHERE kind='source' AND value=?",
+                                     (f"europepmc:{bridge_key}",)).fetchone()[0]
+        self.assertNotEqual(bridge_work, work)
+
+        # Model a resolved identity and ready binding independently of the
+        # topic gate, using only the local synthetic library.
+        library, ports, library_url = self.zotero_fixture()
+        item = library.parent(key="PRAVIS22", pmid=pmid, doi=doi)
+        item["library"] = {"type": "user", "id": 42, "links": {"alternate": {"href": library_url}}}
+        item["links"]["alternate"]["href"] = f"{library_url}/items/PRAVIS22"
+        library.attachment(key="PRAVPDF2", parentItem="PRAVIS22")
+        with self.store.connection(write=True) as db:
+            db.execute("UPDATE work SET identity='resolved' WHERE id=?", (work,))
+            db.execute("""INSERT INTO zotero_sync(work_id,library,state,item_key,attachment_key,pmid,doi)
+                          VALUES (?,'users/42','ready','PRAVIS22','PRAVPDF2',?,?)""", (work, pmid, doi))
+        calls = library.calls[:]
+        self.unavailable(ports[1], f"/zotero-item/{work}", f"/fulltext/{work}",
+                         f"/zotero-item/{UNKNOWN}", f"/fulltext/{UNKNOWN}")
+        self.assertEqual(library.calls, calls)
+        self.assertEqual(self.request(ports[2], f"/zotero-item/{work}")[0], 303)
+        if shutil.which("pdfinfo"):
+            self.assertEqual(self.request(ports[2], f"/fulltext/{work}")[2], PDF)
+        # A completed PubMed collection independently confirms the exact PMID.
+        provider = Provider(1)
+        provider.ids = [pmid]
+        run = self.store.enqueue("backfill")
+        collect(self.store, provider, self.store.claim())
+        self.assertIn("新增 1", self.receipt(reader, run, citation=False))
+        self.assertIn(work, self.works(self.html(reader, "/catalog")))
+        # A compatible observation with the confirmed PMID can establish its DOI
+        # and source independently; subsequent source-only and DOI hits qualify.
+        confirmed = self.publish(self.store, record("openalex", key, pmid=pmid, doi=doi))
+        replay = self.publish(self.store, record("europepmc", "PPR:704", doi=doi))
+        source_only = self.publish(self.store, record("openalex", key))
+        safe_bridge = self.publish(self.store, record("europepmc", bridge_key, doi=doi))
+        for run in (confirmed, replay, source_only, safe_bridge):
+            self.assertIn(f"#work-{work}", self.receipt(reader, run))
+        self.assertNotIn(f"#work-{work}", self.receipt(reader, disputed))
+        self.assertIn(work, self.works(self.html(reader, "/?scope=history&filter=included")))
+        self.assertEqual(self.request(ports[1], f"/zotero-item/{work}")[1]["Location"],
+                         f"{library_url}/items/PRAVIS22")
+        if shutil.which("pdfinfo"):
+            self.assertEqual(self.request(ports[1], f"/fulltext/{work}")[2], PDF)
+        with self.store.connection() as db:
+            self.assertEqual(db.execute("SELECT work_id FROM work_alias WHERE old_id=?", (bridge_work,)).fetchone()[0],
+                             work)
+            self.assertEqual(tuple(db.execute(
+                "SELECT item_key,attachment_key FROM zotero_sync WHERE work_id=? AND library='users/42'",
+                (work,)).fetchone()), ("PRAVIS22", "PRAVPDF2"))
+            self.assertFalse(pending & {tuple(row) for row in db.execute(
+                "SELECT kind,value FROM citation_identifier_evidence WHERE NOT confirmed")})
+
+        # Contrast a v27 archive which had a new independent publication
+        # before the upgrade, despite the same missing old staging.
+        self.path = self.path.parent / "independently-confirmed-v27.sqlite3"
+        with closing(sqlite3.connect(before)) as source, closing(sqlite3.connect(self.path)) as target:
+            source.backup(target)
+        script = """
+import json
+import sys
+from inbox.store import Store
+from inbox.test_inbox import Provider
+from inbox.test_citations import record
+from inbox.test_read_scope import ReadScopeTest
+from inbox.worker import collect
+a = Store(sys.argv[1])
+provider = Provider(1)
+provider.ids = ["900000091"]
+pubmed = a.enqueue("backfill")
+collect(a, provider, a.claim())
+confirmed = ReadScopeTest.publish(a, record("openalex", "W701", pmid="900000091",
+                                           doi="10.1000/fixture-provisional"))
+print(json.dumps([pubmed, confirmed]))
+"""
+        result = subprocess.run([sys.executable, "-c", script, str(self.path)], cwd=archives[27],
+                                capture_output=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        pubmed, confirmed = json.loads(result.stdout)
+        self.store = Store(self.path)
+        reader = self.launch("--offline", "--read-only-topic", "1")
+        self.assertIn("新增 1", self.receipt(reader, pubmed, citation=False))
+        self.assertIn(f"#work-{work}", self.receipt(reader, confirmed))
+        self.assertNotIn(f"#work-{work}", self.receipt(reader, disputed))
+        with self.store.connection() as db:
+            self.assertFalse(pending & {tuple(row) for row in db.execute(
+                "SELECT kind,value FROM citation_identifier_evidence WHERE NOT confirmed")})
+        replay = self.publish(self.store, record("europepmc", "PPR:706", doi=doi))
+        self.assertIn(f"#work-{work}", self.receipt(reader, replay))
+
+    def test_citation_receipt_unknown_first_round_with_same_second(self):
+        a = self.store
+        hit = record("openalex", "W711", pmid="900000092")
+        other = record("openalex", "W712", pmid="900000093")
+        first = self.publish(a, hit, other)
+        second = self.publish(a, hit)
+        third = self.publish(a, hit)
+        work, known = a.work_id(hit.pmid), a.work_id(other.pmid)
+        stamp = f"{datetime.now(UTC).date()} 04:05:06"
+        with a.connection(write=True) as db:
+            db.execute("UPDATE citation_task SET finished_at=? WHERE run_id IN (?,?)",
+                       (stamp, first, second))
+            db.execute("UPDATE citation_task SET finished_at=datetime(?,'+1 second') WHERE run_id=?",
+                       (stamp, third))
+        reader = self.launch("--offline", "--read-only-topic", "1")
+        owner = self.launch("--offline")
+        self.assertIn("首次入题 2 篇", self.receipt(reader, first))
+        self.assertIn("首次入题 0 篇", self.receipt(reader, second))
+        owner_receipts = [self.receipt(owner, run) for run in (first, second, third)]
+        with a.connection(write=True) as db:
+            db.execute("UPDATE citation_task SET finished_order=NULL,publication_order=NULL WHERE run_id IN (?,?)",
+                       (first, second))
+        with a.connection() as db:
+            self.assertEqual({tuple(row) for row in db.execute(
+                "SELECT arrival,run_id FROM reader_first_events WHERE topic_id=1 AND work_id=?", (work,))},
+                {("citation", first), ("citation", second)})
+        overview = self.html(reader, "/?scope=history")
+        card = overview.split(f'id="work-{work}"', 1)[1].split("</li>", 1)[0]
+        self.assertIn(f"首次入题 {stamp} UTC · 首次入题轮次未知", card)
+        period_count = re.search(r'<td><a [^>]+arrival=period[^>]*>(\d+)</a></td>', overview)
+        self.assertEqual(int(period_count[1]), len(self.works(self.html(reader, "/?scope=history&arrival=period"))))
+        first_receipt, second_receipt, third_receipt = [self.receipt(reader, run) for run in (first, second, third)]
+        self.assertIn("首次入题 未知（已确认 1 篇）", first_receipt)
+        self.assertRegex(first_receipt, rf'#work-{known}">[^<]+</a> · 本轮首次入题')
+        self.assertRegex(first_receipt, rf'#work-{work}">[^<]+</a> · 本轮是否首次入题未知')
+        self.assertIn("首次入题 未知", second_receipt)
+        self.assertRegex(second_receipt, rf'#work-{work}">[^<]+</a> · 本轮是否首次入题未知')
+        self.assertIn("首次入题 0 篇", third_receipt)
+        self.assertRegex(third_receipt, rf'#work-{work}">[^<]+</a> · 原已在课题')
+        # Owner attribution remains the stored business fact (coverage may
+        # change after simulating historical missing task order).
+        for run, expected in ((first, "首次入题 2 篇"), (second, "首次入题 未知"),
+                              (third, "首次入题 0 篇")):
+            self.assertIn(expected, self.receipt(owner, run))
+        self.assertIn("本轮首次入题", owner_receipts[0])
 
     def test_verified_source_keys_survive_unrelated_conflicts_and_qualify_only_future_paths(self):
         a, b = self.store, self.store.for_topic(2)

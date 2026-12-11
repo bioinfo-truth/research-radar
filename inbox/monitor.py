@@ -11,6 +11,7 @@ from urllib.error import HTTPError
 
 from .monitor_schema import identifier_disagreement, link_work_observations, profile_reason
 from .monitor_sources import ISSN, SOURCE_ID, journal_window, text_field, utc_day, wechat_window
+from .read_scope import NEXT_PUBLICATION_ORDER
 from .store import TOPIC_IDS, normalize_doi
 
 KINDS = ("journal", "wechat")
@@ -281,7 +282,7 @@ class Monitor:
                 history["doi"].add(old_doi)
             if old_pmid:
                 history["pmid"].add(old_pmid)
-        ids, _ = self.store._resolve(db, entry, subscription_history=history)
+        ids, _, _ = self.store._resolve(db, entry, subscription_history=history)
         return ids[0] if len(ids) == 1 else None
 
     def run_source(self, id, *, until=None, wechat_root=None, fetch=None, today=None):
@@ -507,8 +508,8 @@ class Monitor:
         if work["identity"] != "resolved":
             raise ValueError("书目标识待核，暂不能选入课题。")
         self.store._attach(db, topic_id, work_id)
-        return db.execute("INSERT OR IGNORE INTO topic_selection(topic_id,work_id) VALUES (?,?)",
-                          (topic_id, work_id)).rowcount
+        return db.execute(f"""INSERT OR IGNORE INTO topic_selection(topic_id,work_id,publication_order)
+                              VALUES (?,?,{NEXT_PUBLICATION_ORDER})""", (topic_id, work_id)).rowcount
 
     @staticmethod
     def _events(db, rec_id):

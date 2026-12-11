@@ -273,6 +273,11 @@ def verify_migration_facts(original, migrated):
             columns = [column for column in columns if column not in derived_monitor_columns[name]]
         if name == "work" and reclassified:
             columns = [column for column in columns if column not in ("automatic_type", "automatic_tags")]
+        if name == "citation_path" and version < 28:
+            # The reader's derived flag is rebuilt from staging; the raw paths must match.
+            columns = [column for column in columns if column != "confirmed"]
+        if name == "citation_identifier_evidence" and version < 28:
+            continue
         if (not set(columns) <= set(table_columns(migrated, name))
                 or table_rows(original, name, columns) != table_rows(migrated, name, columns)):
             raise ValueError(f"The migration changed original records or columns: {name}")
@@ -283,7 +288,8 @@ def verify_migration_facts(original, migrated):
             if actual != expected:
                 raise ValueError("The migration changed the original topic's memberships or decisions.")
             continue
-        if name == "monitor_assessment_snapshot" and monitor_upgrade:
+        if (name == "monitor_assessment_snapshot" and monitor_upgrade
+                or name == "citation_identifier_evidence" and version < 28):
             continue
         if migrated.execute(f"SELECT 1 FROM {identifier(name)} LIMIT 1").fetchone() is not None:
             raise ValueError(f"The migration added unexpected records: {name}")

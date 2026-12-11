@@ -328,13 +328,14 @@ class ZoteroSync:
         ids = self.store._identifiers(db, work["id"])
         return work, {kind: ids[kind] for kind in ("pmid", "doi") if kind in ids}
 
-    def _current(self, db, sync, ids, *, state="queued"):
+    def _current(self, db, sync, ids, *, state="queued", topic_id=None):
         row = db.execute("SELECT * FROM zotero_sync WHERE work_id=? AND library=?",
                          (sync["work_id"], self.library)).fetchone()
         if not row or row["revision"] != sync["revision"] or row["state"] != state:
             raise Superseded
         work, current_ids = self._inputs(db, sync)
-        if (not self.store.is_included(db, work["id"], resolved=True) or work["identity"] == "review"
+        if (not self.store.is_included(db, work["id"], resolved=True, topic_id=topic_id)
+                or work["identity"] == "review"
                 or current_ids != ids):
             raise Superseded
         return row
@@ -498,16 +499,18 @@ class ZoteroSync:
             return "unreadable", None, None, detail
         return "missing", child, None, detail
 
-    def open_pdf(self, work_id, *, report_unavailable=False):
+    def open_pdf(self, work_id, *, report_unavailable=False, topic_id=None):
         with self.store.connection() as db:
             work = self.store._work(db, work_id)
+            if topic_id is not None and work["id"] != work_id:
+                return None
             sync = db.execute("SELECT * FROM zotero_sync WHERE work_id=? AND library=?",
                               (work["id"], self.library)).fetchone()
             if not sync or sync["conflicting_key"] or not sync["attachment_key"]:
                 return None
             ids = {kind: sync[kind] for kind in ("pmid", "doi") if sync[kind]}
             try:
-                self._current(db, sync, ids, state="ready")
+                self._current(db, sync, ids, state="ready", topic_id=topic_id)
             except Superseded:
                 return None
         body = None
@@ -528,16 +531,17 @@ class ZoteroSync:
             if error.status in (401, 403):
                 status = 403
         invalidate = state not in (None, "ready")
-        with self.store.connection(write=invalidate) as db:
+        persist = invalidate and not self.store.read_only
+        with self.store.connection(write=persist) as db:
             try:
-                current_binding = self._current(db, sync, ids, state="ready")
+                current_binding = self._current(db, sync, ids, state="ready", topic_id=topic_id)
             except Superseded:
                 return None
             # Binding fields can change without changing the queue revision.
             binding_fields = ("library", "item_key", "attachment_key", "conflicting_key", "pmid", "doi")
             if any(current_binding[field] != sync[field] for field in binding_fields):
                 return None
-            if invalidate:
+            if persist:
                 db.execute("""UPDATE zotero_sync SET state=?, detail=?, checked_at=CURRENT_TIMESTAMP,
                                   attachment_key=NULL WHERE work_id=? AND library=?""",
                            (state, detail, sync["work_id"], self.library))

@@ -5,6 +5,8 @@ import fcntl
 import logging
 import re
 import secrets
+import sqlite3
+from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
@@ -16,7 +18,7 @@ from .monitor import Monitor
 from .monitor_web import monitoring_page, recommendations_page, zotero_page
 from .pubmed import PubMed
 from .standards_web import STANDARDS_PAGES, standards_page
-from .store import Store, TRACKING_INTERVAL
+from .store import CitationRunUnavailable, Store, TOPIC_IDS, TRACKING_INTERVAL
 from .triage_model import LocalModel
 from .web import ARRIVALS, FILTERS, catalog, catalog_url, inbox_url, page
 from .worker import Worker
@@ -24,6 +26,9 @@ from .zotero import FulltextUnavailable, IdentityReview, ZoteroSync, configure a
 from .zotero_api import ZoteroError, ZoteroRetryableError
 
 CSS = Path(__file__).with_name("style.css").read_bytes()
+TOPIC_VALUES = {str(topic_id): topic_id for topic_id in TOPIC_IDS}
+READER_PAGES = frozenset(("/", "/catalog", "/style.css", *STANDARDS_PAGES))
+RESOURCE_PATH = re.compile(r"/(zotero-item|fulltext)/([1-9][0-9]{0,18})")
 MESSAGES = {"saved": "主题已保存。", "queued": "回溯已排队，请刷新采集记录查看结果。",
             "incremental-queued": "增量检查已排队，请刷新采集记录查看结果。",
             "retried": "任务已重新排队。", "decided": "筛选决定已保存。", "demo": "已载入公开示例。",
@@ -49,13 +54,19 @@ def classification_filters(values):
 
 
 class InboxServer(ThreadingHTTPServer):
-    def __init__(self, port, store, worker, *, zotero=None):
+    def __init__(self, port, store, worker, *, zotero=None, read_only_topic=None):
+        scoped = read_only_topic is not None
+        if store.read_only != scoped or (scoped and (
+                read_only_topic not in TOPIC_IDS or worker is not None
+                or (zotero and (zotero.store is not store or zotero.writable or zotero.free_pdf)))):
+            raise ValueError("只读收件箱需要有效的课题、只读数据库和只读资源配置。")
         super().__init__(("127.0.0.1", port), Handler)
         self.hosts = {f"{host}:{self.server_port}" for host in ("127.0.0.1", "localhost")}
         self.store = store
         self.worker = worker
         self.zotero = zotero
-        self.token = secrets.token_urlsafe(32)
+        self.read_only_topic = read_only_topic
+        self.token = secrets.token_urlsafe(32) if read_only_topic is None else None
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -81,18 +92,24 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def unavailable(self):
+        self.send_content("当前不可用。".encode(), "text/plain; charset=utf-8", 404)
+
     def render(self, view, message="", error=False, *, history=False, arrival="all", topic_id=1,
                literature_type="all", tags=(), citation_detail=None):
         worker = self.server.worker
-        body = page(self.server.store.for_topic(topic_id), view, self.server.token, message, error, worker.interval,
-                    history=history, model_version=worker.model.version if worker.model else None,
-                    offline=worker.offline, tracking_interval=worker.tracking_interval, arrival=arrival,
+        body = page(self.server.store.for_topic(topic_id), view, self.server.token, message, error,
+                    worker.interval if worker else 0,
+                    history=history, model_version=worker.model.version if worker and worker.model else None,
+                    offline=bool(worker and worker.offline), tracking_interval=worker.tracking_interval if worker else 0,
+                    arrival=arrival,
                     zotero=self.server.zotero, literature_type=literature_type, tags=tags,
                     citation_detail=citation_detail)
         self.send_content(body.encode(), "text/html; charset=utf-8", 400 if error else 200)
 
     def render_catalog(self, message="", error=False, **classification):
-        body = catalog(self.server.store, csrf=self.server.token, message=message, error=error, **classification)
+        body = catalog(self.server.store, csrf=self.server.token, message=message, error=error,
+                       topic_id=self.server.read_only_topic, **classification)
         self.send_content(body.encode(), "text/html; charset=utf-8", 400 if error else 200)
 
     def personal_zotero_item_location(self, work_id):
@@ -100,15 +117,16 @@ class Handler(BaseHTTPRequestHandler):
         if not zotero or not zotero.library.startswith("users/") or work_id >= 2**63:
             return None
         store, library = self.server.store, zotero.library
+        scope = self.server.read_only_topic
         try:
-            binding = store.zotero_open_binding(work_id, library)
+            binding = store.zotero_open_binding(work_id, library, topic_id=scope)
             if not binding:
                 return None
             key = binding["item_key"]
             try:
                 item = zotero.api.item(key)
             except ZoteroRetryableError:
-                if store.zotero_open_binding(work_id, library) != binding:
+                if store.zotero_open_binding(work_id, library, topic_id=scope) != binding:
                     return None
                 raise
             if not item:
@@ -120,7 +138,8 @@ class Handler(BaseHTTPRequestHandler):
                 return None
             root = owner["links"]["alternate"]["href"]
             slug = re.fullmatch(r"https://(?:www\.)?zotero\.org/([A-Za-z0-9_.-]+)/?", root)
-            if not slug or slug[1] in (".", "..") or store.zotero_open_binding(work_id, library) != binding:
+            if (not slug or slug[1] in (".", "..")
+                    or store.zotero_open_binding(work_id, library, topic_id=scope) != binding):
                 return None
             return f"{root.rstrip('/')}/items/{key}"
         except ZoteroRetryableError:
@@ -132,10 +151,18 @@ class Handler(BaseHTTPRequestHandler):
         if not self.allowed_host():
             return
         url = urlsplit(self.path)
+        scope = self.server.read_only_topic
+        params = parse_qs(url.query, keep_blank_values=scope is not None)
+        resource = RESOURCE_PATH.fullmatch(url.path)
+        if scope is not None and (
+                (url.path not in READER_PAGES and not resource)
+                or params.get("topic", [str(scope)]) != [str(scope)]):
+            self.unavailable()
+            return
         if url.path == "/style.css":
             self.send_content(CSS, "text/css; charset=utf-8")
         elif url.path == "/recommendations":
-            saved = parse_qs(url.query).get("notice") == ["saved"]
+            saved = params.get("notice") == ["saved"]
             body = recommendations_page(self.server.store, self.server.token, "推荐操作已保存。" if saved else "")
             self.send_content(body.encode(), "text/html; charset=utf-8")
         elif url.path == "/monitoring":
@@ -147,60 +174,75 @@ class Handler(BaseHTTPRequestHandler):
         elif url.path in STANDARDS_PAGES:
             self.send_content(standards_page(url.path).encode(), "text/html; charset=utf-8")
         elif url.path in ("/", "/catalog"):
-            params = parse_qs(url.query)
             try:
                 classification = classification_filters(params)
             except ValueError:
                 self.send_error(400)
                 return
-            message = MESSAGES.get(params.get("notice", [""])[0], "")
+            message = MESSAGES.get(params.get("notice", [""])[0], "") if scope is None else ""
             if url.path == "/catalog":
                 self.render_catalog(message, **classification)
                 return
-            topic = params.get("topic", ["1"])
-            if topic not in (["1"], ["2"]):
+            topics = params.get("topic", [str(TOPIC_IDS[0] if scope is None else scope)])
+            if len(topics) != 1 or topics[0] not in TOPIC_VALUES:
                 self.send_error(404)
                 return
             detail = params.get("citation_run")
-            if detail and (len(detail) != 1 or not re.fullmatch(r"[1-9][0-9]{0,18}", detail[0])):
-                self.send_error(400)
-                return
-            self.render(selected(params.get("filter", ["all"])[0]), message,
-                        history=bool(detail) or params.get("scope") == ["history"],
-                        arrival=arrival_filter(params.get("arrival", ["all"])[0]), topic_id=int(topic[0]),
-                        citation_detail=int(detail[0]) if detail else None,
-                        **classification)
-        elif (item := re.fullmatch(r"/zotero-item/([1-9][0-9]{0,18})", url.path)):
+            if detail:
+                if len(detail) != 1 or not re.fullmatch(r"[1-9][0-9]{0,18}", detail[0]) or int(detail[0]) >= 2**63:
+                    if scope is not None:
+                        self.unavailable()
+                    else:
+                        self.send_error(400)
+                    return
             try:
-                location = self.personal_zotero_item_location(int(item[1]))
+                self.render(selected(params.get("filter", ["all"])[0]), message,
+                            history=bool(detail) or params.get("scope") == ["history"],
+                            arrival=arrival_filter(params.get("arrival", ["all"])[0]), topic_id=TOPIC_VALUES[topics[0]],
+                            citation_detail=int(detail[0]) if detail else None,
+                            **classification)
+            except CitationRunUnavailable:
+                self.unavailable()
+        elif resource and resource[1] == "zotero-item":
+            try:
+                location = self.personal_zotero_item_location(int(resource[2]))
             except ZoteroRetryableError as error:
+                if scope is not None:
+                    self.unavailable()
+                    return
                 when = f"等待约 {error.retry_after} 秒后" if error.retry_after else "稍后"
                 detail = f"{error} 请{when}刷新此页，或返回收件箱再次点击「Zotero 条目」。"
                 self.send_content(detail.encode(), "text/plain; charset=utf-8", error.status,
                                   retry_after=error.retry_after)
                 return
             if not location:
-                self.send_error(404, "Zotero item unavailable")
+                if scope is not None:
+                    self.unavailable()
+                else:
+                    self.send_error(404, "Zotero item unavailable")
                 return
             self.send_response(303)
             self.send_header("Location", location)
             self.send_header("Cache-Control", "no-store")
             self.send_header("Referrer-Policy", "no-referrer")
             self.end_headers()
-        elif (attachment := re.fullmatch(r"/fulltext/([1-9][0-9]{0,18})", url.path)):
+        elif resource:
             zotero = self.server.zotero
-            work_id = int(attachment[1])
+            work_id = int(resource[2])
             store = self.server.store
             body = None
             try:
                 if zotero and work_id < 2**63:
                     library = zotero.library
-                    binding = store.zotero_open_binding(work_id, library, pdf=True)
+                    binding = store.zotero_open_binding(work_id, library, pdf=True, topic_id=scope)
                     if binding:
-                        body = zotero.open_pdf(work_id, report_unavailable=True)
-                        if body and store.zotero_open_binding(work_id, library, pdf=True) != binding:
+                        body = zotero.open_pdf(work_id, report_unavailable=True, topic_id=scope)
+                        if body and store.zotero_open_binding(work_id, library, pdf=True, topic_id=scope) != binding:
                             body = None
             except FulltextUnavailable as error:
+                if scope is not None:
+                    self.unavailable()
+                    return
                 self.send_content(str(error).encode(), "text/plain; charset=utf-8", error.status,
                                   retry_after=error.retry_after)
                 return
@@ -208,6 +250,8 @@ class Handler(BaseHTTPRequestHandler):
                 body = None
             if body:
                 self.send_content(body, "application/pdf", filename="fulltext.pdf")
+            elif scope is not None:
+                self.unavailable()
             else:
                 self.send_content("全文当前不可用。请返回收件箱刷新状态。".encode(),
                                   "text/plain; charset=utf-8", 404)
@@ -216,6 +260,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         if not self.allowed_host():
+            return
+        if self.server.read_only_topic is not None:
+            self.send_content("只读收件箱禁止写入。".encode(), "text/plain; charset=utf-8", 403)
             return
         if self.headers.get_content_type() != "application/x-www-form-urlencoded":
             self.send_error(415)
@@ -355,6 +402,8 @@ def main():
                         help="forward citation timer (default: 86400 seconds; 0 disables)")
     parser.add_argument("--demo", action="store_true", help="save the public example topic in a new inbox")
     parser.add_argument("--offline", action="store_true", help="disable all network collection")
+    parser.add_argument("--read-only-topic", type=int, choices=TOPIC_IDS,
+                        help="serve only the selected topic from an existing database, without workers")
     parser.add_argument("--model-url", help="loopback llama-server URL, e.g. http://127.0.0.1:18177")
     parser.add_argument("--model-name", help="exact model alias including its revision")
     parser.add_argument("--zotero", choices=("read", "write"), help="enable Zotero matching or matching and writes")
@@ -370,6 +419,9 @@ def main():
         parser.error("Zotero requires online mode. A free PDF scratch directory requires --zotero write.")
     if bool(options.model_url) != bool(options.model_name):
         parser.error("--model-url and --model-name must be specified together")
+    read_only = options.read_only_topic is not None
+    if read_only and (options.demo or options.interval_seconds or options.model_url or options.zotero == "write"):
+        parser.error("--read-only-topic cannot be combined with demo, periodic collection, model or Zotero writes")
     try:
         model = LocalModel(options.model_url, options.model_name) if options.model_url else None
         api, free_pdf = (configure_zotero(options.zotero_linked_root, options.zotero_free_dir)
@@ -377,26 +429,33 @@ def main():
     except ValueError as error:
         parser.error(str(error))
     options.db = options.db.expanduser().resolve()
-    options.db.parent.mkdir(parents=True, exist_ok=True)
-    with options.db.with_suffix(options.db.suffix + ".lock").open("a") as lock:
+    with ExitStack() as stack:
+        if not read_only:
+            options.db.parent.mkdir(parents=True, exist_ok=True)
+            lock = stack.enter_context(options.db.with_suffix(options.db.suffix + ".lock").open("a"))
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                parser.error("another inbox process is using this database")
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            parser.error("another inbox process is using this database")
-        store = Store(options.db)
+            store = Store(options.db, read_only=read_only)
+        except (ValueError, sqlite3.OperationalError) as error:
+            parser.error(str(error))
         zotero = ZoteroSync(store, api, writable=options.zotero == "write", free_pdf=free_pdf) if api else None
         if options.demo:
             with store.connection() as db:
                 initial = not store.topic(db)
             if initial:
                 store.save(DEMO, expected_version=0)
-        client = None if options.offline else PubMed()
-        worker = Worker(store, client, options.interval_seconds, model=model, offline=options.offline,
-                        tracking_interval=options.tracking_interval_seconds)
-        with InboxServer(options.port, store, worker, zotero=zotero) as server:
-            thread = Thread(target=worker.run, daemon=True, name="inbox-worker")
-            thread.start()
-            if zotero:
+        worker = None
+        if not read_only:
+            client = None if options.offline else PubMed()
+            worker = Worker(store, client, options.interval_seconds, model=model, offline=options.offline,
+                            tracking_interval=options.tracking_interval_seconds)
+        with InboxServer(options.port, store, worker, zotero=zotero, read_only_topic=options.read_only_topic) as server:
+            if worker:
+                Thread(target=worker.run, daemon=True, name="inbox-worker").start()
+            if zotero and not read_only:
                 Thread(target=zotero.run, daemon=True, name="zotero-worker").start()
             print(f"Research Radar: http://127.0.0.1:{server.server_port}/", flush=True)
             try:
@@ -404,9 +463,10 @@ def main():
             except KeyboardInterrupt:
                 pass
             finally:
-                worker.stop.set()
-                worker.wake.set()
-                if zotero:
+                if worker:
+                    worker.stop.set()
+                    worker.wake.set()
+                if zotero and not read_only:
                     zotero.stop.set()
                     zotero.wake.set()
 

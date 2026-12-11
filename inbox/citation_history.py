@@ -18,7 +18,7 @@ def seed_direction(row):
 
 
 class CitationHistory:
-    def __init__(self, db, topic_id):
+    def __init__(self, db, topic_id, *, read_only=False):
         self.tasks = {}
         self.first_complete = {}
         self.uncertain = set()
@@ -28,7 +28,10 @@ class CitationHistory:
         self.by_run = defaultdict(lambda: defaultdict(list))
         tasks = db.execute(
             """SELECT task.*, seed.pmid AS seed_pmid, seed.doi AS seed_doi, seed.title AS seed_title,
-                      CASE WHEN length(task.finished_at)>=19 THEN datetime(task.finished_at) END AS observed
+                      CASE WHEN length(task.finished_at)>=19 THEN datetime(task.finished_at) END AS observed,
+                      EXISTS (SELECT 1 FROM citation_path path
+                              WHERE (path.run_id,path.seed_id,path.source,path.direction)
+                                  = (task.run_id,task.seed_id,task.source,task.direction)) AS has_observations
                FROM citation_task task JOIN citation_run run ON run.id=task.run_id
                JOIN topic USING(version) JOIN seed ON seed.id=task.seed_id
                WHERE topic.topic_id=? ORDER BY task.run_id,task.seed_id,task.source,task.direction""",
@@ -57,9 +60,13 @@ class CitationHistory:
                     self.uncertain_sources.add((*scope, task["source"]))
 
         paths = defaultdict(list)
+        path_table = "reader_citation_path" if read_only else "citation_path"
+        # Each reader path carries its own publication evidence. A later
+        # disagreement on this work still belongs in the owner's audit.
+        identity = "'resolved'" if read_only else "work.identity"
         for row in db.execute(
-            """SELECT path.*, seed.pmid AS seed_pmid, seed.doi AS seed_doi, work.identity
-               FROM citation_path path JOIN citation_run run ON run.id=path.run_id
+            f"""SELECT path.*, seed.pmid AS seed_pmid, seed.doi AS seed_doi, {identity} AS identity
+               FROM {path_table} path JOIN citation_run run ON run.id=path.run_id
                JOIN topic USING(version) JOIN seed ON seed.id=path.seed_id
                JOIN work ON work.id=path.work_id WHERE topic.topic_id=?""",
             (topic_id,),
@@ -71,12 +78,14 @@ class CitationHistory:
                 self._mark_uncertain(scope, row["source"])
             paths[(scope, row["work_id"], row["identity"])].append(row)
 
+        # Coverage describes the source query. Reader-visible path counts are
+        # only used for the relation details and the displayed candidate count.
         for key, task in self.tasks.items():
             if task["state"] not in FULL:
                 continue
             scope = seed_direction(task)
             source = (*scope, task["source"])
-            has_paths = bool(self.path_counts[key])
+            has_paths = task["has_observations"]
             if (task["order"] is None or task["total"] is None
                     or (task["state"] == "empty" and (task["total"] != 0 or has_paths))
                     or (task["state"] == "complete" and (task["total"] <= 0 or not has_paths))):

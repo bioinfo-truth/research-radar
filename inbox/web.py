@@ -1,4 +1,4 @@
-"""HTML for the local, single-user inbox."""
+"""HTML for the loopback inbox."""
 
 import json
 import re
@@ -69,20 +69,28 @@ def hidden(name, value):
     return f'<input type="hidden" name="{escape(name)}" value="{escape(str(value))}">'
 
 
-def overview(store, day):
-    unique, topics = store.overview(day=day)
+def overview(store, day, *, read_only=False):
+    unique, topics = store.overview(day=day, topic_id=store.topic_id if read_only else None)
+    catalog_label = "课题唯一书目" if read_only else "全局唯一书目"
+    extra_links = "" if read_only else '<a href="/recommendations">相关推荐</a><a href="/monitoring">监测与配置</a>'
     rows = []
     for entry in topics:
         topic_id = entry["id"]
         label = "A" if topic_id == 1 else "B"
         topic, last = entry["topic"], entry["last"]
-        name = escape(topic["name"]) if topic else "设置主题"
+        name = escape(topic["name"]) if topic else "暂无主题配置" if read_only else "设置主题"
+        if not read_only:
+            name = f"{label} · {name}"
         link = escape(inbox_url(topic_id=topic_id))
         current = ' aria-current="true"' if topic_id == store.topic_id else ""
         last_check = "暂无"
         if last and last["finished_at"]:
-            href = escape(inbox_url(history=True, topic_id=topic_id)) + f'#run-{last["id"]}'
-            last_check = f'<a href="{href}">{escape(last["finished_at"])} UTC</a>'
+            last_check = f'{escape(last["finished_at"])} UTC'
+            if last["id"] is None:
+                last_check += " · 轮次未知"
+            else:
+                href = escape(inbox_url(history=True, topic_id=topic_id)) + f'#run-{last["id"]}'
+                last_check = f'<a href="{href}">{last_check}</a>'
         metrics = []
         for key, filter_name in (("new_count", "all"), ("pending", "pending"), ("included", "included"),
                                  ("skipped", "skipped"), ("total", "all")):
@@ -90,14 +98,13 @@ def overview(store, day):
                                     arrival="period" if key == "new_count" else "all"))
             metrics.append(f'<td><a href="{href}">{entry[key]}</a></td>')
         watermark = escape(entry["checkpoint"] or "未建立")
-        rows.append(f'<tr><th scope="row"><a href="{link}"{current}>{label} · {name}</a></th>'
+        rows.append(f'<tr><th scope="row"><a href="{link}"{current}>{name}</a></th>'
                     f'<td>{last_check}</td><td>{watermark}</td>{"".join(metrics)}</tr>')
     return f"""
       <section class="panel overview" aria-labelledby="overview-title">
         <div class="panel-heading"><h2 id="overview-title" tabindex="-1">主题总览</h2>
-          <nav class="overview-links" aria-label="收件箱入口"><a href="/catalog">全局唯一书目 {unique}</a>
-          <a href="/recommendations">相关推荐</a>
-          <a href="/monitoring">监测与配置</a></nav></div>
+          <nav class="overview-links" aria-label="收件箱入口"><a href="/catalog">{catalog_label} {unique}</a>
+          {extra_links}</nav></div>
         <div class="overview-scroll"><table>
           <thead><tr><th scope="col">主题</th><th scope="col">最近成功检查</th>
           <th scope="col">当前水位（不含当日）</th><th scope="col">本期新增</th><th scope="col">待筛</th>
@@ -154,6 +161,8 @@ def classification_editor(paper, token, view_fields):
     kind, tags = paper["literature_type"], paper["tags"]
     labels = " · ".join([TYPES[kind], *(TAGS[tag] for tag in tags)])
     source = "人工修订" if paper["classification_revision"] else "题名及出版类型规则"
+    if token is None:
+        return f'<p class="metadata">{labels}（{source}）</p>'
     return f"""
       <details class="classification-editor">
         <summary>{labels}（{source}） · 编辑分类</summary>
@@ -168,24 +177,26 @@ def classification_editor(paper, token, view_fields):
     """
 
 
-def catalog(store, *, csrf, literature_type="all", tags=(), message="", error=False):
-    works = store.catalog()
+def catalog(store, *, csrf, literature_type="all", tags=(), message="", error=False, topic_id=None):
+    works = store.catalog(topic_id=topic_id)
+    label = "全局" if topic_id is None else "课题"
     required = set(tags)
     papers = [paper for paper in works if required.issubset(paper["tags"])]
     stats = classification_panel(
         papers, literature_type=literature_type, tags=tags,
-        scope="全局书目 · 历史累计 · 每篇计一次", fields="", action="/catalog",
+        scope=f"{label}书目 · 历史累计 · 每篇计一次", fields="", action="/catalog",
         list_url=lambda key: catalog_url(key, tags))
-    token = hidden("csrf", csrf) + hidden("catalog", "1")
+    token = hidden("csrf", csrf) + hidden("catalog", "1") if csrf is not None else None
     view_fields = "".join(hidden(*field) for field in classification_params(literature_type, tags))
     items = []
     for row in papers:
         if literature_type not in ("all", row["literature_type"]):
             continue
         links = []
-        for topic_id in row["topics"]:
-            href = escape(inbox_url(history=True, topic_id=topic_id)) + f'#work-{row["id"]}'
-            links.append(f'<a href="{href}">主题 {"A" if topic_id == 1 else "B"}</a>')
+        for member_id in row["topics"]:
+            href = escape(inbox_url(history=True, topic_id=member_id)) + f'#work-{row["id"]}'
+            text = ("主题 A" if member_id == 1 else "主题 B") if topic_id is None else "收件箱条目"
+            links.append(f'<a href="{href}">{text}</a>')
         name = escape(row["title"] or "（来源未提供题名）")
         ids = escape(" · ".join(value for value in (row["pmid"], row["doi"]) if value))
         items.append(f'<li class="paper"><div id="work-{row["id"]}"><h3>{name}</h3><p class="metadata">{ids}</p>'
@@ -195,8 +206,8 @@ def catalog(store, *, csrf, literature_type="all", tags=(), message="", error=Fa
     return f"""<!doctype html>
 <html lang="zh-Hans"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Research Radar · 全局书目</title><link rel="stylesheet" href="/style.css"></head>
-<body><main class="shell"><a href="/">返回主题总览</a><h1>全局唯一书目 {len(works)}</h1>
+<title>Research Radar · {label}书目</title><link rel="stylesheet" href="/style.css"></head>
+<body><main class="shell"><a href="/">返回主题总览</a><h1>{label}唯一书目 {len(works)}</h1>
 {alert}{stats}{listing}</main></body></html>"""
 
 
@@ -220,6 +231,12 @@ def topic_form(topic, token):
     fields = dict(topic) if topic else dict.fromkeys(("name", "scope", "criteria", "query", "start", "end"), "")
     fields = {key: escape(value) for key, value in fields.items() if key not in ("version", "topic_id")}
     version = topic["version"] if topic else 0
+    if token is None:
+        if not topic:
+            return '<p class="muted">暂无主题配置。</p>'
+        labels = (("name", "主题名称"), ("scope", "主题范围"), ("criteria", "纳排偏好"),
+                  ("query", "PubMed 检索式"), ("start", "回溯起日"), ("end", "回溯止日"))
+        return '<dl>' + "".join(f"<dt>{label}</dt><dd>{fields[key] or '—'}</dd>" for key, label in labels) + "</dl>"
     return f"""
     <form class="topic-form" action="/topic" method="post">
       {token}{hidden("version", version)}
@@ -242,9 +259,12 @@ def seed_panel(topic, seeds, token, view_fields):
         identifiers = " · ".join(value for value in (
             f'PMID {seed["pmid"]}' if seed["pmid"] else "",
             f'DOI {seed["doi"]}' if seed["doi"] else "") if value)
-        tracking_fields = (token + view_fields + hidden("seed_id", seed["id"])
+        tracking_fields = ((token or "") + view_fields + hidden("seed_id", seed["id"])
                            + hidden("version", seed["version"]))
-        if seed["tracking"]:
+        if token is None:
+            tracking = (f'<p class="tracking">长期跟踪：{escape(seed["tracking_reason"])}</p>'
+                        if seed["tracking"] else "")
+        elif seed["tracking"]:
             tracking = f"""
               <p class="tracking">长期跟踪：{escape(seed["tracking_reason"])}</p>
               <form action="/seed-tracking" method="post">
@@ -267,10 +287,12 @@ def seed_panel(topic, seeds, token, view_fields):
             <p class="reason">入选理由：{escape(seed["reason"])}</p>
             {tracking}
           </li>""")
-    listing = f'<ul class="seeds">{"".join(items)}</ul>' if items else (
-        '<p class="muted">尚未保存种子。添加课题调研产出的关键文献后即可采集一层引文。</p>')
+    empty = "尚未保存种子。"
+    if token is not None:
+        empty += "添加课题调研产出的关键文献后即可采集一层引文。"
+    listing = f'<ul class="seeds">{"".join(items)}</ul>' if items else f'<p class="muted">{empty}</p>'
     form = ""
-    if topic:
+    if topic and token is not None:
         form = f"""
         <details class="seed-form">
           <summary>添加种子</summary>
@@ -356,7 +378,7 @@ def citation_history(runs, token, *, topic_id=1, offline=False):
                    f' · 后续首次发现 {later} · 首次入题 {intake}')
         if coverage["unknown"]:
             receipt += f' · 归类未知 {coverage["unknown"]} 条关系'
-        if run["conflict_count"]:
+        if token is not None and run["conflict_count"]:
             receipt += f' · 身份冲突 {run["conflict_count"]}'
         if finished_counts := run.get("finished_counts"):
             receipt += (f'（轮次结束时去重候选 {finished_counts["candidates"]}，'
@@ -399,13 +421,13 @@ def citation_history(runs, token, *, topic_id=1, offline=False):
               </tr>""")
         retry = ""
         can_resume = any(task["state"] in ("failed", "queued", "running") for task in run["tasks"])
-        if not offline and run["state"] in ("failed", "partial") and can_resume:
+        if token is not None and not offline and run["state"] in ("failed", "partial") and can_resume:
             retry = f"""
               <form method="post" action="/citation-retry">
                 {token}{hidden("run_id", run["id"])}
                 <button class="quiet compact" type="submit">继续失败组</button>
               </form>"""
-        elif run["state"] == "partial" and not offline:
+        elif token is not None and run["state"] == "partial" and not offline:
             hint = "下个定时周期将检查当前跟踪名单。" if scheduled else "可用顶部「采集一层引文」重新采集。"
             retry = f'<p class="muted">{hint}</p>'
         error = f'<p class="error">{escape(run["error"])}</p>' if run["error"] else ""
@@ -438,11 +460,16 @@ def run_history(runs, token, *, offline=False):
         count = len(json.loads(run["pmids"])) if run["pmids"] is not None else None
         receipt = ""
         if run["state"] == "complete":
-            receipt = f'命中 {count} · 新增 {run["new_count"]} · 书目更新 {run["changed_count"]}'
+            added = str(run["new_count"])
+            if isinstance(run, dict) and run.get("new_count_uncertain"):
+                added = f"未知（已确认 {added}）"
+            receipt = f'命中 {count} · 新增 {added}'
+            if token is not None:
+                receipt += f' · 书目更新 {run["changed_count"]}'
         elif count is not None:
             receipt = f'已取回 {run["next_offset"]} / {count} 篇'
         retry = ""
-        if run["state"] == "failed" and not offline:
+        if token is not None and run["state"] == "failed" and not offline:
             retry = f"""
               <form method="post" action="/retry">
                 {token}{hidden("run_id", run["id"])}
@@ -505,7 +532,7 @@ def recommendation(paper, token, view_fields, version):
     failure = f'<p class="conflict">{escape(screening["error"])}</p>' if screening["error"] else ""
     choices = "".join(f'<option value="{key}">{label}</option>' for key, label in TIERS.items())
     form = ""
-    if version:
+    if version and token is not None:
         reset = '<button class="quiet compact" name="reset" value="1">恢复自动建议</button>' if revisions else ""
         form = f"""
           <form action="/triage" method="post">
@@ -515,14 +542,14 @@ def recommendation(paper, token, view_fields, version):
             <label>理由 <input name="reason" maxlength="1200"></label>
             <button class="quiet compact">保存修订</button>{reset}
           </form>"""
+    details = ""
+    if alternatives or form:
+        details = f'<details><summary>修订建议</summary>{f"<ul>{alternatives}</ul>" if alternatives else ""}{form}</details>'
     return f"""
       <div class="recommendation">
         <p><strong>{TIERS[tier]}</strong> · {source} · {escape(reason)}</p>
         {evidence}{failure}
-        <details><summary>修订建议</summary>
-          {f"<ul>{alternatives}</ul>" if alternatives else ""}
-          {form}
-        </details>
+        {details}
       </div>"""
 
 
@@ -600,6 +627,10 @@ def zotero_status(paper, token, view_fields, zotero):
         return ""
     if _zotero_needs_review(paper):
         return ZOTERO_REVIEW
+    if token is None:
+        actions = _zotero_links(paper["id"], _recorded_zotero_item(paper, zotero.library),
+                                zotero_binding(paper, pdf=True) is not None)
+        return f'<div class="zotero-actions">{"".join(actions)}</div>' if actions else ""
     sync, state = _zotero_record(paper)
     actions = []
     detail = ""
@@ -643,13 +674,16 @@ def article(paper, paths, token, view_fields, version, zotero=None):
             text = "恢复待筛" if choice == "pending" else label
             buttons.append(f'<button class="quiet compact" name="decision" value="{choice}">{text}</button>')
     trail = []
-    if paper["arrival"] in ("topic", "tracking"):
-        kind, first_run = (("pubmed", paper["first_topic_run"]) if paper["arrival"] == "topic"
-                           else ("citation", paper["first_tracking_run"]))
+    arrival = paper["arrival"]
+    if arrival in ("topic", "tracking", "citation"):
+        kind = "pubmed" if arrival == "topic" else "citation"
+        first_run = (paper["reader_run"] if token is None else
+                     paper["first_topic_run"] if arrival == "topic" else paper["first_tracking_run"])
         paths = sorted(paths, key=lambda row: row["kind"] != kind or first_run not in row.get("run_ids", ()))
     for row in paths:
         if row["kind"] == "recommendation":
-            trail.append('<a href="/recommendations">相关推荐 · 人工选入</a>')
+            trail.append("相关推荐 · 人工选入" if token is None
+                         else '<a href="/recommendations">相关推荐 · 人工选入</a>')
             continue
         run_ids = "、".join(map(str, row["run_ids"]))
         if row["kind"] == "pubmed":
@@ -669,11 +703,20 @@ def article(paper, paths, token, view_fields, version, zotero=None):
         badges.append(f'<span class="badge {paper["bucket"]}">{BUCKETS[paper["bucket"]]}</span>')
     sources = sorted({SOURCES[row["source"]] for row in paths if row["kind"] == "citation"})
     citation_date = " · 引用建立日期未知" if sources else ""
+    intake_origin = ""
+    if token is None:
+        if not paper.get("reader_arrival"):
+            intake_origin = " · 途径待核"
+        elif paper["reader_arrival"] != "recommendation" and paper["reader_run"] is None:
+            intake_origin = " · 首次入题轮次未知"
     for source in sources:
         badges.append(f'<span class="badge source">{escape(source)}</span>')
     conflict = ""
+    if paper.get("reader_merge_review"):
+        conflict = '<p class="conflict">历史归并待核，单课题只读入口暂不展示。</p>'
     if paper["identity"] == "review":
-        conflict = f'<p class="conflict">身份冲突待核：{escape(paper["identity_note"] or "标识指向不一致")}</p>'
+        note = paper["identity_note"] if token is not None else ""
+        conflict += f'<p class="conflict">身份冲突待核：{escape(note or "标识指向不一致")}</p>'
     href = paper["url"]
     if paper["doi"]:
         href = "https://doi.org/" + quote(paper["doi"], safe="/")
@@ -688,13 +731,21 @@ def article(paper, paths, token, view_fields, version, zotero=None):
     reading_conflict = ""
     if paper["reading_conflict"]:
         choices = "、".join(f'原条目 {row["origin_id"]} {LABELS[row["decision"]]}' for row in paper["reading_events"])
-        reading_conflict = f'<p class="conflict">既有阅读决定有冲突，请重新选择。{choices}</p>'
+        hint = "请重新选择。" if token is not None else "请联系负责人核对。"
+        reading_conflict = f'<p class="conflict">既有阅读决定有冲突，{hint}{choices}</p>'
+    decision_form = ""
+    if token is not None:
+        decision_form = f"""
+          <form action="/decision" method="post">
+            {token}{hidden("work", work_id)}{view_fields}
+            {"".join(buttons)}
+          </form>"""
     return f"""
       <li class="paper">
         <div class="paper-copy" id="work-{work_id}">
           <h3>{heading}</h3>
           <p class="metadata">发表日期 {date_text}{basis}{journal} · {identifiers}</p>
-          <p class="metadata">首次入题 {observed}{citation_date}</p>
+          <p class="metadata">首次入题 {observed}{intake_origin}{citation_date}</p>
           <p class="badges">{"".join(badges)}</p>
           {conflict}
           {classification_editor(paper, token, view_fields)}
@@ -706,10 +757,7 @@ def article(paper, paths, token, view_fields, version, zotero=None):
         <div class="triage">
           <span class="decision {status}">{LABELS[status]}</span>
           {reading_conflict}
-          <form action="/decision" method="post">
-            {token}{hidden("work", work_id)}{view_fields}
-            {"".join(buttons)}
-          </form>
+          {decision_form}
         </div>
       </li>
     """
@@ -718,6 +766,7 @@ def article(paper, paths, token, view_fields, version, zotero=None):
 def page(store, selected, csrf, message="", error=False, interval=0, *, history=False,
          model_version=None, offline=False, tracking_interval=0, arrival="all", zotero=None,
          literature_type="all", tags=(), citation_detail=None):
+    read_only = csrf is None
     day = datetime.now(UTC).date()
     topic, _, papers, runs, paths, collected, citation_runs = store.view(
         "all", history=history, model_version=model_version, zotero_library=zotero.library if zotero else None,
@@ -735,17 +784,18 @@ def page(store, selected, csrf, message="", error=False, interval=0, *, history=
     elif arrival != "all":
         papers = [paper for paper in papers if paper["arrival"] == arrival]
     seeds = store.seeds(topic["version"]) if topic else []
-    token = hidden("csrf", csrf) + hidden("topic", store.topic_id)
+    token = hidden("csrf", csrf) + hidden("topic", store.topic_id) if not read_only else None
     base_fields = (hidden("filter", selected) + hidden("scope", "history" if history else "current")
                    + hidden("arrival", arrival))
     view_fields = base_fields + "".join(hidden(*field) for field in classification_params(literature_type, tags))
     revision = f'v{topic["version"]}' if topic else ""
     version = f'<span class="version">{revision}</span>' if topic and not history else ""
-    name = "历史累计文献" if history else escape(topic["name"]) if topic else "设置主题"
+    name = "历史累计文献" if history else escape(topic["name"]) if topic else (
+        "课题收件箱" if read_only else "设置主题")
     active = any(run["state"] in ("queued", "running") for run in runs) or any(
         run["state"] in ("queued", "running") for run in citation_runs)
     start = ""
-    if topic and not history and not offline:
+    if topic and not history and not offline and not read_only:
         disabled = "disabled" if active else ""
         start = f"""
           <form action="/backfill" method="post">
@@ -758,7 +808,7 @@ def page(store, selected, csrf, message="", error=False, interval=0, *, history=
           </form>
         """
     citation = ""
-    if topic and not history and not offline:
+    if topic and not history and not offline and not read_only:
         disabled = "disabled" if active or not seeds else ""
         citation = f"""
           <form action="/citations" method="post">
@@ -769,7 +819,7 @@ def page(store, selected, csrf, message="", error=False, interval=0, *, history=
     alert = ""
     if message:
         alert = f'<p role="status" class="notice {"error" if error else ""}">{escape(message)}</p>'
-    if zotero and zotero.api.denied:
+    if zotero and zotero.api.denied and not read_only:
         alert += '<p role="status" class="notice error">Zotero 已拒绝访问。修复权限后请重启收件箱。</p>'
     typed = [paper for paper in papers if literature_type in ("all", paper["literature_type"])]
     counts = Counter(paper["decision"] for paper in typed)
@@ -795,7 +845,7 @@ def page(store, selected, csrf, message="", error=False, interval=0, *, history=
         entries.append(f'<a href="{href}" {current}>{label} <span>{arrivals[key]}</span></a>')
     reporting = [paper for paper in papers if paper["id"] in selected_works]
     scope_period = f"首次进入课题 [{day}, {day + ONE_DAY}) UTC" if arrival == "period" else "所选范围内累计"
-    scope_topic = topic["name"] if topic else ("主题 A" if store.topic_id == 1 else "主题 B")
+    scope_topic = topic["name"] if topic else "课题" if read_only else ("主题 A" if store.topic_id == 1 else "主题 B")
     scope_version = "历史累计" if history else f"当前版本 {revision}".strip()
     stats = classification_panel(
         reporting, literature_type=literature_type, tags=tags, fields=hidden("topic", store.topic_id) + base_fields,
@@ -818,8 +868,10 @@ def page(store, selected, csrf, message="", error=False, interval=0, *, history=
             action = "此筛选下暂无文献。"
         elif history:
             action = "各版本累计暂无文献。"
-        elif not topic:
+        elif not topic and not read_only:
             action = "保存主题并发起回溯后，PubMed 书目会出现在这里。"
+        elif not topic:
+            action = "暂无候选文献。"
         elif not collected:
             action = f"{revision} 尚未完成回溯或引文采集，完成后将显示候选文献。"
         else:
@@ -835,7 +887,7 @@ def page(store, selected, csrf, message="", error=False, interval=0, *, history=
         cadence = "24 小时" if tracking_interval == TRACKING_INTERVAL else f"{tracking_interval:,} 秒"
         tracking_schedule = f"每 {cadence} 检查一次已标记种子。入队时固定主题版本和跟踪名单。"
     demo = ""
-    if not topic and store.topic_id == 1:
+    if not topic and store.topic_id == 1 and not read_only:
         demo = f'<form action="/demo" method="post">{token}<button class="quiet">载入公开示例</button></form>'
     screening = ""
     if topic:
@@ -846,12 +898,15 @@ def page(store, selected, csrf, message="", error=False, interval=0, *, history=
         if offline:
             status += " 离线试用已暂停网络采集。"
         retry = ""
-        if model_version or any(p["triage"]["error"] for p in papers):
+        if not read_only and (model_version or any(p["triage"]["error"] for p in papers)):
             retry = f"""<form action="/triage-retry" method="post">
                 {token}{hidden("version", topic["version"])}{view_fields}
                 <button class="quiet compact">重试失败的初筛</button>
               </form>"""
         screening = f'<div class="scope-hint">{status} <a href="{refresh}">刷新</a>{retry}</div>'
+    title = "只读收件箱" if read_only else "文献收件箱"
+    citation_hint = "" if read_only else f'<p class="muted">手动采集查询参考文献与前向引用。{tracking_schedule}</p>'
+    schedule_hint = "" if read_only else f'<p class="muted">{schedule}</p>'
     return f"""<!doctype html>
 <html lang="zh-Hans">
 <head>
@@ -862,10 +917,10 @@ def page(store, selected, csrf, message="", error=False, interval=0, *, history=
 </head>
 <body>
   <header class="masthead">
-    <div class="masthead-inner"><a class="brand" href="/">Research Radar</a><span>文献收件箱</span></div>
+    <div class="masthead-inner"><a class="brand" href="/">Research Radar</a><span>{title}</span></div>
   </header>
   <main class="shell">
-    {overview(store, day)}
+    {overview(store, day, read_only=read_only)}
     <header class="topic-heading">
       <div><h1>{name}</h1>{version}</div>
       {start}{citation}
@@ -892,12 +947,12 @@ def page(store, selected, csrf, message="", error=False, interval=0, *, history=
         {seed_panel(topic, seeds, token, view_fields)}
         <section class="panel">
           <div class="panel-heading"><h2>一层引文采集</h2><a href="{refresh}">刷新</a></div>
-          <p class="muted">手动采集查询参考文献与前向引用。{tracking_schedule}</p>
+          {citation_hint}
           {citation_history(citation_runs, token, topic_id=store.topic_id, offline=offline)}
         </section>
         <section class="panel">
           <div class="panel-heading"><h2>PubMed 采集记录</h2><a href="{refresh}">刷新</a></div>
-          <p class="muted">{schedule}</p>
+          {schedule_hint}
           {run_history(runs, token, offline=offline)}
         </section>
       </aside>

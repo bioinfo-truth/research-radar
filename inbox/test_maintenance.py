@@ -374,11 +374,15 @@ class MaintenanceTest(unittest.TestCase):
             ("citation_task", "ALTER TABLE citation_task DROP COLUMN tracking_reason"),
             ("run", "ALTER TABLE run DROP COLUMN search_sha"),
             ("one_active_run", "DROP INDEX one_active_run"),
+            ("reader_intake", "DROP VIEW reader_intake"),
         )):
             with self.subTest(statement=statement):
                 target = self.directory / f"partial-{idx}.sqlite3"
                 self.cli("backup", self.source, target)
                 with closing(sqlite3.connect(target)) as db, db:
+                    if name == "citation_run":
+                        db.execute("DROP VIEW reader_intake")
+                        db.execute("DROP VIEW reader_first_events")
                     db.execute(statement)
                 for before in (self.source, target):
                     for mode in (("--upgrade",), ()):

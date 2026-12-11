@@ -14,9 +14,11 @@
 | 已上线 · [双课题初筛 #50](https://github.com/bioinfo-truth/research-radar/issues/50) | 一个课题有积压时，另一个课题也能及时获得初筛机会。 | 长短队列互换、空队列及暂停场景通过，人工决定保留。[独立复验](https://github.com/bioinfo-truth/research-radar/issues/50#issuecomment-7614852244) · [合并版本](https://github.com/bioinfo-truth/research-radar/pull/52) |
 | 已上线 · 相关推荐（#32） | 在推荐区看一篇真实期刊论文、读懂推荐理由，决定保留或移出，再核对原课题的决定和全文。 | 复用已有三刊观察与同版验证。交付时给出试用入口、版本和已知限制。真实公众号接入、卷期后续变化和人工保留情况，随授权和实际观察补记。 |
 | 已上线 · [课题内标准文献直达对应版本 #72](https://github.com/bioinfo-truth/research-radar/issues/72) | 从课题内的标准文献打开对应年份的正式版依据，再返回原筛选结果。 | GB/T 41910-2022 自动分类命中、改判共识后移除链接、读者范围及全文绑定已复验。已随统一版本上线。[验收回执](https://github.com/bioinfo-truth/research-radar/issues/72#issuecomment-7624970785) |
-| 已合并、隔离验收通过 · [按发布状态筛选标准、回查关联草案 #81](https://github.com/bioinfo-truth/research-radar/issues/81) | 在一个方向筛选已发布文件或征求意见稿，打开详情后回到原筛选。 | 用[发布方明确关联的提案和正式规则](https://github.com/bioinfo-truth/research-radar/issues/81#issuecomment-7626132044)隔离验证双向导航、来源和空结果；正式目录沿用已上线的三份文件。常驻入口尚未升级。[验收回执](https://github.com/bioinfo-truth/research-radar/issues/81#issuecomment-7626488155) |
+| 已上线 · [按发布状态筛选标准、回查关联草案 #81](https://github.com/bioinfo-truth/research-radar/issues/81) | 在一个方向筛选已发布文件或征求意见稿，打开详情后回到原筛选。 | 用[发布方明确关联的提案和正式规则](https://github.com/bioinfo-truth/research-radar/issues/81#issuecomment-7626132044)隔离验证双向导航、来源和空结果；正式目录沿用已上线的三份文件。常驻三方向筛选、双课题及两份正式正文已核对。[上线回执](https://github.com/bioinfo-truth/research-radar/issues/81#issuecomment-7626793788) |
 | 已上线 · [三个标准方向 #76](https://github.com/bioinfo-truth/research-radar/issues/76) | 从侧栏分别进入粪菌移植相关、益生菌相关和肠菌检测，查看各方向的一份真实文件及官方依据。 | 保留原粪菌移植标准页，核对 BS ISO 19344:2015 的乳酸菌计数适用范围及 PD CEN/TS 17626:2021 的检验前技术规范类别，课题读者访问范围及标准导航共 24 项独立复验通过。已随统一版本上线。[验收回执](https://github.com/bioinfo-truth/research-radar/issues/76#issuecomment-7625305756) |
 | 已上线待试用 · [标准板块首版 #36](https://github.com/bioinfo-truth/research-radar/issues/36) | 从一个标准方向打开一份正式标准，核对发布机构、效力和版本来源。 | 先交付可点开的真实样例，收集能否找到所需版本的反馈，再逐步补齐三个方向的内容、草案对照和增量维护。 |
+
+三刊每日增量已在原收件箱启用。北京时间每天 08:17 运行项目专用 n8n 工作流；成功水位按已结束的协调世界时（UTC）自然日推进。启用时补采 12 月 10 日，三刊共检查 666 条、命中 16 条，推荐页累计 30 条。首个自然触发待观察。[三刊运行回执](https://github.com/bioinfo-truth/research-radar/issues/32#issuecomment-7626808726)
 
 统一上线验收：原端口 34015 已从 #49 版本切换至 `e0215b14`。停服前在线备份，停服后最终快照升级对账通过。两个真实课题的分析均能按类型和来源汇总，三个标准方向可逐一进入并打开对应版本，两份 Zotero PDF 的文件散列与 10 页和 15 页基准一致。课题登记和回读在同版升级副本验证，正式库沿用原两个课题。自动引文跟踪维持关闭，Zotero 沿用只读模式。
 

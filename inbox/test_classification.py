@@ -34,6 +34,9 @@ TITLES = (
     ("standard", "An international standard for terminology"),
     ("unclassified", "Observations from an exploratory study"),
 )
+CONSENSUS_STATEMENT = "Expert consensus statement on exercise based on a systematic review"
+GUIDELINE_REVIEW = "A systematic review of clinical practice guidelines and expert consensus statements"
+VETERINARY_TRIAL = "A randomized clinical trial in dogs"
 
 
 def publish(store, records):
@@ -117,6 +120,8 @@ class ClassificationTest(unittest.TestCase):
                          ("mechanism", ("animal", "rct")))
         self.assertEqual(infer("A randomized controlled trial in healthy volunteers", "resolved"),
                          ("clinical", ("clinical", "rct")))
+        self.assertEqual(infer("A randomized clinical trial in dog owners", "resolved"),
+                         ("clinical", ("clinical", "rct")))
         self.assertEqual(infer("A meta-analysis of randomized controlled trials in patient-derived organoids", "resolved"),
                          ("synthesis", ("organoid", "rct", "meta_analysis")))
 
@@ -138,32 +143,72 @@ class ClassificationTest(unittest.TestCase):
             ("Recommendations for reporting", ("Review", "Practice Guideline"), "consensus"),
             ("Recommendations for reporting", ("Review", "Consensus Development Conference"), "consensus"),
             ("Clinical practice guidelines for reporting", ("Review",), "consensus"),
+            ("Clinical guideline on exercise based on a systematic review", ("Guideline", "Review"), "consensus"),
             ("A systematic review of clinical practice guidelines", ("Review",), "synthesis"),
+            ("Clinical practice guidelines on exercise: a systematic review", ("Review",), "synthesis"),
+            ("Clinical practice guidelines on exercise informed by a systematic review and meta-analysis",
+             ("Practice Guideline", "Meta-Analysis"), "consensus"),
             ("An international standard for terminology", ("Review",), "standard"),
         ):
             with self.subTest(title=title, types=types):
                 self.assertEqual(infer(title, "resolved", types)[0], expected)
 
     def test_preclinical_trials_and_meta_analyses_stay_out_of_clinical_filters(self):
-        trial = Paper("900000010", "A randomized controlled trial in mice", "2024", "2024-01-01", "Fixture")
-        meta = Paper("900000011", "A meta-analysis of randomized controlled trials in mice",
+        trial_titles = (
+            "A randomized controlled trial in mice", VETERINARY_TRIAL, "A randomized veterinary clinical trial",
+            "Veterinary clinical outcomes: a randomized controlled trial in 30 client-owned cats",
+        )
+        trial_records = [Paper(str(900_000_010 + i), title, "2024", "2024-01-01", "Fixture")
+                         for i, title in enumerate(trial_titles)]
+        meta = Paper("900000014", "A meta-analysis of randomized controlled trials in mice",
                      "2024", "2024-01-01", "Fixture")
-        publish(self.store, (trial, meta))
-        trial_id, meta_id = [self.store.work_id(paper.pmid) for paper in (trial, meta)]
+        mixed = Paper("900000015", "Mouse-model findings and a randomized clinical trial in older adults",
+                      "2024", "2024-01-01", "Fixture")
+        for topic in (self.store, self.b):
+            publish(topic, (*trial_records, meta, mixed, self.records[0]))
+        trial_ids = {self.store.work_id(paper.pmid) for paper in trial_records}
+        meta_id, mixed_id = [self.store.work_id(paper.pmid) for paper in (meta, mixed)]
         clinical_id = self.store.work_id(self.records[0].pmid)
         with offline_inbox(self.path) as base:
-            for path in ("/catalog?", "/?scope=history&"):
+            for path in ("/catalog?", "/?scope=history&", "/?topic=2&scope=history&"):
                 with self.subTest(path=path):
                     stats = counts_and_links(self.get(base, path))
                     count, href = stats["临床研究"]
-                    self.assertEqual(count, 1)
-                    self.assertEqual(work_ids(self.get(base, href)), [clinical_id])
-                    self.assertEqual(work_ids(self.get(base, path + "tag=clinical&tag=rct")), [clinical_id])
+                    self.assertEqual(count, 2)
+                    self.assertCountEqual(work_ids(self.get(base, href)), (clinical_id, mixed_id))
+                    self.assertCountEqual(work_ids(self.get(base, path + "tag=clinical&tag=rct")),
+                                          (clinical_id, mixed_id))
                     self.assertEqual(work_ids(self.get(base, path + "tag=clinical&tag=meta_analysis")), [self.meta])
-                    self.assertEqual(work_ids(self.get(base, path + "type=unclassified&tag=animal&tag=rct")),
-                                     [trial_id])
+                    self.assertCountEqual(work_ids(self.get(base, path + "type=unclassified&tag=animal&tag=rct")),
+                                          trial_ids)
                     self.assertEqual(work_ids(self.get(base, path + "type=synthesis&tag=animal&tag=meta_analysis")),
                                      [meta_id])
+
+    def test_consensus_and_review_counts_match_their_details_after_offline_import(self):
+        records = [Paper(str(900_000_010 + i), title, "2024", "2024-01-01", "Fixture")
+                   for i, title in enumerate((CONSENSUS_STATEMENT, GUIDELINE_REVIEW))]
+        for topic in (self.store, self.b):
+            publish(topic, records)
+        metadata = self.path.with_name("types.json")
+        metadata.write_text(json.dumps([
+            {"pmid": records[0].pmid, "publication_types": ["Review", "Consensus Development Conference"]},
+            {"pmid": records[1].pmid, "publication_types": ["Review", "Practice Guideline"]},
+        ]))
+        self.assertEqual(apply_publication_types(self.path, metadata), {"matched": 2, "updated": 2})
+        consensus, review = [self.store.work_id(paper.pmid) for paper in records]
+        other_consensus = self.store.work_id(self.records[6].pmid)
+        with offline_inbox(self.path) as base:
+            for path, expected in (("/catalog", (consensus, other_consensus)),
+                                   ("/?scope=history", (consensus, other_consensus)),
+                                   ("/?topic=2&scope=history", (consensus,))):
+                with self.subTest(path=path):
+                    html = self.get(base, path)
+                    stats = counts_and_links(html)
+                    for label, ids in (("共识", expected), ("综述与证据综合", (review, self.meta))):
+                        count, href = stats[label]
+                        self.assertEqual(count, len(ids))
+                        self.assertCountEqual(work_ids(self.get(base, href)), ids)
+                    self.assertIn("题名及出版类型规则", html)
 
     def test_report_counts_match_every_drilldown_and_tag_intersection(self):
         self.store.decide(self.meta, "included")
@@ -290,6 +335,46 @@ class ClassificationTest(unittest.TestCase):
             row = db.execute("SELECT publication_types,automatic_type FROM work WHERE id=?", (self.unknown,)).fetchone()
             self.assertEqual(tuple(row), ('["practice guideline", "review"]', "consensus"))
             self.assertEqual(db.execute("SELECT changed_count FROM run WHERE id=?", (run_id,)).fetchone()[0], 0)
+
+    def test_migrate_version_twelve_recomputes_both_rules_and_retains_shared_state(self):
+        records = [Paper(str(900_000_010 + i), title, "2024", "2024-01-01", "Fixture")
+                   for i, title in enumerate((VETERINARY_TRIAL, CONSENSUS_STATEMENT))]
+        for topic in (self.store, self.b):
+            publish(topic, records)
+        trial, statement = [self.store.work_id(paper.pmid) for paper in records]
+        paper = next(row for row in self.store.catalog() if row["id"] == trial)
+        self.store.revise_classification(trial, "technology", ("animal",),
+                                         expected_snapshot=classification_snapshot(paper))
+        self.store.decide(trial, "included", zotero_library="fixture")
+        self.b.decide(trial, "skipped")
+        with self.store.connection(write=True) as db:
+            db.execute("PRAGMA user_version=12")
+            db.execute("UPDATE work SET automatic_type='clinical',automatic_tags=? WHERE id=?",
+                       ('["clinical", "rct"]', trial))
+            db.execute("UPDATE work SET automatic_type='synthesis',publication_types=? WHERE id=?",
+                       ('["consensus development conference", "review"]', statement))
+            db.execute("UPDATE zotero_sync SET state='ready',item_key='FIXTURE1',attachment_key='FIXTURE2'")
+            original_binding = tuple(db.execute("SELECT * FROM zotero_sync WHERE work_id=?", (trial,)).fetchone())
+            original_revision = db.execute("SELECT id FROM classification_revision WHERE work_id=?", (trial,)).fetchone()[0]
+
+        upgraded = self.path.with_name("upgraded.sqlite3")
+        command = [sys.executable, "-m", "inbox.maintenance"]
+        self.assertTrue(json.loads(subprocess.check_output([*command, "upgrade", self.path, upgraded]))["matches"])
+        report = json.loads(subprocess.check_output([*command, "reconcile", "--upgrade", self.path, upgraded]))
+        self.assertTrue(report["matches"])
+        self.assertEqual((report["before_user_version"], report["after_user_version"]), (12, 13))
+        reopened = Store(upgraded)
+        with reopened.connection() as db:
+            automatic = {row["id"]: (row["automatic_type"], json.loads(row["automatic_tags"]))
+                         for row in db.execute("SELECT id,automatic_type,automatic_tags FROM work WHERE id IN (?,?)",
+                                               (trial, statement))}
+            self.assertEqual(automatic, {trial: ("unclassified", ["animal", "rct"]), statement: ("consensus", [])})
+            self.assertEqual(tuple(db.execute("SELECT * FROM zotero_sync WHERE work_id=?", (trial,)).fetchone()),
+                             original_binding)
+        for topic, decision in ((reopened, "included"), (reopened.for_topic(2), "skipped")):
+            paper = next(row for row in topic.view(decision, history=True)[2] if row["id"] == trial)
+            self.assertEqual((paper["classification_revision"], paper["literature_type"], paper["tags"]),
+                             (original_revision, "technology", ("animal",)))
 
     def test_offline_import_is_atomic_repeatable_and_rejects_a_stale_form(self):
         source = self.records[8]

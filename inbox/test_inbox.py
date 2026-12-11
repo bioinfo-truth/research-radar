@@ -116,8 +116,18 @@ class InboxTest(unittest.TestCase):
             topic.enqueue("backfill")
             collect(self.store, Provider(0), self.store.claim())
 
-        provider = Provider(4)
-        review, imported, updated, unknown = provider.ids
+        provider = Provider(7)
+        review, imported, updated, unknown, trial, statement, guideline_review = provider.ids
+        titles = {
+            trial: "A randomized clinical trial in dogs",
+            statement: "Expert consensus statement on exercise based on a systematic review",
+            guideline_review: "A systematic review of clinical practice guidelines",
+        }
+        new_types = {
+            trial: ["Randomized Controlled Trial", "Veterinary Clinical Trial"],
+            statement: ["Review", "Consensus Development Conference"],
+            guideline_review: ["Review", "Practice Guideline"],
+        }
         client = PubMed()
         client.contact = None
         client.min_interval = 0
@@ -130,7 +140,11 @@ class InboxTest(unittest.TestCase):
             def replay(request, *, timeout):
                 url = urlsplit(request.full_url)
                 params = {key: values[0] for key, values in parse_qs(url.query).items()}
-                payload, _ = provider.request(url.path.rsplit("/", 1)[-1], params)
+                endpoint = url.path.rsplit("/", 1)[-1]
+                payload, _ = provider.request(endpoint, params)
+                if endpoint == "esummary.fcgi":
+                    for pmid, title in titles.items():
+                        payload["result"][pmid]["title"] = title
                 return BytesIO(json.dumps(payload).encode())
 
             with patch.object(client.opener, "open", side_effect=replay) as requests, \
@@ -146,19 +160,22 @@ class InboxTest(unittest.TestCase):
             with topic.connection() as db:
                 run = db.execute("SELECT state,new_count,changed_count FROM run WHERE id=?", (run_id,)).fetchone()
                 self.assertEqual(run["state"], "complete")
-                self.assertEqual(db.execute("SELECT count(*) FROM discovery WHERE run_id=?", (run_id,)).fetchone()[0], 4)
+                self.assertEqual(db.execute("SELECT count(*) FROM discovery WHERE run_id=?", (run_id,)).fetchone()[0],
+                                 len(provider.ids))
             return run["new_count"], run["changed_count"]
 
         provider.publication_types = {
             review: {"pubtype": [" Review ", "Journal Article", "REVIEW"]},
             updated: {"pubtype": []},
+            **{pmid: {"pubtype": types} for pmid, types in new_types.items()},
         }
-        self.assertEqual(increment(self.store, date(2030, 1, 1)), (4, 0))
+        self.assertEqual(increment(self.store, date(2030, 1, 1)), (7, 0))
         ids = {pmid: self.store.work_id(pmid) for pmid in provider.ids}
         before = {row["id"]: row for row in self.store.catalog()}
+        expected_types = {unknown: "unclassified", trial: "unclassified", statement: "consensus",
+                          guideline_review: "synthesis"}
         self.assertEqual({pmid: before[wid]["literature_type"] for pmid, wid in ids.items()},
-                         {review: "synthesis", imported: "unclassified", updated: "unclassified",
-                          unknown: "unclassified"})
+                         expected_types | {review: "synthesis", imported: "unclassified", updated: "unclassified"})
         self.store.revise_classification(
             ids[review], "resource", ("clinical",), expected_snapshot=classification_snapshot(before[ids[review]]),
         )
@@ -168,21 +185,25 @@ class InboxTest(unittest.TestCase):
         self.assertEqual(apply_publication_types(self.path, metadata), {"matched": 1, "updated": 1})
 
         provider.publication_types = {imported: {"pubtype": []}, updated: {"pubtype": ["Review"]}}
-        self.assertEqual(increment(other, date(2030, 1, 1)), (4, 1))
+        self.assertEqual(increment(other, date(2030, 1, 1)), (7, 1))
         other.decide(ids[review], "skipped")
         self.assertEqual(increment(other, date(2030, 1, 2)), (0, 0))
 
         reopened = Store(self.path)
         other = reopened.for_topic(2)
-        expected = {ids[review]: "resource", ids[imported]: "synthesis",
-                    ids[updated]: "synthesis", ids[unknown]: "unclassified"}
+        expected_types.update({review: "resource", imported: "synthesis", updated: "synthesis"})
+        expected = {ids[pmid]: kind for pmid, kind in expected_types.items()}
         for papers in (reopened.catalog(), reopened.view("all", history=True)[2],
                        other.view("all", history=True)[2]):
-            self.assertEqual(len(papers), 4)
+            self.assertEqual(len(papers), 7)
             self.assertEqual({row["id"]: row["literature_type"] for row in papers}, expected)
             self.assertEqual(next(row for row in papers if row["id"] == ids[review])["tags"], ("clinical",))
-        self.assertEqual(reopened.view("all", history=True)[1], {"included": 1, "pending": 3})
-        self.assertEqual(other.view("all", history=True)[1], {"skipped": 1, "pending": 3})
+            self.assertEqual(next(row for row in papers if row["id"] == ids[trial])["tags"], ("animal", "rct"))
+        self.assertEqual(reopened.view("all", history=True)[1], {"included": 1, "pending": 6})
+        self.assertEqual(other.view("all", history=True)[1], {"skipped": 1, "pending": 6})
+        metadata.write_text(json.dumps([{"pmid": pmid, "publication_types": types} for pmid, types in new_types.items()]),
+                            encoding="utf-8")
+        self.assertEqual(apply_publication_types(self.path, metadata), {"matched": 3, "updated": 0})
         with reopened.connection() as db:
             observed = {row["id"]: (json.loads(row["publication_types"]), row["automatic_type"])
                         for row in db.execute("SELECT id,publication_types,automatic_type FROM work")}
@@ -191,6 +212,9 @@ class InboxTest(unittest.TestCase):
             ids[imported]: (["review"], "synthesis"),
             ids[updated]: (["review"], "synthesis"),
             ids[unknown]: ([], "unclassified"),
+            ids[trial]: (["randomized controlled trial", "veterinary clinical trial"], "unclassified"),
+            ids[statement]: (["consensus development conference", "review"], "consensus"),
+            ids[guideline_review]: (["practice guideline", "review"], "synthesis"),
         })
 
     def test_process_death_resumes_committed_batch_and_keeps_config(self):

@@ -143,7 +143,7 @@ def classification_panel(papers, *, literature_type, tags, scope, fields, list_u
 def classification_editor(paper, token, view_fields):
     kind, tags = paper["literature_type"], paper["tags"]
     labels = " · ".join([TYPES[kind], *(TAGS[tag] for tag in tags)])
-    source = "人工修订" if paper["classification_revision"] else "题名规则"
+    source = "人工修订" if paper["classification_revision"] else "题名及出版类型规则"
     return f"""
       <details class="classification-editor">
         <summary>{labels}（{source}） · 编辑分类</summary>

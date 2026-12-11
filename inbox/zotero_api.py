@@ -3,9 +3,15 @@
 import hashlib
 import json
 import re
+import ssl
 import subprocess
 import time
-from http.client import HTTPException
+from datetime import timezone
+from email.utils import parsedate_to_datetime
+from http.client import HTTPException, InvalidURL
+from math import ceil
+from threading import Lock
+from time import monotonic
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -20,6 +26,14 @@ class ZoteroError(Exception):
     def __init__(self, message, *, status=None):
         super().__init__(message)
         self.status = status
+
+
+class ZoteroRetryableError(ZoteroError):
+    """A connection failure or an upstream response that permits retrying."""
+
+    def __init__(self, message, *, status=503, retry_after=0):
+        super().__init__(message, status=status)
+        self.retry_after = retry_after
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -60,15 +74,22 @@ class ZoteroAPI:
         self.pdfinfo = pdfinfo
         self.linked_root = linked_root
         self.opener = build_opener(NoRedirect())
-        self.backoff_until = 0
+        self._wait = (0, 429)
+        self._wait_lock = Lock()
         self.denied = False
         self.cached_top = None
+
+    @property
+    def backoff_until(self):
+        return self._wait[0]
 
     def _request(self, url, *, method="GET", data=None, headers=None, api=True, limit=MAX_JSON):
         if api and self.denied:
             raise ZoteroError("Zotero 已拒绝访问，修复权限后重启收件箱。", status=403)
-        if api and time.monotonic() < self.backoff_until:
-            raise ZoteroError("Zotero 要求等待，请稍后补同步。", status=429)
+        deadline, wait_status = self._wait
+        remaining = ceil(deadline - monotonic())
+        if remaining > 0:
+            raise self._unavailable(wait_status, remaining)
         # Only origin requests receive the API key. Signed file URLs use a fresh request.
         try:
             request = Request(url, data=data, headers=(self.headers if api else {}) | (headers or {}),
@@ -79,27 +100,58 @@ class ZoteroAPI:
                 self._backoff(error.headers, api, error.code)
                 if api and error.code in (401, 403):
                     self.denied = True
+                if error.code in (429, 503):
+                    raise self._unavailable(error.code, ceil(self.backoff_until - monotonic())) from None
                 return error.code, error.headers, b""
-        except (URLError, OSError, ValueError, HTTPException):
-            raise ZoteroError("无法连接 Zotero 或文件存储。") from None
+        except (OSError, HTTPException, ValueError) as error:
+            cause = error.reason if isinstance(error, URLError) else error
+            if isinstance(cause, ssl.SSLCertVerificationError):
+                raise ZoteroError("无法验证 Zotero 或文件存储的证书。") from None
+            if isinstance(cause, (InvalidURL, ValueError)):
+                raise ZoteroError("Zotero 或文件存储的请求地址无效。") from None
+            raise ZoteroRetryableError("Zotero 或文件存储的连接暂时中断。") from None
         with response:
             self._backoff(response.headers, api, response.status)
             try:
                 body = response.read(limit + 1)
-            except (OSError, ValueError, HTTPException):
-                raise ZoteroError("Zotero 响应未完整读取。") from None
+            except (OSError, HTTPException):
+                raise ZoteroRetryableError("Zotero 响应未完整读取。") from None
             if len(body) > limit:
                 raise ZoteroError("Zotero 响应超过收件箱大小限制。")
+            # A bounded HTTPResponse.read can return short at EOF without raising.
+            if response.length:
+                raise ZoteroRetryableError("Zotero 响应未完整读取。")
             return response.status, response.headers, body
 
     def _backoff(self, headers, api, status):
-        if api:
-            delays = [int(headers[name]) for name in ("Backoff", "Retry-After")
-                      if headers.get(name, "").isascii() and headers.get(name, "").isdigit()]
-            if status == 429:
-                delays.append(5)
-            if delays:
-                self.backoff_until = max(self.backoff_until, time.monotonic() + max(delays))
+        if not api and status not in (429, 503):
+            return
+        backoff = headers.get("Backoff", "")
+        retry_after = headers.get("Retry-After", "")
+        delay = int(backoff) if backoff.isascii() and backoff.isdigit() else 0
+        if retry_after.isascii() and retry_after.isdigit():
+            delay = max(delay, int(retry_after))
+        elif retry_after:
+            try:
+                retry_at = parsedate_to_datetime(retry_after)
+                if retry_at.tzinfo is None:
+                    retry_at = retry_at.replace(tzinfo=timezone.utc)
+                delay = max(delay, ceil(retry_at.timestamp() - time.time()))
+            except (ValueError, OverflowError, OSError):
+                pass
+        if status == 429:
+            delay = max(delay, 5)
+        if delay:
+            until = monotonic() + delay
+            with self._wait_lock:
+                if until > self.backoff_until:
+                    self._wait = (until, 503 if status == 503 else 429)
+
+    @staticmethod
+    def _unavailable(status, retry_after):
+        message = ("Zotero 请求达到限额。" if status == 429 else
+                   "Zotero 或文件存储暂时不可用。")
+        return ZoteroRetryableError(message, status=status, retry_after=max(0, retry_after))
 
     def _url(self, path):
         return f"{API_ROOT}/{self.library}/{path}"
@@ -201,35 +253,49 @@ class ZoteroAPI:
         if mode == "linked_file":
             return self._linked_pdf(data.get("path", ""))
         if mode not in ("imported_file", "imported_url"):
-            return None
+            return None, "Zotero 附件类型无法核验。"
         status, headers, body = self._request(self._url(f'items/{item["key"]}/file'), limit=MAX_PDF)
         if status in (301, 302, 303, 307, 308):
             target = headers.get("Location", "")
-            parsed = urlsplit(target)
-            if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+            try:
+                parsed = urlsplit(target)
+                valid = parsed.scheme == "https" and parsed.hostname and not (parsed.username or parsed.password)
+            except ValueError:
+                valid = False
+            if not valid:
                 raise ZoteroError("Zotero 返回了不可用的文件地址。")
             status, headers, body = self._request(target, api=False, limit=MAX_PDF)
+            if status in (401, 403):
+                raise ZoteroError("Zotero 文件存储拒绝访问，请核对附件权限后补同步。", status=status)
         if status == 404:
-            return None
+            return None, "Zotero 存储中的 PDF 文件缺失。"
         self._check(status)
         # A stale Zotero Storage copy may exist when a personal library uses WebDAV.
         digest = data.get("md5")
         if digest and hashlib.md5(body, usedforsecurity=False).hexdigest() != digest.lower():
-            return None
-        return pdf_bytes(body, self.pdfinfo)
+            return None, "PDF 文件校验值与 Zotero 附件记录不一致。"
+        return self._verified_pdf(body)
+
+    def _verified_pdf(self, body):
+        verified = pdf_bytes(body, self.pdfinfo)
+        return (verified, "") if verified else (None, "文件未通过 PDF 格式或大小核验。")
 
     def _linked_pdf(self, value):
         if not self.linked_root or not value:
-            return None
+            return None, "未配置可用的 Zotero 链接文件路径。"
         try:
             path = self.linked_root / value.removeprefix("attachments:")
             path = path.resolve(strict=True)
             if not path.is_relative_to(self.linked_root) or not path.is_file():
-                return None
+                return None, "Zotero 链接文件不在获准目录内或路径无效。"
             with path.open("rb") as file:
-                return pdf_bytes(file.read(MAX_PDF + 1), self.pdfinfo)
+                return self._verified_pdf(file.read(MAX_PDF + 1))
+        except FileNotFoundError:
+            return None, "Zotero 链接的 PDF 文件缺失。"
+        except PermissionError:
+            return None, "Zotero 链接的 PDF 文件拒绝访问。"
         except (OSError, ValueError, RuntimeError):
-            return None
+            return None, "Zotero 链接文件无法读取。"
 
     def upload_pdf(self, key, body, still_selected):
         url = self._url(f"items/{key}/file")

@@ -20,7 +20,7 @@ from .store import Store, TRACKING_INTERVAL
 from .triage_model import LocalModel
 from .web import ARRIVALS, FILTERS, catalog, catalog_url, inbox_url, page
 from .worker import Worker
-from .zotero import ZoteroSync, configure as configure_zotero
+from .zotero import FulltextUnavailable, ZoteroSync, configure as configure_zotero
 
 CSS = Path(__file__).with_name("style.css").read_bytes()
 MESSAGES = {"saved": "主题已保存。", "queued": "回溯已排队，请刷新采集记录查看结果。",
@@ -64,12 +64,14 @@ class Handler(BaseHTTPRequestHandler):
         self.send_error(403)
         return False
 
-    def send_content(self, body, content_type, status=200, *, filename=None):
+    def send_content(self, body, content_type, status=200, *, filename=None, retry_after=0):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         if filename:
             self.send_header("Content-Disposition", f'inline; filename="{filename}"')
+        if retry_after:
+            self.send_header("Retry-After", str(retry_after))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
@@ -128,7 +130,11 @@ class Handler(BaseHTTPRequestHandler):
             zotero = self.server.zotero
             work_id = int(attachment[1])
             try:
-                body = zotero.open_pdf(work_id) if zotero and work_id < 2**63 else None
+                body = zotero.open_pdf(work_id, report_unavailable=True) if zotero and work_id < 2**63 else None
+            except FulltextUnavailable as error:
+                self.send_content(str(error).encode(), "text/plain; charset=utf-8", error.status,
+                                  retry_after=error.retry_after)
+                return
             except ValueError:
                 body = None
             if body:

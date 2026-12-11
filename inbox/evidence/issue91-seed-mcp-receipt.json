@@ -1,0 +1,250 @@
+{
+  "issue": 91,
+  "completed_at_utc": "2026-12-11T16:53:50+00:00",
+  "environment": "Linux x86_64 / isolated temporary SQLite / loopback HTTP",
+  "python": "3.14.4",
+  "sqlite": "3.46.1",
+  "tests_run": 4,
+  "passed": true,
+  "failures": [],
+  "cases": {
+    "concurrent_replay": {
+      "identical_successes": 4,
+      "receipt": {
+        "topic_id": 1,
+        "version": 1,
+        "seed_id": 1
+      },
+      "conflicts_rejected": [
+        "changed_payload",
+        "duplicate_pmid",
+        "changed_tool"
+      ]
+    },
+    "compatibility_and_rejections": {
+      "web_seed": {
+        "id": 1,
+        "version": 1,
+        "pmid": null,
+        "doi": "10.5555/web-fixture",
+        "title": "Synthetic web seed",
+        "direction": "Synthetic",
+        "reason": "Registered on the original web form",
+        "url": "https://doi.org/10.5555/web-fixture",
+        "tracking": false,
+        "tracking_reason": "核对后续综述如何引用这项随机试验。",
+        "created_at": "2026-12-11 16:53:47"
+      },
+      "reader_post_status": 403,
+      "reader_mcp_status": 404,
+      "read_only_store_mcp": "rejected",
+      "owner_post_without_token_status": 403,
+      "cross_topic_seed_id": "rejected",
+      "expired_version": [
+        1,
+        3
+      ],
+      "expired_register": {
+        "error": "主题版本已更新或尚未保存，请先回读当前版本。"
+      },
+      "expired_tracking": {
+        "error": "主题版本已更新或尚未保存，请先回读当前版本。"
+      },
+      "expired_tracking_replay": {
+        "error": "主题版本已更新或尚未保存，请先回读当前版本。"
+      }
+    },
+    "receipt_failure": {
+      "registration": "rolled_back_then_retried",
+      "tracking": "rolled_back_then_retried"
+    },
+    "stdio_and_web": {
+      "registered": {
+        "topic_id": 1,
+        "version": 1,
+        "seed_id": 3
+      },
+      "read_before_tracking": {
+        "id": 3,
+        "version": 1,
+        "pmid": "39530534",
+        "doi": null,
+        "title": "Kao et al. — multicenter randomized Crohn’s disease trial",
+        "direction": "克罗恩病随机试验证据",
+        "reason": "用于对照后续随机试验的设计与结局定义。",
+        "url": "https://pubmed.ncbi.nlm.nih.gov/39530534/",
+        "tracking": false,
+        "tracking_reason": "",
+        "created_at": "2026-12-11 16:53:49"
+      },
+      "read_enabled": {
+        "id": 3,
+        "version": 1,
+        "pmid": "39530534",
+        "doi": null,
+        "title": "Kao et al. — multicenter randomized Crohn’s disease trial",
+        "direction": "克罗恩病随机试验证据",
+        "reason": "用于对照后续随机试验的设计与结局定义。",
+        "url": "https://pubmed.ncbi.nlm.nih.gov/39530534/",
+        "tracking": true,
+        "tracking_reason": "核对后续综述如何引用这项随机试验。",
+        "created_at": "2026-12-11 16:53:49"
+      },
+      "read_disabled": {
+        "id": 3,
+        "version": 1,
+        "pmid": "39530534",
+        "doi": null,
+        "title": "Kao et al. — multicenter randomized Crohn’s disease trial",
+        "direction": "克罗恩病随机试验证据",
+        "reason": "用于对照后续随机试验的设计与结局定义。",
+        "url": "https://pubmed.ncbi.nlm.nih.gov/39530534/",
+        "tracking": false,
+        "tracking_reason": "核对后续综述如何引用这项随机试验。",
+        "created_at": "2026-12-11 16:53:49"
+      },
+      "other_topic_before_and_after": {
+        "topic_id": 2,
+        "version": 2,
+        "seeds": [
+          {
+            "id": 2,
+            "version": 2,
+            "pmid": null,
+            "doi": "10.5555/web-fixture",
+            "title": "Synthetic web seed",
+            "direction": "Synthetic",
+            "reason": "Registered on the original web form",
+            "url": "https://doi.org/10.5555/web-fixture",
+            "tracking": false,
+            "tracking_reason": "",
+            "created_at": "2026-12-11 16:53:49"
+          }
+        ]
+      },
+      "paths": [
+        "/?topic=1",
+        "/?topic=2",
+        "/?topic=1&arrival=citation"
+      ],
+      "preserved_relation": {
+        "run_id": 1,
+        "work_id": 1,
+        "decision": "included",
+        "seed_id": 3,
+        "source": "europepmc",
+        "direction": "forward"
+      },
+      "snapshot_before_registration": {
+        "rows": {
+          "run": 1,
+          "checkpoint": 0,
+          "citation_run": 0,
+          "citation_task": 0,
+          "citation_schedule": 1
+        },
+        "worker": {
+          "pubmed_interval": 0,
+          "tracking_interval": 0,
+          "offline": true
+        },
+        "persisted_citation_schedule": [
+          [
+            2,
+            86400,
+            1800086400.0
+          ]
+        ],
+        "sha256": "9bc4c6679c095ed95485af4b4c50236c44eb3915f12f2dea9012faba641e816f"
+      },
+      "snapshot_after_registration_and_retry": {
+        "rows": {
+          "run": 1,
+          "checkpoint": 0,
+          "citation_run": 0,
+          "citation_task": 0,
+          "citation_schedule": 1
+        },
+        "worker": {
+          "pubmed_interval": 0,
+          "tracking_interval": 0,
+          "offline": true
+        },
+        "persisted_citation_schedule": [
+          [
+            2,
+            86400,
+            1800086400.0
+          ]
+        ],
+        "sha256": "9bc4c6679c095ed95485af4b4c50236c44eb3915f12f2dea9012faba641e816f"
+      },
+      "snapshot_after_explicit_synthetic_collection_before_tracking": {
+        "rows": {
+          "run": 1,
+          "checkpoint": 0,
+          "citation_run": 1,
+          "citation_task": 8,
+          "citation_schedule": 1
+        },
+        "worker": {
+          "pubmed_interval": 0,
+          "tracking_interval": 0,
+          "offline": true
+        },
+        "persisted_citation_schedule": [
+          [
+            2,
+            86400,
+            1800086400.0
+          ]
+        ],
+        "sha256": "2b4d36a0cf987aecb70bc597f060291708e409a5b96839001228983aedab699b"
+      },
+      "snapshot_after_enable_and_registration_retry": {
+        "rows": {
+          "run": 1,
+          "checkpoint": 0,
+          "citation_run": 1,
+          "citation_task": 8,
+          "citation_schedule": 1
+        },
+        "worker": {
+          "pubmed_interval": 0,
+          "tracking_interval": 0,
+          "offline": true
+        },
+        "persisted_citation_schedule": [
+          [
+            2,
+            86400,
+            1800086400.0
+          ]
+        ],
+        "sha256": "2b4d36a0cf987aecb70bc597f060291708e409a5b96839001228983aedab699b"
+      },
+      "snapshot_after_disable_and_late_replays": {
+        "rows": {
+          "run": 1,
+          "checkpoint": 0,
+          "citation_run": 1,
+          "citation_task": 8,
+          "citation_schedule": 1
+        },
+        "worker": {
+          "pubmed_interval": 0,
+          "tracking_interval": 0,
+          "offline": true
+        },
+        "persisted_citation_schedule": [
+          [
+            2,
+            86400,
+            1800086400.0
+          ]
+        ],
+        "sha256": "2b4d36a0cf987aecb70bc597f060291708e409a5b96839001228983aedab699b"
+      }
+    }
+  }
+}

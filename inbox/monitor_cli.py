@@ -34,6 +34,7 @@ SOURCE_SCHEMA = object_schema({
 }, ["id", "kind", "name", "locator", "start", "expected_revision"])
 TOPIC_FIELDS = {field: STRING for field in FIELDS}
 TOPIC_ID = {"type": "integer", "minimum": 1}
+SEED_WRITE_FIELDS = {"topic_id": TOPIC_ID, "expected_version": TOPIC_ID, "request_key": STRING}
 TOOLS = [
     {"name": "topic_register", "description":
      "Owner only: register a topic with a stable request key; retry the same key and configuration safely.",
@@ -43,6 +44,21 @@ TOOLS = [
     {"name": "topic_revise", "description": "Owner only: replace configuration using the current revision.",
      "inputSchema": object_schema(dict(TOPIC_FIELDS, topic_id=TOPIC_ID, expected_version=TOPIC_ID),
                                   ["topic_id", "expected_version", *FIELDS])},
+    {"name": "topic_seed_register", "description":
+     "Owner only: register an untracked seed in the selected topic's current version. "
+     "Supply PMID or DOI and a stable request key; does not schedule collection.",
+     "inputSchema": object_schema(dict(SEED_WRITE_FIELDS, pmid=STRING, doi=STRING, title=STRING,
+                                      direction=STRING, reason=STRING, url=STRING),
+                                  [*SEED_WRITE_FIELDS, "title", "direction", "reason"])},
+    {"name": "topic_seed_read", "description":
+     "Owner only: read the selected topic's current version, seeds and tracking markers.",
+     "inputSchema": object_schema({"topic_id": TOPIC_ID}, ["topic_id"])},
+    {"name": "topic_seed_set_tracking", "description":
+     "Owner only: explicitly enable or disable a current seed's tracking marker, without scheduling collection. "
+     "Supply a new request key per decision and a tracking reason when enabling.",
+     "inputSchema": object_schema(dict(SEED_WRITE_FIELDS, seed_id=TOPIC_ID, tracking={"type": "boolean"},
+                                      tracking_reason=STRING),
+                                  [*SEED_WRITE_FIELDS, "seed_id", "tracking"])},
     {"name": "monitor_status", "description": "Read current and historical profiles, sources, and recent receipts.",
      "inputSchema": object_schema({}, [])},
     {"name": "monitor_save_profile", "description": "Save a profile revision and reevaluate observed content.",
@@ -79,8 +95,19 @@ def serve_mcp(monitor, reader=sys.stdin, writer=sys.stdout):
         scoped = monitor.store.for_topic(topic_id)
         return {"topic_id": topic_id, "version": scoped.save(locals(), expected_version=expected_version)}
 
+    def seed_register(topic_id, **arguments):
+        return monitor.store.for_topic(topic_id).register_seed(**arguments)
+
+    def seed_read(topic_id):
+        return monitor.store.for_topic(topic_id).read_topic_seeds()
+
+    def seed_set_tracking(topic_id, **arguments):
+        return monitor.store.for_topic(topic_id).change_seed_tracking(**arguments)
+
     handlers = {"topic_register": register, "topic_read": monitor.store.topic_configurations,
-                "topic_revise": revise,"monitor_status": monitor.status, "monitor_save_profile": monitor.save_profile,
+                "topic_revise": revise, "topic_seed_register": seed_register, "topic_seed_read": seed_read,
+                "topic_seed_set_tracking": seed_set_tracking,
+                "monitor_status": monitor.status, "monitor_save_profile": monitor.save_profile,
                 "monitor_save_source": monitor.save_source, "monitor_assessments": monitor.assessments}
     negotiated = False
     for line in reader:

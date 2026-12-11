@@ -24,6 +24,11 @@ TAGS = {
     "meta_analysis": "荟萃分析",
 }
 
+REVIEW_EN = r"(?:systematic|scoping|umbrella|narrative|literature) review"
+REVIEW_ZH = r"(?:系统评价|系统综述|范围综述|叙述性综述)"
+META_ANALYSIS_EN = r"meta[ -]?analy(?:sis|ses)"
+META_ANALYSIS_ZH = r"(?:荟萃分析|Meta分析)"
+
 TAG_PATTERNS = {
     "clinical": r"\b(?:clinical|patients?|human subjects?|humans|healthy volunteers?|cohort study|case series)\b|临床|患者|队列研究",
     "animal": (
@@ -36,16 +41,16 @@ TAG_PATTERNS = {
     "in_vitro": r"\b(?:in[ -]vitro|cell cultures?|cultured cells|cell lines?)\b|体外|细胞培养|细胞系",
     "organoid": r"\borganoids?\b|类器官",
     "rct": r"\brandomi[sz]ed(?:[ -]controlled)? (?:veterinary )?(?:clinical )?trials?\b|随机对照试验",
-    "meta_analysis": r"\bmeta[ -]?analy(?:sis|ses)\b|荟萃分析|Meta分析",
+    "meta_analysis": rf"\b{META_ANALYSIS_EN}\b|{META_ANALYSIS_ZH}",
 }
 
 TYPE_PATTERNS = {
     "standard": r"\b(?:international standard|technical standard|standard specification|ISO[/ -]\d+)\b|国际标准|国家标准|团体标准|技术标准",
     "consensus": (
         r"\b(?:consensus (?:statement|recommendations?|report)|expert consensus|(?:clinical|practice) guidelines?)\b"
-        r"|专家共识|临床指南|共识声明"
+        r"|专家共识|临床(?:实践)?指南|共识声明"
     ),
-    "synthesis": r"\b(?:systematic review|scoping review|umbrella review|narrative review|literature review|a review)\b|系统评价|系统综述|范围综述|叙述性综述",
+    "synthesis": rf"\b(?:{REVIEW_EN}|a review)\b|^review of\b|{REVIEW_ZH}",
     "resource": r"\b(?:a (?:curated |public |reference )?database|data repository|reference dataset|data resource)\b|数据库|数据资源",
     "model": r"\b(?:prediction model|predictive model|machine learning model|deep learning model|matching algorithm|novel algorithm)\b|预测模型|匹配算法|深度学习模型",
     "technology": r"\b(?:novel (?:method|assay|platform|technique)|engineering approach|functional (?:[\w-]+ ){0,3}platform)\b|新方法|新技术|工程化",
@@ -54,15 +59,25 @@ TYPE_PATTERNS = {
 }
 
 CLINICAL_POPULATION = (
-    r"\b(?:in|among) (?:adult |pediatric )?"
-    r"(?:patients?(?![ -]derived)|human (?:subjects?|participants?)|humans|people|healthy volunteers?"
-    r"|(?:(?:healthy|older|young) )?adults|children|women|men)\b"
-    r"|在(?:成人|儿童)?患者中"
+    r"\b(?:in|among) (?:\d+ )?(?:(?:healthy|older|young|adult|pediatric) )*"
+    r"(?:patients?(?![ -]derived)|human (?:subjects?|participants?)|humans|people|volunteers?"
+    r"|adults|children|adolescents|women|men)\b"
+    r"|在(?:(?:成人|儿童|老年)?患者|成人|儿童|老年人|健康志愿者)中"
 )
-CONSENSUS_EVIDENCE_BASIS = (
-    r"\b(?:based on|informed by|supported by|drawing on|underpinned by) (?:an? |the )?"
-    r"(?:systematic review|meta[ -]?analysis)\b|(?:基于|依据)(?:系统综述|系统评价|荟萃分析)"
+EVIDENCE_METHOD_EN = rf"(?:{REVIEW_EN}s?|{META_ANALYSIS_EN})\b"
+EVIDENCE_METHOD_ZH = rf"(?:{REVIEW_ZH}|{META_ANALYSIS_ZH})"
+EVIDENCE_LIST_EN = rf"{EVIDENCE_METHOD_EN}(?: (?:and|with) (?:an? |the )?{EVIDENCE_METHOD_EN})*"
+EVIDENCE_LIST_ZH = rf"{EVIDENCE_METHOD_ZH}(?:\s*(?:和|及|与|、)\s*{EVIDENCE_METHOD_ZH})*"
+REVIEW_BASIS = re.compile(
+    r"\b(?:based on|informed by|supported by|drawing on|underpinned by) "
+    rf"(?:evidence from )?(?:an? |the )?{EVIDENCE_LIST_EN}"
+    r"(?: (?:of|on) [^,:;()]+)?"
+    rf"|\b{EVIDENCE_LIST_EN}[ -]based\b"
+    rf"|(?:基于|依据|根据|参考|以|证据来自)\s*{EVIDENCE_LIST_ZH}\s*(?:为依据|为基础|的)?"
+    rf"|{EVIDENCE_LIST_ZH}\s*(?:基础上的|支持下的)",
+    re.IGNORECASE,
 )
+VETERINARY_PUBLICATION_TYPES = {"clinical trial, veterinary", "veterinary clinical trial"}
 SYNTHESIS_PUBLICATION_TYPES = {"review", "systematic review", "scoping review", "meta-analysis"}
 CONSENSUS_PUBLICATION_TYPES = {
     "guideline", "practice guideline", "consensus statement",
@@ -95,30 +110,35 @@ def infer(title, identity, publication_types=()):
         return "unclassified", ()
     title = re.sub(r"[‐‑–—]", "-", title or "")
     tags = {tag for tag, pattern in TAG_PATTERNS.items() if re.search(pattern, title, re.IGNORECASE)}
-    publication_types = {value.casefold() for value in publication_types}
+    publication_types = set(normalize_publication_types(publication_types))
     if "meta-analysis" in publication_types:
         tags.add("meta_analysis")
+    if "randomized controlled trial" in publication_types:
+        tags.add("rct")
+    veterinary = bool(publication_types & VETERINARY_PUBLICATION_TYPES)
+    if veterinary:
+        tags.add("animal")
     preclinical = tags.intersection(("animal", "in_vitro", "organoid"))
+    human_population = bool(re.search(CLINICAL_POPULATION, title, re.IGNORECASE))
     clinical_study = bool(re.search(TYPE_PATTERNS["clinical"], title, re.IGNORECASE))
-    if preclinical and not re.search(CLINICAL_POPULATION, title, re.IGNORECASE):
+    # Specific veterinary indexing outranks generic trial wording. For other
+    # records, an explicit human population can coexist with animal background.
+    if veterinary or (preclinical and not human_population):
         tags.discard("clinical")
         clinical_study = False
-    if "meta_analysis" in tags and not preclinical and re.search(
+    elif human_population:
+        tags.add("clinical")
+    elif "meta_analysis" in tags and re.search(
             r"\b(?:efficacy and safety|treatment outcomes?)\b|疗效和安全性", title, re.IGNORECASE):
         tags.add("clinical")
     labels = validate_tags(tags)
-    basis = re.search(CONSENSUS_EVIDENCE_BASIS, title, re.IGNORECASE)
-    if basis:
-        contribution = title[:basis.start()]
-        # A review may be evidence for the statement or the work being published.
-        if (re.search(TYPE_PATTERNS["consensus"], contribution, re.IGNORECASE)
-                and not re.search(f'{TYPE_PATTERNS["synthesis"]}|{TAG_PATTERNS["meta_analysis"]}',
-                                  contribution, re.IGNORECASE)):
-            return "consensus", labels
-    if "meta_analysis" in tags:
+    # Match the publication's contribution outside clauses that cite a review
+    # as its evidence. A review of guidelines still has its own review cue.
+    contribution = REVIEW_BASIS.sub(" ", title)
+    if re.search(TAG_PATTERNS["meta_analysis"], contribution, re.IGNORECASE):
         return "synthesis", labels
     for kind in ("synthesis", "standard", "consensus"):
-        if re.search(TYPE_PATTERNS[kind], title, re.IGNORECASE):
+        if re.search(TYPE_PATTERNS[kind], contribution, re.IGNORECASE):
             return kind, labels
     if publication_types & CONSENSUS_PUBLICATION_TYPES:
         return "consensus", labels

@@ -53,3 +53,14 @@ PY
 - 仅以同课题当前检索版本、PMID 快照与归档发现一致的已完成窗口连续覆盖证明无命中。任一版本完全落在报告内的可核实阳性路径均可证明重合。跨界滚动窗内命中日期不明，单列待核。unchecked、failed、partial、zero、complete 分别表示未检查、失败、部分或证据不足、完整零命中、完整有命中。原始尝试保留供复查。
 - journal_only 表示同期仅期刊命中。exclusive 进一步限期刊首次、无历史入题且证据充分，衡量相对主题检索的增量，不推断因果。exclusive_included 为其中当前已收录集合。未覆盖整个报告窗口时，只认已证实的重合，无法证明独有的书目留待核查。
 - cutoff_utc 为读取时刻。reviewed 计曾复核的书目，retained 按现有推荐规则重算。selected 为已选入，selected_pending 为其中仍待筛者。included 只认所选课题当前无冲突收录。人工状态均为读取时快照，撤销会改变复跑结果。相同库重读仅时间戳变化。
+
+## 复查与历史入题回执
+
+- 同窗复查抓取失败或缺失 discovery 行时，按权威 PMID 将检索快照关联到书目。此轮的 `verified=false`，不能补足覆盖。即使另一轮已完整覆盖，受影响书目仍待核，除非已有可核实的同期重合。检索状态 zero 只表示已核实轮次零命中，须结合待核集合读取。
+- 合成复查命中 Z（PMID 900000003）后模拟上述两种故障。右刊与合计均为 `unattributed=[3]`、`included=[3]`、`exclusive=[]`、`exclusive_included=[]`。Y 仍属同期重合，X 仍属历史重复。
+- `papers[].intake_receipts` 列出本课题最早入题的并列依据。search 用 run_id，citation 用 run_id、seed_id、source、direction，selection 用 topic_id 与 work_id 查选入记录。时间不明时不推断首次依据。
+- `topic_runs` 包含相交窗口的检索轮次和首次入题的检索轮次。只有相交轮次进入 `search.attempts`。将 Z 的 A 课题首次检索提前到 5 月 1 日，5 月 2 日再选入，得到 `historical=[3]`、`overlap=[2]`。Z 的入题回执如下。
+
+```json
+{"topic_id":1,"work_id":3,"kind":"search","run_id":3,"observed":"2026-05-01 12:00:00","day":"2026-05-01"}
+```

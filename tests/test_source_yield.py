@@ -85,6 +85,57 @@ class YieldTest(unittest.TestCase):
         self.assertEqual([h["run_id"] for h in report["papers"][0]["hits"]], [3, 4])
         self.assertEqual(report["papers"][0]["earliest"]["run_id"], 1)
         self.assertEqual(report["papers"][1]["topic_runs"], [1])
+        self.assertEqual(report["papers"][2]["intake_receipts"][0]["kind"], "selection")
+
+    def assert_uncertain_retry(self, run):
+        report = self.report()
+        self.assertEqual(report["total"]["sets"]["overlap"], [2])
+        for group in (report["total"], report["sources"]["right"]):
+            self.assertEqual(group["sets"]["included"], [3])
+            self.assertEqual(group["sets"]["unattributed"], [3])
+            self.assertEqual(group["sets"]["journal_only"], [1])
+            self.assertEqual(group["sets"]["exclusive"], [])
+            self.assertEqual(group["sets"]["exclusive_included"], [])
+        self.assertEqual(report["papers"][2]["topic_runs"], [run])
+        retry = report["search"]["attempts"][-1]
+        self.assertEqual(retry["id"], run)
+        self.assertFalse(retry["verified"])
+        self.assertEqual(retry["work_ids"], [3])
+
+    def test_failed_retry_snapshot(self):
+        self.search(self.b, "z", "900000003")
+        self.assertEqual(self.report()["total"]["sets"]["exclusive"], [3])
+        run = self.a.enqueue("backfill")
+        self.a.claim(topic_id=1)
+        self.a.snapshot(run, ["900000003"], "synthetic")
+        self.a.fail(run, "summary unavailable")
+        self.assert_uncertain_retry(run)
+
+    def test_retry_missing_discovery(self):
+        self.search(self.a, "z", "900000003")
+        self.assertEqual(self.report()["total"]["sets"]["overlap"], [2, 3])
+        with self.a.connection(write=True) as db:
+            db.execute("DELETE FROM discovery WHERE run_id=3")
+        self.assert_uncertain_retry(3)
+
+    def test_prior_search_intake(self):
+        self.a.save(dict(DEMO, name="Earlier", start=START, end=START))
+        self.search(self.a, "z", "900000003")
+        with self.a.connection(write=True) as db:
+            db.execute("UPDATE run SET finished_at=? WHERE id=3", (START + " 12:00:00",))
+        self.a.save(dict(DEMO, name="Current", start=NEXT, end=NEXT))
+        self.search(self.a)
+        report = self.report()
+        self.assertEqual(report["total"]["sets"]["historical"], [3])
+        self.assertEqual(report["total"]["sets"]["overlap"], [2])
+        self.assertEqual([a["id"] for a in report["search"]["attempts"]], [1, 4])
+        z = report["papers"][2]
+        self.assertEqual(z["topic_runs"], [3])
+        self.assertEqual(z["intake_receipts"], [dict(topic_id=1, work_id=3, kind="search",
+            run_id=3, observed=START + " 12:00:00", day=START)])
+        b = source_yield(self.b, NEXT, AFTER, 1)
+        self.assertEqual(b["papers"][2]["topic_runs"], [])
+        self.assertEqual(b["papers"][2]["intake_receipts"][0]["kind"], "selection")
 
     def test_scope_and_reversal(self):
         b = source_yield(self.b, NEXT, AFTER, 1)

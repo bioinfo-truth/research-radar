@@ -7,7 +7,7 @@ from collections import defaultdict
 from .monitor import DAY, REVIEW_ACTIONS, _review_state
 from .monitor_sources import utc_day
 from .monitor_windows import _coverage, _hits
-from .store import Store, TOPIC_OBSERVATIONS
+from .store import Store, TOPIC_OBSERVATIONS, TOPIC_OBSERVATION_ROWS
 
 
 def _status(attempts, complete, hits):
@@ -31,8 +31,6 @@ def _topic_windows(db, topic, start, end):
                           (topic["topic_id"], end, start)):
         receipt = {k: run[k] for k in ("id", "version", "kind", "start", "end", "state")}
         attempts.append(receipt)
-        if run["state"] != "complete":
-            continue
         papers = dict(db.execute("""SELECT d.work_id,i.value FROM discovery d
             LEFT JOIN identifier i ON i.work_id=d.work_id AND i.kind='pmid'
             WHERE d.run_id=? ORDER BY d.work_id""", (run["id"],)))
@@ -40,19 +38,28 @@ def _topic_windows(db, topic, start, end):
             ids = json.loads(run["pmids"] or "null")
         except json.JSONDecodeError:
             ids = None
-        valid = (isinstance(ids, list) and len(ids) == len(papers)
+        valid = (run["state"] == "complete" and isinstance(ids, list) and len(ids) == len(papers)
                  and all(isinstance(i, str) and i.isdigit() for i in ids)
                  and set(ids) == set(papers.values()) and bool(run["finished_at"])
                  and run["next_offset"] == len(ids))
         contained = start <= run["start"] and run["end"] <= end
-        receipt.update(verified=valid, contained=contained, work_ids=list(papers))
+        # A snapshot can survive a failed fetch or a lost discovery row.
+        # Positive evidence blocks exclusivity even when it cannot prove overlap.
+        works = set(papers)
+        if not valid and isinstance(ids, list):
+            works.update(row[0] for row in db.execute("""
+                SELECT i.work_id FROM json_each(?) j JOIN identifier i
+                ON i.kind='pmid' AND i.value=j.value WHERE j.type='text'
+            """, (run["pmids"],)))
+        receipt.update(verified=valid, contained=contained, work_ids=sorted(works))
         if valid and run["version"] == topic["version"] and run["start"] <= cursor:
             cursor = max(cursor, run["end"])
-        for work in papers:
+        for work in works:
             paths[work].append(receipt)
     complete = cursor >= end
+    hits = any(a["verified"] and a["work_ids"] for a in attempts)
     return dict(version=topic["version"], attempts=attempts, complete=complete,
-                status=_status(attempts, complete, paths)), paths
+                status=_status(attempts, complete, hits)), paths
 
 
 def _journals(db, start, end, profile):
@@ -100,13 +107,22 @@ def _snapshot(db, topic_id):
     for event in db.execute("""SELECT recommendation_id,id,action FROM discovery_action
             WHERE topic_id IS NULL OR topic_id=? ORDER BY id""", (topic_id,)):
         actions[event["recommendation_id"]].append(dict(event))
-    return {row["work_id"]: dict(row, actions=actions[row["rec_id"]]) for row in db.execute(f"""
+    intake = defaultdict(list)
+    for event in db.execute(f"""
+        SELECT e.*,date(e.observed) AS day FROM ({TOPIC_OBSERVATION_ROWS}) e
+        JOIN ({TOPIC_OBSERVATIONS}) first USING(topic_id,work_id,observed)
+        JOIN topic_work tw USING(topic_id,work_id)
+        WHERE e.topic_id=? AND NOT tw.observation_unknown
+        ORDER BY e.work_id,e.kind,e.run_id,e.seed_id,e.source,e.direction
+    """, (topic_id,)):
+        intake[event["work_id"]].append({k: v for k, v in dict(event).items() if v is not None})
+    return {row["work_id"]: dict(row, actions=actions[row["rec_id"]],
+                                 intake_receipts=intake[row["work_id"]]) for row in db.execute("""
         SELECT rec.id AS rec_id,rec.work_id,w.identity,w.reader_merge_review,tw.decision,tw.reading_conflict,
-               tw.observation_unknown,date(obs.observed) AS intake_day,sel.selected_at,
+               tw.observation_unknown,sel.selected_at,
                (SELECT max(id) FROM reading_event e WHERE e.topic_id=? AND e.work_id=w.id) AS reading_event
         FROM discovery_recommendation rec JOIN work w ON w.id=rec.work_id
         LEFT JOIN topic_work tw ON tw.work_id=w.id AND tw.topic_id=?
-        LEFT JOIN ({TOPIC_OBSERVATIONS}) obs ON obs.topic_id=tw.topic_id AND obs.work_id=w.id
         LEFT JOIN topic_selection sel ON sel.work_id=w.id AND sel.topic_id=?
         """, (topic_id, topic_id, topic_id))}
 
@@ -191,12 +207,18 @@ def _report(store, start, end, profile):
         rows = []
         for work, hits in sorted(papers.items()):
             state = states[work]
+            receipts = state["intake_receipts"]
+            state["intake_day"] = receipts[0]["day"] if receipts else None
             first = earliest[work]
             metrics, reasons = _attribution(state, hits, first, first_gap, sources, search,
                                             paths[work], start, end)
             _decisions(state, metrics)
+            runs = [r["id"] for r in paths[work]]
+            for receipt in receipts:
+                if receipt["kind"] == "search" and receipt["run_id"] not in runs:
+                    runs.append(receipt["run_id"])
             rows.append(dict(state, hits=hits, earliest=first, metrics=metrics,
-                             reasons=reasons, topic_runs=[r["id"] for r in paths[work]]))
+                             reasons=reasons, topic_runs=runs))
         for source_id, source in sources.items():
             subset = [r for r in rows if any(h["source_id"] == source_id for h in r["hits"])]
             source.update(_summary(subset, [h for h in unresolved if h["source_id"] == source_id]))

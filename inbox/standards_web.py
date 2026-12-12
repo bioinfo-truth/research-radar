@@ -22,6 +22,9 @@ PUBLISHERS = "国家市场监督管理总局、国家标准化管理委员会"
 PUBLISHED_AND_EFFECTIVE = "2022-10-12"
 CHECKED = "2026-12-11"
 OFFICIAL = "https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=FE0C66561094B162C613B00CC233FB94"
+BSI_NUMBER = "BS ISO 19344:2015"
+BSI_STATUS = "Current"
+BSI_OFFICIAL = "https://knowledge.bsigroup.com/products/milk-and-milk-products-starter-cultures-probiotics-and-fermented-products-quantification-of-lactic-acid-bacteria-by-flow-cytometry"
 PLAN = "20213264-T-469"
 PLAN_SOURCE = "https://std.samr.gov.cn/gb/search/gbDetailed?mode=plan&id=YQeTonu%2FIAA%3D"
 
@@ -115,11 +118,10 @@ DEFAULT_CATALOG = StandardsCatalog((
         plan=f"{PLAN}（已发布为 {NUMBER}）", plan_source=PLAN_SOURCE,
     ),
     StandardRecord(
-        PROBIOTICS_DETAIL_PATH, PROBIOTICS_PATH, "BS ISO 19344:2015",
+        PROBIOTICS_DETAIL_PATH, PROBIOTICS_PATH, BSI_NUMBER,
         "乳及乳制品中的乳酸菌流式计数", "published", "英国标准协会（BSI）", "2015-12-31",
-        "https://knowledge.bsigroup.com/products/milk-and-milk-products-starter-cultures-probiotics-and-fermented-products-quantification-of-lactic-acid-bacteria-by-flow-cytometry",
-        "BSI 官方目录 · BS ISO 19344:2015",
-        effectiveness="现行（Current，指英国版 BS ISO 19344:2015）", category="标准",
+        BSI_OFFICIAL, f"BSI 官方目录 · {BSI_NUMBER}",
+        effectiveness=f"现行（{BSI_STATUS}，指英国版 {BSI_NUMBER}）", category="标准",
         scope="乳及乳制品中的发酵剂、益生菌和发酵产品，采用流式细胞术定量乳酸菌；非所有菌群样品的通用计数依据。",
         adoption="ISO 19344:2015（未独立核对国际版状态）",
     ),
@@ -242,9 +244,14 @@ def matches_version(paper):
 
 
 def directory_review(record, review):
-    if record.path != DETAIL_PATH or record.official != OFFICIAL:
+    from .standards_review import SOURCES, source_id_for_detail
+
+    source_id = source_id_for_detail(record.path)
+    if source_id is None or SOURCES[source_id].url != record.official:
         return ""
-    from .standards_review import FIELDS
+    source = SOURCES[source_id]
+    if review and review["source_id"] != source_id:
+        review = None
 
     labels = {"running": "检查中（若中断可重新检查）", "baseline": "成功 · 建立基线",
               "unchanged": "成功 · 与正式记录一致", "changed": "成功 · 发现待复核差异",
@@ -269,19 +276,20 @@ def directory_review(record, review):
     success = review["last_success"] if review else None
     match = review["last_match"] if review else None
     changes = review["changes"] if review else []
-    evidence = f'<a href="{escape(OFFICIAL)}">发布方公开目录</a>'
+    evidence = f'<a href="{escape(source.url)}">发布方公开目录</a>'
     warning = ('<p><strong>隔离回放（测试输入）</strong>：以下回执不代表实时官方状态。</p>'
                if latest and latest["mode"] == "replay" else "")
     observed = ""
     if success:
         fields = "".join(f"<dt>{label}</dt><dd>{escape(success['observed'][key])}</dd>"
-                         for key, label in FIELDS.items())
+                         for key, label in source.fields.items())
         observed = f'<h3>最近成功观察的元数据（非正式目录修订）</h3><dl class="standard-fields">{fields}</dl>'
     items = []
     for change in changes:
         differences = "".join(f"<li>{label}：前值 {escape(change['previous'][key])} → "
                               f"观察值 {escape(change['observed'][key])}</li>"
-                              for key, label in FIELDS.items() if change["previous"][key] != change["observed"][key])
+                              for key, label in source.fields.items()
+                              if change["previous"][key] != change["observed"][key])
         active = success and success["change_id"] == change["id"]
         items.append(f"<li><strong>待复核 #{change['id']}</strong>"
                      f" · {'最近成功仍观察到此差异' if active else '历史观察差异'}"

@@ -8,7 +8,7 @@ from pathlib import Path
 
 from .monitor import INTERESTS, KINDS, Monitor
 from .store import FIELDS, Store
-from .standards_review import SOURCE_ID
+from .standards_review import SOURCES as STANDARD_SOURCES
 
 PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 STRING = {"type": "string"}
@@ -164,7 +164,7 @@ def main():
     commands.add_parser("mcp")
     commands.add_parser("status")
     standard = commands.add_parser("standard-check", help="check a registered publisher directory snapshot")
-    standard.add_argument("--source", required=True, choices=(SOURCE_ID,))
+    standard.add_argument("--source", required=True, choices=tuple(STANDARD_SOURCES))
     run = commands.add_parser("check")
     selection = run.add_mutually_exclusive_group(required=True)
     selection.add_argument("--source")

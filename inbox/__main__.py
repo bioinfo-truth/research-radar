@@ -18,8 +18,8 @@ from .demo import DEMO
 from .monitor import Monitor
 from .monitor_web import journal_window_page, monitoring_page, recommendations_page, zotero_page
 from .pubmed import PubMed
-from .standards_web import DEFAULT_CATALOG, DETAIL_PATH, FILTER_STATES, standards_page
-from .standards_review import review_status
+from .standards_review import review_status, source_id_for_detail
+from .standards_web import DEFAULT_CATALOG, FILTER_STATES, standards_page
 from .store import CitationRunUnavailable, Store, TRACKING_INTERVAL
 from .triage_model import LocalModel
 from .web import ARRIVALS, FILTERS, catalog, catalog_url, inbox_url, page
@@ -223,9 +223,10 @@ class Handler(BaseHTTPRequestHandler):
                                        arrival=arrival_filter(params.get("arrival", ["all"])[0]),
                                        **classification)
             review = None
-            if url.path == DETAIL_PATH:
+            source_id = source_id_for_detail(url.path)
+            if source_id is not None:
                 with self.server.store.connection() as db:
-                    review = review_status(db)
+                    review = review_status(db, source_id)
             self.send_content(standards_page(url.path, catalog=self.server.standards_catalog,
                                              status=status[0], return_url=return_url, review=review).encode(),
                               "text/html; charset=utf-8")

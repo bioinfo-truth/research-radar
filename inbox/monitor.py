@@ -15,7 +15,7 @@ from .monitor_schema import (
 from .monitor_sources import ISSN, SOURCE_ID, journal_window, text_field, utc_day, wechat_window
 from .read_scope import NEXT_PUBLICATION_ORDER
 from .store import topic_ids, normalize_doi
-from .standards_review import check as check_standard, review_status
+from .standards_review import SOURCES as STANDARD_SOURCES, check as check_standard, review_status
 
 KINDS = ("journal", "wechat")
 DAY = timedelta(days=1)
@@ -415,7 +415,7 @@ class Monitor:
                 "SELECT * FROM monitor_run WHERE source_id=? ORDER BY id DESC LIMIT 12", (source["id"],))]
             sources.append(dict(source, runs=runs))
         return {"profile": profiles[0] if profiles else None, "profile_history": profiles[1:], "sources": sources,
-                "standard_sources": [review_status(db)]}
+                "standard_sources": [review_status(db, source_id) for source_id in STANDARD_SOURCES]}
 
     def assessments(self, *, version=None, before_id=None, excluded_only=False):
         for value in (version, before_id):

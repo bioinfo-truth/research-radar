@@ -27,6 +27,8 @@ python3 -m unittest -v \
 test -f inbox/__main__.py && python3 -m unittest discover -v && python3 -m unittest discover -s research/m0/collection -v && git diff --check
 ```
 
+首次全量门禁有 1 项失败。在未修改的 #95 基线归档上单跑 `inbox.test_read_scope.ReadScopeTest.test_pubmed_receipt_and_reader_first_intake_use_same_verified_history`，凌晨复现同一失败。该样例把首轮设为当天 04:05:06 UTC，后续引文轮次沿用执行时钟，凌晨运行导致后续轮次时间反而更早。本轮将后续合成回执固定在首轮后一秒，原断言保留。
+
 在浏览器点验同一固定样例时，运行下列命令并打开打印的本机入口。退出进程会清理临时库。
 
 ```bash

@@ -6,7 +6,7 @@
 
 | 当前次序 | 研究者可以做什么 | 如何决定下一步 |
 | --- | --- | --- |
-| 隔离验收通过，待上线 · [肠菌检测标准发布方复查 #103](https://github.com/bioinfo-truth/research-radar/issues/103) | 从肠菌检测方向查看 PD CEN/TS 17626:2021 最近一次目录复查及待核变化。 | 真实目录连续两次返回 Current。独立复跑 12 项专项测试全部通过，覆盖变化去重、失败回看和三个方向的入口。[合并版本 #105](https://github.com/bioinfo-truth/research-radar/pull/105)。 |
+| 已上线 · [肠菌检测标准发布方复查 #103](https://github.com/bioinfo-truth/research-radar/issues/103) | 从肠菌检测方向查看 PD CEN/TS 17626:2021 最近一次目录复查及待核变化。 | 真实目录连续两次返回 Current。独立复跑 12 项专项测试全部通过，覆盖变化去重、失败回看和三个方向的入口。从原端口手动复查已建立正式基线，两份正文与课题决定对账通过。[上线回执](https://github.com/bioinfo-truth/research-radar/issues/103#issuecomment-7644374986)。 |
 | 待重新启动 · [M7 预生产恢复与告警演练 #102](https://github.com/bioinfo-truth/research-radar/issues/102) | 维护者能查到收件箱发生故障后多久可恢复，以及恢复数据覆盖到哪个时间点。 | 来源队列在启动前取消，演练待运行。验收仍须在隔离服务复核告警、升级、恢复、双课题决定和共享书目，报告实测恢复时间与数据损失窗口，交操作员复核门限。[派发回执](https://github.com/bioinfo-truth/research-radar/issues/102#issuecomment-7644119547)。 |
 | 已上线 · [登记新的监测课题 #68](https://github.com/bioinfo-truth/research-radar/issues/68) | 由负责人智能体登记或修订课题，从收件箱选择新课题并发起首次回溯，此后自动增量。 | 第三课题登记重放、配置版本、采集与初筛轮转、共享书目、读者范围及旧库升级已验证。已随统一版本上线。[验收回执](https://github.com/bioinfo-truth/research-radar/issues/68#issuecomment-7624405554) |
 | 已上线 · [单课题分析交付 #64](https://github.com/bioinfo-truth/research-radar/issues/64) | 从「已收录文献分析」按文献类型或发现来源汇总，点击编号回查课题内的文献与发现轮次。 | 两种汇总、课题权限、超时续跑和重复交付均已在隔离库复验，七项专项测试通过。已随统一版本上线。[验收回执](https://github.com/bioinfo-truth/research-radar/issues/64#issuecomment-7621997770) · [合并版本 #66](https://github.com/bioinfo-truth/research-radar/pull/66) |
@@ -33,6 +33,8 @@
 开发事项写清本轮用户动作、可复验结果与接续位置。会误改正式书目、人工决定、共享全文或使当前试用路径无法完成的问题，在本轮修复。仅影响开发期旧库或罕见输入，且可安全显示未知的问题，登记到原事项的后续清单。复审覆盖本次变更及受影响路径，已有结果可追溯时直接复用。
 
 每轮分别记录已合并、已在隔离环境验收、已在常驻入口上线。以真实试用结果决定下一轮优先级。尚无人试用时如实记录。常驻切换沿用已有部署授权、备份和回退安排。
+
+2026-12-12，菌群移植与炎症性肠病课题采用版本 3 检索式。补入两个移植短语后，原窗口采回 63 篇，新增此前漏检的一篇，已有决定全部保留。增量检查 17 篇，净新增 0，水位恢复至 12 月 12 日。[补采回执](https://github.com/bioinfo-truth/research-radar/issues/13#issuecomment-7644378653)
 
 ## 单主题收件箱的试用目标与验收
 

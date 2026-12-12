@@ -140,6 +140,77 @@ class RunStatusTest(unittest.TestCase):
             self.assertEqual((row["status"], row["latest_attempt"]["id"], row["last_success"]["id"]),
                              ("partial", first, second))
 
+    def check_single_source_retry(self, kind, *, same_second=False):
+        client = self.citation_client()
+        tick = NOW.timestamp() - 3600
+        if kind == "tracking":
+            self.store.schedule_tracking(600, now=tick)
+        for i, source in enumerate(("openalex", "europepmc"), 1):
+            client.failures.clear()
+            for direction in ("forward", "backward"):
+                client.failures[source, "900000101", direction] = CitationError(SECRET, "http")
+            if kind == "tracking":
+                self.store.schedule_tracking(600, now=tick + i * 600)
+            else:
+                self.store.enqueue_citation()
+            collect_citations(self.store, client, self.store.claim_citation())
+            with self.store.connection(write=True) as db:
+                minute = 10 if same_second else i * 10
+                db.execute("UPDATE citation_task SET finished_at=? WHERE run_id=?",
+                           (f"2026-12-12 23:{minute}:00", i))
+
+        before = task(self.report(), kind, "europepmc")
+        self.assertEqual((before["status"], before["latest_attempt"]["id"], before["last_success"]["id"]),
+                         ("failed", 2, 1))
+        self.assertEqual(before["last_success"]["finished_at"], "2026-12-12T23:10:00+00:00")
+        self.store.retry_citation(1)
+        queued = self.report()
+        self.assertEqual(task(queued, kind, "openalex")["status"], "queued")
+        self.assertEqual(task(queued, kind, "europepmc"), before)
+        client.calls.clear()
+        client.failures.clear()
+        collect_citations(self.store, client, self.store.claim_citation())
+        self.assertEqual({call[0] for call in client.calls}, {"openalex"})
+        with self.store.connection(write=True) as db:
+            stamp = "2026-12-12 23:10:00" if same_second else "2026-12-12 23:30:00"
+            db.execute("UPDATE citation_task SET finished_at=? WHERE run_id=1 AND source='openalex'", (stamp,))
+        report = self.report()
+        for name in (kind, "citation"):
+            self.assertEqual(task(report, name, "europepmc"), dict(before, task=name))
+            recovered = task(report, name, "openalex")
+            self.assertEqual((recovered["status"], recovered["latest_attempt"]["id"]), ("success", 1))
+            self.assertEqual(recovered["last_success"]["finished_at"], stamp.replace(" ", "T") + "+00:00")
+
+    def test_manual_retry_with_same_second_source_completions(self):
+        self.check_single_source_retry("manual", same_second=True)
+
+    def test_tracking_retry_preserves_other_source_failure(self):
+        self.check_single_source_retry("tracking")
+
+    def test_legacy_source_history_without_finished_order(self):
+        self.check_single_source_retry("manual")
+        with self.store.connection(write=True) as db:
+            # Keep dependent views valid while hiding the column from the reader.
+            db.execute("ALTER TABLE citation_task RENAME COLUMN finished_order TO unused_order")
+        report = self.report()
+        failed = task(report, "manual", "europepmc")
+        self.assertEqual((failed["status"], failed["latest_attempt"]["id"], failed["last_success"]["id"]),
+                         ("failed", 2, 1))
+        self.assertEqual(task(report, "manual", "openalex")["latest_attempt"]["id"], 1)
+
+    def test_missing_source_in_newer_round_at_same_second(self):
+        client = self.citation_client()
+        first = self.manual(client)
+        second = self.manual(client)
+        with self.store.connection(write=True) as db:
+            db.execute("UPDATE citation_run SET created_at='2026-12-12 23:10:00'")
+            db.execute("UPDATE citation_task SET finished_at='2026-12-12 23:10:00'")
+            db.execute("DELETE FROM citation_task WHERE run_id=? AND source='openalex'", (second,))
+        row = task(self.report(), "manual", "openalex")
+        self.assertEqual((row["status"], row["latest_attempt"]["id"], row["last_success"]["id"]),
+                         ("unknown", second, first))
+        self.assertNotIn("finished_at", row["latest_attempt"])
+
     def test_missing_direction_and_missing_table(self):
         client = self.citation_client()
         first = self.manual(client)

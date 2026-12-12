@@ -90,38 +90,74 @@ def round_rows(db, topic, table, scope):
     return sorted(rows, key=activity, reverse=True)
 
 
+def completion_key(task):
+    # SQLite timestamps can tie within a second. Older tables lack finished_order.
+    stamp = task["finished_at"]
+    return (utc(stamp) if stamp else datetime.min.replace(tzinfo=UTC), task["finished_order"] or 0)
+
+
 def source_receipt(run, tasks, expected):
-    states = list(tasks.values())
+    states = [task["state"] for task in tasks.values()]
+    active = run["state"] in ("queued", "running") and any(s in ("queued", "running") for s in states)
     complete = sum(state in FULL for state in states)
     reason = None
     if not expected or tasks.keys() != expected:
         state, reason = "unknown", "missing_evidence"
     elif complete == len(states):
         state = "complete"
-    elif run["state"] in ("queued", "running"):
+    elif active:
         state = run["state"]
     else:
         state = "failed" if all(s == "failed" for s in states) else "partial"
         reason = next((s for s in ("failed", "truncated", "incomplete") if s in states), "unknown")
-    item = receipt(dict(run, state=state, error=None), citation=True)
+    # A retry only requeues failed tasks. Other sources keep their own completion
+    # time, even while the containing round is active again.
+    finished = [task for task in tasks.values() if task["state"] not in ("queued", "running")]
+    last = max(finished, key=completion_key, default=None) if not active else None
+    item = receipt(dict(run, state=state, error=None, finished_at=last["finished_at"] if last else None),
+                   citation=True)
+    # Keep the database-wide sequence internal. Without task timing use the
+    # original creation time, which a retry cannot change.
+    stamp, order = completion_key(last) if last else (datetime.min.replace(tzinfo=UTC), 0)
+    if not item.get("finished_at") and item.get("created_at"):
+        stamp = utc(item["created_at"])
+    key = (active, stamp, order, item["id"])
     # Round-wide totals cannot be attributed to one provider.
     item.pop("new_count", None)
     item.pop("candidates", None)
     item.update(tasks=len(states), completed=complete, expected=len(expected))
     if reason:
         item["reason"] = reason
-    return item
+    return key, item
+
+
+def source_attempts(entries):
+    # A missing source has no completion sequence. Compare its original slot
+    # with the latest observed attempt by time and ID, without inventing an order.
+    def slot(entry):
+        (active, stamp, _, run_id), _item = entry
+        return active, stamp, run_id
+
+    observed = [entry for entry in entries if entry[1]["tasks"]]
+    observed.sort(key=lambda entry: entry[0], reverse=True)
+    missing = max((entry for entry in entries if not entry[1]["tasks"]), key=slot, default=None)
+    if missing and (not observed or slot(missing) > slot(observed[0])):
+        observed.insert(0, missing)
+    return [item for _, item in observed]
 
 
 def citation_summaries(db, topic, scope):
     rounds = round_rows(db, topic, "citation_run", scope)
     grouped = defaultdict(lambda: defaultdict(dict))
     try:
+        columns = table_columns(db, "citation_task")
+        timing = ", ".join(f"c.{col}" if col in columns else f"NULL AS {col}"
+                           for col in ("finished_at", "finished_order"))
         for row in db.execute(f"""
-                SELECT c.run_id,c.source,c.seed_id,c.direction,c.state
+                SELECT c.run_id,c.source,c.seed_id,c.direction,c.state,{timing}
                 FROM citation_task c JOIN citation_run r ON r.id=c.run_id
                 JOIN topic t ON t.version=r.version WHERE {scope}""", (topic,)):
-            grouped[row["run_id"]][row["source"]][row["seed_id"], row["direction"]] = row["state"]
+            grouped[row["run_id"]][row["source"]][row["seed_id"], row["direction"]] = row
     except UNAVAILABLE:
         grouped.clear()
 
@@ -134,13 +170,17 @@ def citation_summaries(db, topic, scope):
         expected = {(seed, direction) for seed in seeds for direction in directions}
         items = {source: source_receipt(run, sources[source], expected) for source in SOURCES}
         total = receipt(run, citation=True)
-        if total["state"] == "complete" and any(item["state"] != "complete" for item in items.values()):
+        if total["state"] == "complete" and any(item["state"] != "complete" for _, item in items.values()):
             total.update(state="unknown", reason="missing_evidence")
-        items["all"] = total
         kind = "tracking" if run.get("scheduled_at") else "manual"
-        for source, item in items.items():
-            histories["citation", source].append(item)
-            histories[kind, source].append(item)
+        for name in ("citation", kind):
+            histories[name, "all"].append(total)
+            for source, entry in items.items():
+                histories[name, source].append(entry)
+
+    for (name, source), entries in histories.items():
+        if source != "all":
+            histories[name, source] = source_attempts(entries)
 
     has_schedule = "scheduled_at" in table_columns(db, "citation_run")
     return {(kind, source): summary(kind, source, histories[kind, source]

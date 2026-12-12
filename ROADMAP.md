@@ -6,6 +6,7 @@
 
 | 当前次序 | 研究者可以做什么 | 如何决定下一步 |
 | --- | --- | --- |
+| 已派发 · [课题页显示实际引文跟踪状态 #120](https://github.com/bioinfo-truth/research-radar/issues/120) | 负责人能分别看到当前课题跟踪哪篇、上次结果与下次复查时间。 | 12 月 12 日，首课题页面可查 41 篇基线，但将已启用的单篇外部调度显示为暂停。需验证此课题与未启用课题的页面，以及调度停用后的提示。 |
 | 已上线 · [三个标准方向统一复查 #109](https://github.com/bioinfo-truth/research-radar/issues/109) | 一次维护运行可分别查看三个方向的目录复查结果。 | 隔离 n8n 实取三项均成功；单源超时和重复变化回放通过。独立专项 8 项通过。[合并版本 #113](https://github.com/bioinfo-truth/research-radar/pull/113)。12 月 12 日正式复查三个目录均与登记相符。每周一香港时间 09:00 自动复查，首次排期为 12 月 14 日。变更登记供人工复核。[正式回执](https://github.com/bioinfo-truth/research-radar/issues/109#issuecomment-7645271685)。 |
 | 已上线 · [可恢复备份时效 #110](https://github.com/bioinfo-truth/research-radar/issues/110) | 维护者能判断最近可恢复快照是否在 24 小时窗口内。 | [合并版本 #115](https://github.com/bioinfo-truth/research-radar/pull/115) 八项专项独立复验通过，覆盖过期、缺失、损坏回退及双课题恢复对账。网络存储首份正式快照已独立恢复并对账通过。每 8 小时备份，每小时检查，12 月 19 日评估首周占用。[正式回执](https://github.com/bioinfo-truth/research-radar/issues/110#issuecomment-7645374786)。 |
 | 已上线 · [肠菌检测标准发布方复查 #103](https://github.com/bioinfo-truth/research-radar/issues/103) | 从肠菌检测方向查看 PD CEN/TS 17626:2021 最近一次目录复查及待核变化。 | 真实目录连续两次返回 Current。独立复跑 12 项专项测试全部通过，覆盖变化去重、失败回看和三个方向的入口。从原端口手动复查已建立正式基线，两份正文与课题决定对账通过。[上线回执](https://github.com/bioinfo-truth/research-radar/issues/103#issuecomment-7644374986)。 |

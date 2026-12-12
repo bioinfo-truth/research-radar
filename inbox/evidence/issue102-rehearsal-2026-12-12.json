@@ -1,0 +1,112 @@
+{
+  "checkout_commit": "c03609dca60834696c1a592d3c295361162de40cef64044039132c3b3c84eef9",
+  "environment": {
+    "python": "3.14.4",
+    "sqlite": "3.46.1"
+  },
+  "old_commit": "5db40d000a1eaa64d92a483d7bc369b1836f1333ba95b16dbcc3a2770626eb09",
+  "old_schema": 31,
+  "recovered_schema": 32,
+  "fresh_deploy_http": 200,
+  "old_deploy_http": 200,
+  "upgrade_reconciled": true,
+  "gut_testing_directory_replay": "baseline",
+  "backup_started_utc": "2026-12-12T04:34:58.748+00:00",
+  "backup_completed_utc": "2026-12-12T04:34:58.823+00:00",
+  "post_backup_decision_ack_utc": "2026-12-12T04:34:58.829+00:00",
+  "sigkill_issued_utc": "2026-12-12T04:34:58.846+00:00",
+  "first_failed_probe_utc": "2026-12-12T04:34:58.850+00:00",
+  "alert_received_utc": "2026-12-12T04:34:59.851+00:00",
+  "alert": {
+    "event": "inbox_unavailable",
+    "failed_probes": 3,
+    "first_failed_probe_utc": "2026-12-12T04:34:58.850+00:00"
+  },
+  "recovery_http_200_utc": "2026-12-12T04:35:00.129+00:00",
+  "business_verified_utc": "2026-12-12T04:35:00.194+00:00",
+  "alert_latency_seconds": 1.005,
+  "http_recovery_seconds": 1.283,
+  "verified_recovery_seconds": 1.348,
+  "loss_window_seconds_range": [
+    0.024,
+    0.098
+  ],
+  "restore_reconciled": true,
+  "state_recovered": {
+    "schema": 32,
+    "work_count": 1,
+    "membership": [
+      [
+        1,
+        1,
+        "included"
+      ],
+      [
+        2,
+        1,
+        "skipped"
+      ]
+    ],
+    "events": [
+      [
+        1,
+        1,
+        "included"
+      ],
+      [
+        2,
+        1,
+        "skipped"
+      ]
+    ],
+    "binding": [
+      [
+        1,
+        "ARTICL22",
+        "ATTACH22"
+      ]
+    ]
+  },
+  "state_at_fault": {
+    "schema": 32,
+    "work_count": 1,
+    "membership": [
+      [
+        1,
+        1,
+        "included"
+      ],
+      [
+        2,
+        1,
+        "included"
+      ]
+    ],
+    "events": [
+      [
+        1,
+        1,
+        "included"
+      ],
+      [
+        2,
+        1,
+        "skipped"
+      ],
+      [
+        2,
+        1,
+        "included"
+      ]
+    ],
+    "binding": [
+      [
+        1,
+        "ARTICL22",
+        "ATTACH22"
+      ]
+    ]
+  },
+  "post_backup_decisions_absent_after_restore": 1,
+  "pdf_sha256": "073fa5d75e6e8a2a9ece47128ce79307d0f2fd55d04fb1b41a572a7c5b80a044"
+}

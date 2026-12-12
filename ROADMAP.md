@@ -6,6 +6,8 @@
 
 | 当前次序 | 研究者可以做什么 | 如何决定下一步 |
 | --- | --- | --- |
+| 已派发 · [肠菌检测标准发布方复查 #103](https://github.com/bioinfo-truth/research-radar/issues/103) | 从肠菌检测方向查看 PD CEN/TS 17626:2021 最近一次目录复查及待核变化。 | 复用另外两个方向的入口；核对真实来源、重复检查和读取失败后的回看。 |
+| 已派发 · [M7 预生产恢复与告警演练 #102](https://github.com/bioinfo-truth/research-radar/issues/102) | 维护者能查到收件箱发生故障后多久可恢复，以及恢复数据覆盖到哪个时间点。 | 在隔离服务验证告警、升级和恢复，核对双课题决定与共享书目；按实测时间及操作员确认的门限验收。 |
 | 已上线 · [登记新的监测课题 #68](https://github.com/bioinfo-truth/research-radar/issues/68) | 由负责人智能体登记或修订课题，从收件箱选择新课题并发起首次回溯，此后自动增量。 | 第三课题登记重放、配置版本、采集与初筛轮转、共享书目、读者范围及旧库升级已验证。已随统一版本上线。[验收回执](https://github.com/bioinfo-truth/research-radar/issues/68#issuecomment-7624405554) |
 | 已上线 · [单课题分析交付 #64](https://github.com/bioinfo-truth/research-radar/issues/64) | 从「已收录文献分析」按文献类型或发现来源汇总，点击编号回查课题内的文献与发现轮次。 | 两种汇总、课题权限、超时续跑和重复交付均已在隔离库复验，七项专项测试通过。已随统一版本上线。[验收回执](https://github.com/bioinfo-truth/research-radar/issues/64#issuecomment-7621997770) · [合并版本 #66](https://github.com/bioinfo-truth/research-radar/pull/66) |
 | 已合并、隔离验收通过 · [单课题只读收件箱 #60](https://github.com/bioinfo-truth/research-radar/issues/60) | 受邀研究者只读获准课题，负责人可切换两个课题并分别筛选。 | 两个课题各有一篇私有论文，共用一篇论文。三种身份的列表、统计、决定和全文权限均已隔离验证。常驻读者入口尚未部署，开放前须有可信身份与课题授权。[最终验收](https://github.com/bioinfo-truth/research-radar/issues/60#issuecomment-7620377241) · [合并版本 #62](https://github.com/bioinfo-truth/research-radar/pull/62) |

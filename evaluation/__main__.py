@@ -53,26 +53,31 @@ def trace(sample, receipt):
     hits.update(map(normalize, receipt.get("other_hits") or []))
     matched = raw & hits
     row = {"stage": "search", "status": "unknown"}
-    if not matched:
-        if all(receipt.get(k) is not None for k in ("pmids", "other_hits")):
-            row.update(hits=[], status="miss")
+    if matched:
+        row.update(hits=sorted(matched), stage="fetch")
+    elif all(receipt.get(k) is not None for k in ("pmids", "other_hits")):
+        row.update(hits=[], status="miss")
         return row
-    row.update(hits=sorted(matched), stage="fetch")
     if receipt.get("fetched") is None:
         return row
-    fetched = matched.intersection(map(normalize, receipt["fetched"]))
+    # Missing search lists must never hide a fetched alias or its conflicts.
+    fetched = raw.intersection(map(normalize, receipt["fetched"]))
     row["fetched"] = sorted(fetched)
     if not fetched:
-        row["status"] = "not_fetched"
+        if matched:
+            row["status"] = "not_fetched"
         return row
-    row["stage"] = "merge"
+    if matched & fetched:
+        row["stage"] = "merge"
     if receipt.get("identifier") is None:
         return row
     mapping = {normalize(k): v for k, v in receipt["identifier"].items()}
-    works = {mapping.get(key) for key in fetched}
     row["mapping"] = {key: mapping.get(key) for key in sorted(fetched)}
+    works = set(row["mapping"].values())
     if None in works or len(works) != 1:
-        row["status"] = "merge_error"
+        row.update(stage="merge", status="merge_error")
+        return row
+    if not (matched & fetched):
         return row
     work = works.pop()
     row.update(work=work, stage="topic")
@@ -114,6 +119,7 @@ def metrics(rows):
     relevant = [r for r in rows if r["label"] == "include"]
     linked = [r for r in rows if r.get("linked")]
     reviewed = [r for r in linked if r.get("decision")]
+    unknown_reviews = sum("decision" not in r for r in linked)
     included = [r for r in reviewed if r["decision"] == "include"]
     tiers = {}
     for tier in TIERS:
@@ -125,14 +131,16 @@ def metrics(rows):
         "discovery": ratio(sum(bool(r.get("linked")) for r in relevant), len(relevant)),
         "unknown_discovery": sum(r["status"] == "unknown" and not r.get("linked") for r in relevant),
         "tiers": tiers, "unknown_tier": sum("tier" not in r for r in linked),
-        "pending": len(linked) - len(reviewed), "reviews_per_include": ratio(len(reviewed), len(included)),
+        "pending": len(linked) - len(reviewed) - unknown_reviews,
+        "unknown_reviews": unknown_reviews,
+        "reviews_per_include": ratio(len(reviewed), len(included)),
     }
 
 
 def first_change(a, b):
     for stage, key in (("search", "hits"), ("fetch", "fetched"), ("merge", "mapping"),
                        ("topic", "linked"), ("screen", "tier"), ("review", "decision")):
-        if a.get(key) != b.get(key):
+        if (key in a) != (key in b) or a.get(key) != b.get(key):
             return stage
         if a["stage"] == stage or b["stage"] == stage:
             if (a["stage"], a["status"]) != (b["stage"], b["status"]):
@@ -167,8 +175,8 @@ def evaluate(freeze, runs, topics):
             owners = {}
             for pair in pairs:
                 row = pair[version]
-                if "work" in row:
-                    owners.setdefault(row["work"], []).append(row)
+                for work in set(row.get("mapping", {}).values()) - {None}:
+                    owners.setdefault(work, []).append(row)
             for group in owners.values():
                 if len(group) > 1:
                     for row in group:
@@ -179,7 +187,12 @@ def evaluate(freeze, runs, topics):
             stats[version] = metrics([dict(p[version], label=p["label"]) for p in pairs if not p["history"]])
         for pair in pairs:
             pair["first_change"] = first_change(pair[before], pair[after])
-        delta = stats[after]["reviews_per_include"]["n"] - stats[before]["reviews_per_include"]["n"]
+        delta = None
+        if not any(m["unknown_reviews"] for m in stats.values()) and not any(
+            p[v]["status"] == "unknown" and not p[v].get("linked")
+            for p in pairs if not p["history"] for v in (before, after)
+        ):
+            delta = stats[after]["reviews_per_include"]["n"] - stats[before]["reviews_per_include"]["n"]
         report["topics"][topic] = dict(rows=pairs, metrics=stats, extra_reviews=delta)
     return report
 
@@ -195,11 +208,14 @@ def markdown(report):
     yield f"# 离线对照 [{start}, {end})"
     yield f"{report['source']} · {report['basis']} · 真实质量待测"
     for topic, data in report["topics"].items():
-        yield f"\n## {topic} · 复核变化 {data['extra_reviews']:+d}"
+        delta = data["extra_reviews"]
+        change = "未知" if delta is None else f"{delta:+d}"
+        yield f"\n## {topic} · 复核变化 {change}"
         for version in (a, b):
             m = data["metrics"][version]
             yield (f"\n- {version} 发现 {display(m['discovery'])}，发现未知 {m['unknown_discovery']}，"
-                   f"每收录复核 {display(m['reviews_per_include'])}，未复核 {m['pending']}，分层未知 {m['unknown_tier']}")
+                   f"每收录复核 {display(m['reviews_per_include'])}，未复核 {m['pending']}，"
+                   f"复核未知 {m['unknown_reviews']}，分层未知 {m['unknown_tier']}")
             for tier, score in m["tiers"].items():
                 yield f"  - {TIERS[tier]} {display(score)}，未复核 {score['pending']}"
         yield f"\n|样本|标注|{a}|{b}|首个变化|"
@@ -208,7 +224,10 @@ def markdown(report):
             cells = []
             for version in (a, b):
                 row = pair[version]
-                cells.append(f"{row['stage']}/{row['status']} {row.get('tier', '')} {row.get('decision') or ''}")
+                decision = ""
+                if row.get("linked"):
+                    decision = row.get("decision", "复核未知") or "未复核"
+                cells.append(f"{row['stage']}/{row['status']} {row.get('tier', '')} {decision}")
             history = " (历史)" if pair["history"] else ""
             yield f"|{pair['id']}{history}|{pair['label']}|{cells[0]}|{cells[1]}|{pair['first_change'] or '—'}|"
 

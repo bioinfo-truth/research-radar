@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from .__main__ import evaluate, trace
+from .__main__ import evaluate, markdown, trace
 
 
 HERE = Path(__file__).parent
@@ -93,6 +93,45 @@ class EvaluationTest(unittest.TestCase):
             self.assertEqual(pair[self.new]["status"], "merge_error")
             self.assertNotIn("decision", pair[self.new])
             self.assertEqual(pair["first_change"], "merge" if pair["id"] == "shared" else "search")
+
+    def test_partial_search_keeps_split(self):
+        self.runs[self.old]["A"]["other_hits"] = None
+        data = self.report("A")["A"]
+        rows = {p["id"]: p[self.old] for p in data["rows"]}
+        self.assertEqual(rows["split"]["status"], "merge_error")
+        self.assertEqual(set(rows["split"]["mapping"].values()), {4, 40})
+        self.assertEqual(rows["private-a"]["status"], "unknown")
+        self.assertEqual(data["metrics"][self.old]["discovery"]["n"], 1)
+        self.assertIsNone(data["extra_reviews"])
+
+    def test_split_collides_with_unique_work(self):
+        self.runs[self.old]["A"]["identifier"]["pmid:104"] = 1
+        data = self.report("A")["A"]
+        rows = {p["id"]: p for p in data["rows"]}
+        for name in ("shared", "split"):
+            row = rows[name][self.old]
+            self.assertEqual(row["status"], "merge_error")
+            self.assertEqual(rows[name]["first_change"], "merge")
+            for key in ("linked", "tier", "decision"):
+                self.assertNotIn(key, row)
+        self.assertEqual(data["metrics"][self.old]["reviews_per_include"]["n"], 0)
+
+    def test_missing_reviews(self):
+        self.runs[self.new]["A"]["papers"] = None
+        report = evaluate(self.freeze, self.runs, {"A", "B"})
+        data = report["topics"]["A"]
+        score = data["metrics"][self.new]
+        self.assertEqual((score["pending"], score["unknown_reviews"]), (0, 4))
+        self.assertIsNone(data["extra_reviews"])
+        self.assertEqual(report["topics"]["B"]["extra_reviews"], 2)
+        self.assertIn("A · 复核变化 未知", "\n".join(markdown(report)))
+
+    def test_missing_single_review(self):
+        self.runs[self.old]["A"]["papers"].pop(0)
+        data = self.report("A")["A"]
+        score = data["metrics"][self.old]
+        self.assertEqual((score["pending"], score["unknown_reviews"]), (1, 1))
+        self.assertIsNone(data["extra_reviews"])
 
     def test_interrupted_replay(self):
         original = copy.deepcopy(self.runs)

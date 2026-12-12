@@ -17,12 +17,20 @@ UI-3 可调用 `inbox.run_status.run_status(Path(db), topic=authorized_topic, no
 
 ## 状态和回查
 
-按 `tasks[].task` 和 `source` 选行，分别查 `latest_attempt` 与 `last_success`。数据库回执按轮次 ID 倒序，原轮续跑沿用 ID。引文总轮次、两个来源的完整任务数及定期轮次分列，来源不重复计入整轮新增。日期为 UTC 左闭右开，定期与手动引文的日期是课题范围。期刊来源用登记 ID 的 SHA-256 前 16 位定位，按原始窗口明细复核检查数和命中数。标准沿用 #109 的三个固定来源，`changed` 表示读取成功且有变化待核。回查使用回执 ID，输出不带错误原文、连接信息、查询式或书目。
+按 `tasks[].task` 和 `source` 选行，分别查 `latest_attempt` 与 `last_success`。主题和引文优先显示排队或运行中的轮次，其余按 UTC 完成时间倒序，缺失时依次参考开始和创建时间。时间相同按 ID 倒序，此时无法确定同秒内的实际先后。续跑沿用 ID。
+
+引文保留跨轮次汇总 `citation`，并按手动 `manual`、定期 `tracking` 分列。每类都有 `all`、`europepmc` 和 `openalex`。来源行的 `completed/tasks/expected` 分别为完整、实存及预期任务数，来源不重复计入整轮新增。沿用引文历史的种子口径，按该轮明细中出现的种子核对两个来源，手动查双向，定期只查前向。如某一种子的全部明细都已丢失且仍有其他种子，仅凭剩余记录无法识别该种子。
+
+日期为 UTC 左闭右开，定期与手动引文的日期是课题范围。期刊来源用登记 ID 的 SHA-256 前 16 位定位，按原始窗口明细复核检查数和命中数。标准沿用 #109 的三个固定来源，`changed` 表示读取成功且有变化待核。回查使用回执 ID，输出不带错误原文、连接信息、查询式或书目。
 
 | 合成输入 | 预期结果 |
 | --- | --- |
 | 有表无记录，或缺表 | 分别为 never_run、unknown，其他来源独立显示 |
 | PubMed 成功且零新增，后一次超时 | failed，前次 last_success.new_count 为 0，续跑完成后 success |
+| 轮次 1 续跑晚于成功轮次 2，再次失败 | 最近尝试为 1，最近成功仍为 2 |
+| 手动轮次缺 OpenAlex 反向回执 | 总轮及 OpenAlex 为 unknown，原因 missing_evidence，Europe PMC 保留成功 |
+| Europe PMC 覆盖不足、OpenAlex 截断 | 逐源原因为 incomplete、truncated |
+| 定期单源失败后手动成功 | tracking 保留失败来源与轮次，manual 显示成功 |
 | 引文一源成功、一源失败 | 总轮 partial，逐源 success、failed |
 | 已确认启用且超过截止点，随后补跑 | overdue 从 true 变为 false，旧排期未核实开关时为 null |
 | 三目录已有基线，中间一项超时 | success、failed、success，失败项保留原基线，补跑后恢复 |
@@ -60,4 +68,8 @@ python3 -m compileall -q inbox research/m0/collection research/m1/single-topic-p
 git diff --check
 ```
 
-专项 11 项通过。默认发现 259 项，256 项通过，3 项因未设置历史版本目录跳过。按 [#21 复跑说明](issue21-upgrade-2026-12-10.md) 用 `git archive` 导出 `183bb285`、`aa1bbbad`、`0a822c5c`，分别设置 `RR_TEST_ISSUE21_OLD_ROOT`、`RR_TEST_ISSUE21_CITATIONS_ROOT`、`RR_TEST_ISSUE21_TRIAGE_ROOT` 后运行上述五模块回归，74 项全部通过，包含三个跳过项。M0 另 9 项通过。编译、工作区及暂存差异检查通过。各组有重叠，未累加。
+初版 `4d031ef5` 专项 11 项通过。默认发现 259 项，256 项通过，3 项因未设置历史版本目录跳过。按 [#21 复跑说明](issue21-upgrade-2026-12-10.md) 用 `git archive` 导出 `183bb285`、`aa1bbbad`、`0a822c5c`，分别设置 `RR_TEST_ISSUE21_OLD_ROOT`、`RR_TEST_ISSUE21_CITATIONS_ROOT`、`RR_TEST_ISSUE21_TRIAGE_ROOT` 后运行上述五模块回归，74 项全部通过，包含三个跳过项。M0 另 9 项通过。编译、工作区及暂存差异检查通过。各组有重叠，未累加。
+
+## 复审修复验证
+
+同一隔离环境下，评审的三个合成复现（旧轮补跑、缺反向明细、逐源异常原因）在初版均失败，修复后全部通过。新增五项回归，另覆盖引文续跑、缺明细表和定期失败后手动成功。设置上述三个历史目录后复跑相同命令，专项 16 项、全量 264 项、五模块 79 项、M0 9 项全部通过，无跳过。编译及差异检查通过。各组有重叠。未接入真实服务。

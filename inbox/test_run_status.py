@@ -17,7 +17,7 @@ from .demo import DEMO
 from .monitor import Monitor
 from .run_status import run_status
 from .store import Store
-from .test_citations import FakeCitations, LEGACY
+from .test_citations import FakeCitations, LEGACY, record
 from .test_inbox import Provider
 from .test_standard_review import BSI_FIXTURE, FIXTURE, GUT_TESTING_FIXTURE, fail_read
 from .worker import collect, collect_citations
@@ -92,14 +92,104 @@ class RunStatusTest(unittest.TestCase):
         row = task(self.report(), "topic")
         self.assertEqual((row["status"], row["last_success"]["id"]), ("success", run))
 
-    def test_partial_citation_and_confirmed_schedule_only(self):
+    def test_retry_older_topic_round(self):
+        first = self.store.enqueue("backfill")
+        self.store.fail(self.store.claim()["id"], "timeout")
+        second = self.store.enqueue("backfill")
+        collect(self.store, Provider(0), self.store.claim())
+        self.store.retry(first)
+        self.assertEqual(task(self.report(), "topic")["status"], "queued")
+        self.store.fail(self.store.claim()["id"], "timeout")
+        with self.store.connection(write=True) as db:
+            db.execute("UPDATE run SET finished_at=CASE WHEN id=? THEN '2026-12-12 11:00:00' "
+                       "ELSE '2026-12-12 10:30:00' END", (first,))
+        row = task(self.report(), "topic")
+        self.assertEqual((row["status"], row["latest_attempt"]["id"], row["last_success"]["id"]),
+                         ("failed", first, second))
+
+    def citation_client(self):
         self.store.add_seed(dict(pmid="900000101", title="Synthetic", direction="Synthetic",
                                  reason="Fixture", tracking=1, tracking_reason="Fixture"))
+        client = FakeCitations()
+        client.add("900000101", "openalex", "forward", [])
+        return client
+
+    def manual(self, client):
+        run = self.store.enqueue_citation()
+        collect_citations(self.store, client, self.store.claim_citation())
+        return run
+
+    def test_retry_older_citation_round(self):
+        client = self.citation_client()
+        client.failures["openalex", "900000101", "forward"] = CitationError(SECRET, "http")
+        first = self.manual(client)
+        client.failures.clear()
+        second = self.manual(client)
+        self.store.retry_citation(first)
+        self.assertEqual(task(self.report(), "citation")["status"], "queued")
+        run = self.store.claim_citation()
+        self.assertEqual(task(self.report(), "citation", "openalex")["status"], "running")
+        client.failures["openalex", "900000101", "forward"] = CitationError(SECRET, "http")
+        collect_citations(self.store, client, run)
+        with self.store.connection(write=True) as db:
+            db.execute("UPDATE citation_run SET finished_at=CASE WHEN id=? THEN '2026-12-12 11:00:00' "
+                       "ELSE '2026-12-12T10:30:00.500Z' END", (first,))
+        report = self.report()
+        for source in ("all", "openalex"):
+            row = task(report, "citation", source)
+            self.assertEqual((row["status"], row["latest_attempt"]["id"], row["last_success"]["id"]),
+                             ("partial", first, second))
+
+    def test_missing_direction_and_missing_table(self):
+        client = self.citation_client()
+        first = self.manual(client)
+        second = self.manual(client)
+        with self.store.connection(write=True) as db:
+            db.execute("DELETE FROM citation_task WHERE run_id=? AND source='openalex' "
+                       "AND direction='backward'", (second,))
+        report = self.report()
+        for source in ("all", "openalex"):
+            row = task(report, "citation", source)
+            self.assertEqual((row["status"], row["reason"], row["last_success"]["id"]),
+                             ("unknown", "missing_evidence", first))
+        self.assertEqual(task(report, "citation", "europepmc")["last_success"]["id"], second)
+        with self.store.connection(write=True) as db:
+            db.execute("DROP TABLE citation_task")
+        row = task(self.report(), "citation")
+        self.assertEqual((row["status"], row["last_success"]), ("unknown", None))
+
+    def test_source_reasons(self):
+        client = self.citation_client()
+        client.add("900000101", "europepmc", "backward", [
+            dict(records=(record("europepmc", "MED:1", pmid="1"),), total=5)])
+        client.add("900000101", "openalex", "backward", [
+            dict(records=(record("openalex", "W1", pmid="2"),), total=2000, truncated=True)])
+        self.manual(client)
+        report = self.report()
+        self.assertEqual([task(report, "citation", source)["reason"] for source in ("europepmc", "openalex")],
+                         ["incomplete", "truncated"])
+
+    def test_manual_success_preserves_tracking_failure(self):
+        client = self.citation_client()
+        self.store.schedule_tracking(10, now=NOW.timestamp() - 20)
+        self.store.schedule_tracking(10, now=NOW.timestamp() - 10)
+        client.failures["europepmc", "900000101", "forward"] = CitationError(SECRET, "http")
+        run = self.store.claim_citation()
+        collect_citations(self.store, client, run)
+        client.failures.clear()
+        second = self.manual(client)
+        report = self.report()
+        failed = task(report, "tracking", "europepmc")
+        self.assertEqual((failed["status"], failed["latest_attempt"]["id"]), ("failed", run["id"]))
+        self.assertEqual(task(report, "tracking", "openalex")["status"], "success")
+        self.assertEqual(task(report, "manual", "europepmc")["last_success"]["id"], second)
+        self.assertNotIn(SECRET, json.dumps(report))
+
+    def test_partial_citation_and_confirmed_schedule_only(self):
+        client = self.citation_client()
         tick = NOW.timestamp() - 30
         self.store.schedule_tracking(10, now=tick)
         self.store.schedule_tracking(10, now=tick + 10)
-        client = FakeCitations()
-        client.add("900000101", "openalex", "forward", [])
         client.failures["europepmc", "900000101", "forward"] = CitationError(SECRET, "http")
         collect_citations(self.store, client, self.store.claim_citation())
         report = self.report()

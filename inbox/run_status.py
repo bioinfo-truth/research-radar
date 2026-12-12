@@ -9,7 +9,7 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 from . import snapshot_freshness as snapshots
-from .citation_history import FULL, SOURCES
+from .citation_history import DIRECTIONS, FULL, SOURCES
 from .maintenance import read_snapshot, table_columns
 from .monitor_windows import JOURNAL_RECEIPTS, counts_match
 from .standards_review import SOURCES as DIRECTORIES
@@ -77,39 +77,81 @@ def round_rows(db, topic, table, scope):
     columns = {"id", "version", "kind", "start", "end", "state", "created_at", "started_at",
                "finished_at", "scheduled_at", "new_count", "candidates", "error"}
     fields = ", ".join("r." + col for col in table_columns(db, table) if col in columns)
-    return [dict(row) for row in db.execute(f"""
+    rows = [dict(row) for row in db.execute(f"""
         SELECT {fields} FROM {table} r JOIN topic t USING(version)
-        WHERE {scope} ORDER BY r.id DESC""", (topic,))]
+        WHERE {scope}""", (topic,))]
+
+    def activity(row):
+        # Retry clears finished_at but keeps the original ID and creation time.
+        stamp = row.get("finished_at") or row.get("started_at") or row.get("created_at")
+        return (row["state"] in ("queued", "running"),
+                utc(stamp) if stamp else datetime.min.replace(tzinfo=UTC), row["id"])
+
+    return sorted(rows, key=activity, reverse=True)
 
 
-def citation_sources(db, topic, rounds, scope):
-    grouped = defaultdict(list)
-    for row in db.execute(f"""
-            SELECT c.run_id,c.source,c.state FROM citation_task c JOIN citation_run r ON r.id=c.run_id
-            JOIN topic t ON t.version=r.version WHERE {scope}""", (topic,)):
-        grouped[row["run_id"], row["source"]].append(row["state"])
-    for source in SOURCES:
-        attempts = []
-        for run in rounds:
-            states = grouped[run["id"], source]
-            complete = sum(state in FULL for state in states)
-            if not states:
-                state = "unknown"
-            elif complete == len(states):
-                state = "complete"
-            elif all(s == "failed" for s in states):
-                state = "failed"
-            elif run["state"] in ("queued", "running"):
-                state = run["state"]
-            else:
-                state = "partial"
-            item = receipt(dict(run, state=state, error=None), citation=True)
-            # Round-wide totals cannot be attributed to one provider.
-            item.pop("new_count", None)
-            item.pop("candidates", None)
-            item.update(tasks=len(states), completed=complete)
-            attempts.append(item)
-        yield summary("citation", source, attempts)
+def source_receipt(run, tasks, expected):
+    states = list(tasks.values())
+    complete = sum(state in FULL for state in states)
+    reason = None
+    if not expected or tasks.keys() != expected:
+        state, reason = "unknown", "missing_evidence"
+    elif complete == len(states):
+        state = "complete"
+    elif run["state"] in ("queued", "running"):
+        state = run["state"]
+    else:
+        state = "failed" if all(s == "failed" for s in states) else "partial"
+        reason = next((s for s in ("failed", "truncated", "incomplete") if s in states), "unknown")
+    item = receipt(dict(run, state=state, error=None), citation=True)
+    # Round-wide totals cannot be attributed to one provider.
+    item.pop("new_count", None)
+    item.pop("candidates", None)
+    item.update(tasks=len(states), completed=complete, expected=len(expected))
+    if reason:
+        item["reason"] = reason
+    return item
+
+
+def citation_summaries(db, topic, scope):
+    rounds = round_rows(db, topic, "citation_run", scope)
+    grouped = defaultdict(lambda: defaultdict(dict))
+    try:
+        for row in db.execute(f"""
+                SELECT c.run_id,c.source,c.seed_id,c.direction,c.state
+                FROM citation_task c JOIN citation_run r ON r.id=c.run_id
+                JOIN topic t ON t.version=r.version WHERE {scope}""", (topic,)):
+            grouped[row["run_id"]][row["source"]][row["seed_id"], row["direction"]] = row["state"]
+    except UNAVAILABLE:
+        grouped.clear()
+
+    histories = defaultdict(list)
+    for run in rounds:
+        # Match CitationHistory using the seeds recorded at run time, not today's roster.
+        sources = grouped[run["id"]]
+        directions = ("forward",) if run.get("scheduled_at") else DIRECTIONS
+        seeds = {seed for tasks in sources.values() for seed, _ in tasks}
+        expected = {(seed, direction) for seed in seeds for direction in directions}
+        items = {source: source_receipt(run, sources[source], expected) for source in SOURCES}
+        total = receipt(run, citation=True)
+        if total["state"] == "complete" and any(item["state"] != "complete" for item in items.values()):
+            total.update(state="unknown", reason="missing_evidence")
+        items["all"] = total
+        kind = "tracking" if run.get("scheduled_at") else "manual"
+        for source, item in items.items():
+            histories["citation", source].append(item)
+            histories[kind, source].append(item)
+
+    has_schedule = "scheduled_at" in table_columns(db, "citation_run")
+    return {(kind, source): summary(kind, source, histories[kind, source]
+                                    if kind != "tracking" or has_schedule else None)
+            for kind in ("citation", "tracking", "manual") for source in ("all", *SOURCES)}
+
+
+def missing_citations():
+    for kind in ("citation", "tracking", "manual"):
+        for source in ("all", *SOURCES):
+            yield summary(kind, source)
 
 
 def topic_tasks(db, topic, now, tracking_enabled):
@@ -128,34 +170,21 @@ def topic_tasks(db, topic, now, tracking_enabled):
     try:
         if not registered:
             raise ValueError
-        rounds = round_rows(db, topic, "citation_run", scope)
-        citation = summary("citation", "all", [receipt(row, citation=True) for row in rounds])
+        citations = citation_summaries(db, topic, scope)
     except UNAVAILABLE:
-        yield summary("citation", "all")
-        yield summary("tracking", "all")
-        for source in SOURCES:
-            yield summary("citation", source)
+        yield from missing_citations()
         return
-    yield citation
-    scheduled = None
-    if "scheduled_at" in table_columns(db, "citation_run"):
-        scheduled = [receipt(row, citation=True) for row in rounds if row["scheduled_at"]]
-    tracking = summary("tracking", "all", scheduled)
+    tracking = citations["tracking", "all"]
     try:
         schedule = db.execute("SELECT next_due FROM citation_schedule WHERE id=? AND interval_seconds>0", (topic,)).fetchone()
         if schedule:
             due = datetime.fromtimestamp(schedule[0], UTC)
             tracking["persisted_due"] = due.isoformat()
-            if tracking_enabled and scheduled is not None:
+            if tracking_enabled and "scheduled_at" in table_columns(db, "citation_run"):
                 tracking.update(next_due=due.isoformat(), overdue=now > due)
     except UNAVAILABLE:
         pass
-    yield tracking
-    try:
-        yield from list(citation_sources(db, topic, rounds, scope))
-    except UNAVAILABLE:
-        for source in SOURCES:
-            yield summary("citation", source)
+    yield from citations.values()
 
 
 def journals(db):
@@ -287,9 +316,7 @@ def run_status(path, *, topic, now=None, tracking_enabled=False, archive=None, s
     try:
         tasks = list(database_tasks(path, topic, now, tracking_enabled))
     except UNAVAILABLE:
-        tasks = [summary("topic", "pubmed"), summary("citation", "all"), summary("tracking", "all"),
-                 summary("journal", None)]
-        tasks.extend(summary("citation", source) for source in SOURCES)
+        tasks = [summary("topic", "pubmed"), *missing_citations(), summary("journal", None)]
         tasks.extend(summary("standard", source) for source in DIRECTORIES)
     backup = summary("backup", "sqlite")
     if archive:

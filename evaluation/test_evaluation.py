@@ -116,6 +116,38 @@ class EvaluationTest(unittest.TestCase):
                 self.assertNotIn(key, row)
         self.assertEqual(data["metrics"][self.old]["reviews_per_include"]["n"], 0)
 
+    def test_null_topic_receipt(self):
+        baseline = self.report("A", "B")
+        del self.runs[self.new]["A"]
+        missing = self.report("A", "B")
+        self.runs[self.new]["A"] = None
+        report = self.report("A", "B")
+        self.assertEqual(report, missing)
+        self.assertEqual(report["B"], baseline["B"])
+        data = report["A"]
+        self.assertEqual(data["metrics"][self.new]["unknown_discovery"], 3)
+        self.assertIsNone(data["extra_reviews"])
+        for pair in data["rows"]:
+            self.assertEqual(pair[self.new], {"stage": "search", "status": "unknown"})
+
+    def test_null_revisions_preserve_review(self):
+        baseline = self.report("A", "B")
+        triage = self.runs[self.new]["A"]["papers"][0]["triage"]
+        del triage["revisions"]
+        missing = self.report("A", "B")
+        triage["revisions"] = None
+        report = self.report("A", "B")
+        self.assertEqual(report, missing)
+        self.assertEqual(report["B"], baseline["B"])
+        data = report["A"]
+        row = data["rows"][0][self.new]
+        self.assertEqual((row["stage"], row["status"], row["decision"]), ("screen", "unknown", "include"))
+        self.assertNotIn("tier", row)
+        self.assertEqual(data["metrics"][self.new]["unknown_tier"], 1)
+        self.assertEqual(data["extra_reviews"], 2)
+        triage["revisions"] = []
+        self.assertEqual(self.report("A")["A"]["rows"][0][self.new]["tier"], "background")
+
     def test_missing_reviews(self):
         self.runs[self.new]["A"]["papers"] = None
         report = evaluate(self.freeze, self.runs, {"A", "B"})

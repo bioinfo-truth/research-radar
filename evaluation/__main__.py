@@ -48,6 +48,8 @@ def cohort(freeze):
 
 def trace(sample, receipt):
     """A positive path suffices. Negative evidence needs a complete list."""
+    if receipt is None:
+        return {"stage": "search", "status": "unknown"}
     raw = set(map(normalize, sample["raw"]))
     hits = {normalize("pmid:" + p) for p in receipt.get("pmids") or []}
     hits.update(map(normalize, receipt.get("other_hits") or []))
@@ -97,9 +99,10 @@ def trace(sample, receipt):
     if decision not in (None, "include", "exclude"):
         raise ValueError("invalid review")
     row["decision"] = decision
-    triage = paper.get("triage")
-    if not triage or "revisions" not in triage or not (triage["revisions"] or triage.get("auto")):
-        row["error"] = (triage or {}).get("error")
+    triage = paper.get("triage") or {}
+    revisions = triage.get("revisions")
+    if revisions is None or not (revisions or triage.get("auto")):
+        row["error"] = triage.get("error")
         return row
     tier = effective_tier(paper)
     if tier not in TIERS:
@@ -167,7 +170,7 @@ def evaluate(freeze, runs, topics):
             pair = {"id": sample["id"], "raw": sample["raw"], "label": sample["topics"][topic],
                     "history": topic in sample.get("history", [])}
             for version in (before, after):
-                pair[version] = trace(sample, runs[version].get(topic, {}))
+                pair[version] = trace(sample, runs[version].get(topic))
             pairs.append(pair)
         stats = {}
         for version in (before, after):

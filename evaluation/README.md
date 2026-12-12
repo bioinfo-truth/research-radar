@@ -15,8 +15,8 @@ python3 -m unittest evaluation.test_evaluation -v
 用 `--directory` 指向另一组相同结构的文件。先固定 `freeze.json` 并保存 SHA-256，再独立生成 `runs.json`，把两份原始文件的 SHA-256 记入 `hashes.json`。复跑检查两者，变更应单独留版。摘要可检出文件变化，冻结时间和独立性仍需评审确认。
 
 - 样本用稳定 ID、带命名空间的原始标识列表、内容简述、适用课题及预标注定义。合成样本按脚本指定相关、排除及理由或未知。按样本事件时间 at 取 UTC 左闭右开窗口。历史已知项 history 逐篇展示，排除在新增指标外。seed、regression、tuning 各自列出，逐项核对 ID 和已知别名，包括规范化 DOI。未提供的别名无法检测。
-- 每版按课题给出既有回执与结果的最小投影。pmids 为解码后的 run.pmids（或采集 pmids.txt 逐行值），other_hits 为其余命中，fetched 为实际采回标识，identifier 为 kind:value 到稳定 work_id 的映射，topic_work 为已关联 ID。两版须共用书目 ID 空间、样本窗口和课题范围。列表或映射表示完整证据，缺失或 null 表示未知。未完成的采集不要填空列表。聚合计数无法还原逐篇证据。
-- papers 取 Store.view 的 id 和 triage（auto、revisions、error），另附模拟复核 decision。复用 inbox.web.effective_tier，保留人工修订及模型错误。无自动结果且无修订时标未知。没有摘要且自动待核时单列 insufficient。人工改层与收录决定分别记录。
+- 每版按课题给出既有回执与结果的最小投影。pmids 为解码后的 run.pmids（或采集 pmids.txt 逐行值），other_hits 为其余命中，fetched 为实际采回标识，identifier 为 kind:value 到稳定 work_id 的映射，topic_work 为已关联 ID。两版须共用书目 ID 空间、样本窗口和课题范围。列表或映射表示完整证据，缺失或 null 表示未知。整个课题回执缺失或为 null 时，该版该课题的发现情况与复核变化未知，其他课题照常评估。未完成的采集不要填空列表。聚合计数无法还原逐篇证据。
+- papers 取 Store.view 的 id 和 triage（auto、revisions、error），另附模拟复核 decision。复用 inbox.web.effective_tier，保留人工修订及模型错误。revisions 缺失或为 null 时可见层未知，保留独立复核决定。空列表表示确认无修订，此时使用自动结果，若自动结果也缺失则可见层未知。没有摘要且自动待核时单列 insufficient。人工改层与收录决定分别记录。
 - 至少有一路同时命中并采回才可计入发现。检索清单缺失时仍保留所有采回别名的映射，每个非空映射均参与跨样本冲突检查。多路映射分裂、完整映射中缺项、不同样本误并均记 merge_error。首个变化顺序为检索命中集合、采回集合、归并映射、入题、可见层、复核决定。自动层改变但人工修订使可见层不变时，仅在 JSON 保留明细。
 
 ## 指标

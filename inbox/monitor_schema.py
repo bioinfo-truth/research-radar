@@ -338,6 +338,22 @@ def identifier_disagreement(payload, doi, pmid):
              OR coalesce(nullif(json_extract({payload},'$.pmid'),''),{pmid})!={pmid})"""
 
 
+# An older receipt may belong to a recommendation even if a later conflict
+# detached the item. Use its source alias, then check the history up to that day.
+RECEIPT_RECOMMENDATION = """
+    LEFT JOIN identifier src ON src.kind='source' AND src.value='subscription:' || i.source_id || ':' || i.external_id
+    LEFT JOIN discovery_recommendation rec ON (rec.id=i.recommendation_id OR rec.work_id=src.work_id)
+        AND (i.recommendation_id IS NULL OR rec.id=i.recommendation_id)
+        AND (src.work_id IS NULL OR rec.work_id=src.work_id)
+    LEFT JOIN identifier doi ON doi.kind='doi' AND doi.work_id=rec.work_id
+    LEFT JOIN identifier pmid ON pmid.kind='pmid' AND pmid.work_id=rec.work_id"""
+RECEIPT_IDENTITY_COMPATIBLE = f"""NOT EXISTS (
+    SELECT 1 FROM monitor_run_item prior JOIN monitor_run publication ON publication.id=prior.run_id
+    WHERE prior.item_id=i.id AND publication.start<=r.start
+      AND publication.source_id=i.source_id AND publication.state='succeeded'
+      AND {identifier_disagreement('prior.payload', "coalesce(doi.value,'')", "coalesce(pmid.value,'')")})"""
+
+
 ID_DISAGREEMENT = identifier_disagreement("i.payload", ":doi", ":pmid")
 HISTORICAL_DISAGREEMENT = f"""EXISTS (SELECT 1 FROM monitor_run_item prior
     JOIN monitor_run r ON r.id=prior.run_id

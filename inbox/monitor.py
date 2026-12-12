@@ -9,7 +9,9 @@ from http.client import HTTPException
 from types import SimpleNamespace
 from urllib.error import HTTPError
 
-from .monitor_schema import identifier_disagreement, link_work_observations, profile_reason
+from .monitor_schema import (
+    RECEIPT_IDENTITY_COMPATIBLE, RECEIPT_RECOMMENDATION, link_work_observations, profile_reason,
+)
 from .monitor_sources import ISSN, SOURCE_ID, journal_window, text_field, utc_day, wechat_window
 from .read_scope import NEXT_PUBLICATION_ORDER
 from .store import topic_ids, normalize_doi
@@ -368,22 +370,13 @@ class Monitor:
     @staticmethod
     def _receipt(db, row):
         events = {}
-        # A later conflict can detach the current item. A source alias still
-        # lets its compatible earlier windows report their own decisions.
-        doi, pmid = "coalesce(doi.value,'')", "coalesce(pmid.value,'')"
         for event in db.execute(f"""SELECT discovery_action.* FROM discovery_action WHERE recommendation_id IN (
             SELECT rec.id FROM monitor_run_item ri JOIN monitor_item i ON i.id=ri.item_id
-            LEFT JOIN identifier src ON src.kind='source' AND src.value='subscription:' || i.source_id || ':' || i.external_id
-            JOIN discovery_recommendation rec ON rec.id=i.recommendation_id OR rec.work_id=src.work_id
-            LEFT JOIN identifier doi ON doi.kind='doi' AND doi.work_id=rec.work_id
-            LEFT JOIN identifier pmid ON pmid.kind='pmid' AND pmid.work_id=rec.work_id
-            WHERE ri.run_id=? AND ri.reason!='' AND ri.exclusion_reason=''
-              AND NOT EXISTS (
-                  SELECT 1 FROM monitor_run_item prior JOIN monitor_run publication ON publication.id=prior.run_id
-                  WHERE prior.item_id=i.id AND publication.start<=?
-                    AND publication.source_id=i.source_id AND publication.state='succeeded'
-                    AND {identifier_disagreement("prior.payload", doi, pmid)}))
-            ORDER BY id""", (row["id"], row["start"])):
+            JOIN monitor_run r ON r.id=ri.run_id
+            {RECEIPT_RECOMMENDATION}
+            WHERE ri.run_id=? AND ri.reason!='' AND ri.exclusion_reason='' AND rec.id IS NOT NULL
+              AND {RECEIPT_IDENTITY_COMPATIBLE})
+            ORDER BY id""", (row["id"],)):
             events.setdefault(event["recommendation_id"], []).append(event)
         excluded = db.execute("SELECT count(*) FROM monitor_run_item WHERE run_id=? AND exclusion_reason!=''",
                               (row["id"],)).fetchone()[0] if row["checked"] is not None else None

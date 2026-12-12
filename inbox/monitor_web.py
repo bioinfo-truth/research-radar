@@ -3,6 +3,8 @@
 from html import escape
 
 from .monitor import Monitor
+from .monitor_sources import public_url
+from .monitor_windows import journal_window_receipt
 from .store import topic_label
 from .web import LABELS, hidden, inbox_url, zotero_recorded_status
 
@@ -11,6 +13,11 @@ RUN_STATE = {"running": "待完成，可重试", "failed": "失败", "superseded
 REC_STATE = {"pending": "待复核", "retained": "已保留", "removed": "已移出"}
 EVENT = {"retain": "保留", "remove": "移出", "restore": "恢复", "select": "选入"}
 RULE_GROUPS = (("core", "核心兴趣"), ("exploratory", "探索兴趣"), ("exclusions", "排除规则"))
+WINDOW_GROUPS = (("first", "首次命中"), ("repeat", "此前已命中"), ("unknown", "历史不足"))
+
+
+def _window_url(day):
+    return f"/monitoring/journal-window?day={day}"
 
 
 def _page(title, body, message, error):
@@ -43,7 +50,10 @@ def _sources(sources, kind):
                 counts = f'{run["checked"]}／{run["matched"]}／{run["reviewed"]}／{run["retained"]}'
                 if run["excluded"]:
                     counts += f' · 排除 {run["excluded"]}'
-            rows.append(f'<li>#{run["id"]} [{run["start"]}, {run["end"]}) UTC · v{run["profile_version"]}'
+            day = f'[{run["start"]}, {run["end"]}) UTC'
+            if kind == "journal":
+                day = f'<a href="{_window_url(run["start"])}">{day}</a>'
+            rows.append(f'<li>#{run["id"]} {day} · v{run["profile_version"]}'
                         f' · {outcome}{detail} · {counts}</li>')
         history = (f'<details open><summary>检查回执（检查／命中／人工复核／保留）</summary><ul>'
                    f'{"".join(rows)}</ul></details>') if rows else '<p>未检查</p>'
@@ -94,6 +104,12 @@ def _priority_reason(evidence):
     return f'<p>{escape(evidence["topic"])} · {source} · {detail}。</p>'
 
 
+def _publication_dates(payload):
+    online, printed = payload.get("online_date"), payload.get("print_date")
+    return ([f"在线发表 {online}" if online else "", f"卷期出版 {printed}" if printed else ""]
+            if online or printed else [f'发表日期 {payload["date"]}' if payload.get("date") else ""])
+
+
 def _recommendation(rec, topics, csrf):
     fields = (hidden("csrf", csrf) + hidden("recommendation", rec["id"])
               + hidden("profile", rec["profile_version"])
@@ -111,12 +127,8 @@ def _recommendation(rec, topics, csrf):
     name = escape(published["title"] or "（来源未提供题名）")
     href = published["url"]
     title = f'<a href="{escape(href)}">{name}</a>' if href else name
-    online, printed = published.get("online_date"), published.get("print_date")
-    dates = [f"在线发表 {online}" if online else "", f"卷期出版 {printed}" if printed else ""]
-    if not (online or printed):
-        dates = [published.get("date")]
     citation = " · ".join(escape(value) for value in (
-        published.get("doi"), *dates,
+        published.get("doi"), *_publication_dates(published),
         f'卷 {published["volume"]}' if published.get("volume") else "",
         f'期 {published["issue"]}' if published.get("issue") else "",
     ) if value)
@@ -213,18 +225,129 @@ def recommendations_page(store, csrf, message="", error=False):
                 if reviewed else "")
     removed = (f'<details><summary>已移出推荐</summary><ul class="paper-list">{hidden_recs}</ul></details>'
                if hidden_recs else "")
-    body = f"""<section aria-label="推荐内容">{rows}{previous}{removed}</section>
+    body = f"""<p><a href="/monitoring#journal-windows">期刊窗口回执</a></p>
+<section aria-label="推荐内容">{rows}{previous}{removed}</section>
 <section class="panel"><h2>研究画像</h2>{info}{excluded}{history}</section>
 <section class="panel"><h2>公众号来源</h2>{_sources(status['sources'], 'wechat')}</section>"""
     return _page("相关推荐", body, message, error)
 
 
 def monitoring_page(store):
+    sources = Monitor(store).status()["sources"]
+    days = sorted({run["start"] for source in sources if source["kind"] == "journal"
+                   for run in source["runs"]}, reverse=True)[:12]
+    windows = " · ".join(f'<a href="{_window_url(day)}">{day} UTC</a>' for day in days)
     body = f"""
 <nav class="scope-nav" aria-label="监测与配置入口">
-<a href="#journals">期刊列表</a><a href="/monitoring/zotero">Zotero 后台</a></nav>
-<section id="journals" class="panel"><h2>期刊列表</h2>{_sources(Monitor(store).status()["sources"], "journal")}</section>"""
+<a href="#journal-windows">期刊窗口回执</a><a href="#journals">期刊列表</a><a href="/monitoring/zotero">Zotero 后台</a></nav>
+<section id="journal-windows" class="panel"><h2>期刊窗口回执</h2><p>{windows or '尚无期刊窗口回执。'}</p></section>
+<section id="journals" class="panel"><h2>期刊列表</h2>{_sources(sources, "journal")}</section>"""
     return _page("监测与配置", body, "", False)
+
+
+def _window_source(source, day):
+    attempts = source["attempts"]
+    successful = [run for run in attempts if run["state"] == "succeeded"]
+    run = successful[0] if successful else attempts[-1] if attempts else None
+    name = (run["source_name"] or f'{source["id"]}（历史名称未知）') if run else source["name"]
+    if source["complete"]:
+        state = f'成功 · 检查 {run["checked"]} · 命中 {run["matched"]}' if run["matched"] else '成功 · 零命中'
+    elif successful:
+        state = '成功回执存档不全或重叠'
+    elif run:
+        state = '读取或提交失败' if run["state"] == "failed" else RUN_STATE[run["state"]]
+        if run["error"]:
+            state += f' · {run["error"]}'
+    else:
+        state = '暂无检查回执'
+    gaps = "、".join(f'[{start}, {end})' for start, end in source["prior_gaps"])
+    history = (f'此前应覆盖 [{source["initial_start"]}, {day}) UTC' if source["initial_start"] < day
+               else f'本窗开始订阅（{day} UTC）')
+    if gaps:
+        history += f' · 缺少完整回执 {gaps}'
+    return f'<li>{escape(name)} · {escape(state)}<br>{escape(history)}</li>'
+
+
+def _window_hit(hit):
+    payload = hit["payload"]
+    title = hit["assessed_title"] if hit["assessed_title"] is not None else payload.get("title")
+    title = escape(title or "历史题名未提供")
+    try:
+        href = public_url(payload.get("url"))
+    except ValueError:
+        href = ""
+    if href:
+        title = f'<a href="{escape(href)}">{title}</a>'
+    source = hit["source_name"] or f'{hit["source_id"]}（历史名称未知）'
+    dates = ' · '.join(value for value in _publication_dates(payload) if value) or '发表日期未提供'
+    ids = []
+    if payload.get("doi"):
+        ids.append(f'DOI {payload["doi"]}')
+    if payload.get("pmid"):
+        ids.append(f'PMID {payload["pmid"]}')
+    metadata = ' · '.join((source, dates, *ids, f'画像 v{hit["profile_version"]}', hit["reason"]))
+    return f'<li>{title}<br>{escape(metadata)}</li>'
+
+
+def _window_paper(paper):
+    work_id = paper["work_id"]
+    doi, pmid = paper["doi"], paper["pmid"]
+    identity = ' · '.join(value for value in (f'DOI {doi}' if doi else '', f'PMID {pmid}' if pmid else '') if value)
+    decisions = []
+    for item in paper["decisions"]:
+        topic = item["topic_id"]
+        name = item["name"] or topic_label(topic)
+        decision = '决定待核' if item["reading_conflict"] else LABELS[item["decision"]]
+        link = escape(inbox_url(history=True, topic_id=topic)) + f'#work-{work_id}'
+        decisions.append(f'<li><a href="{link}">{escape(name)} · {decision}</a></li>')
+    actions = ''.join(f'<li>{escape(event["created_at"])} UTC · {EVENT[event["action"]]}'
+                      f'{" " + escape(topic_label(event["topic_id"])) if event["topic_id"] is not None else ""}</li>'
+                      for event in paper["events"])
+    audit = f'<details><summary>推荐操作历史</summary><ul>{actions}</ul></details>' if actions else ''
+    decision_list = f'<ul>{"".join(decisions)}</ul>' if decisions else ''
+    return (f'<li class="paper" id="window-work-{work_id}"><div class="paper-copy"><h3>{escape(identity)}</h3>'
+            f'<p>推荐{REC_STATE[paper["state"]]} · 最早可证命中窗口 {paper["earliest"]} UTC</p>'
+            f'<ul>{"".join(map(_window_hit, paper["hits"]))}</ul>{decision_list}{audit}</div></li>')
+
+
+def journal_window_page(store, day):
+    report = journal_window_receipt(store, day)
+    sources = report["sources"]
+    groups = report["groups"]
+    unique = sum(map(len, groups.values()))
+    has_success = any(run["state"] == "succeeded" for source in sources for run in source["attempts"])
+    if sources and all(source["complete"] for source in sources) and not report["unresolved"]:
+        status = f'成功 · 唯一命中文献 {unique} 篇' if unique else '成功 · 零命中'
+    elif has_success:
+        status = f'窗口数据不全 · 已核实唯一命中文献 {unique} 篇'
+    else:
+        status = '本窗暂无成功回执'
+    nav, details = [], []
+    for key, label in WINDOW_GROUPS if has_success else ():
+        papers = groups[key]
+        nav.append(f'<a href="#{key}">{label} <span>{len(papers)}</span></a>')
+        rows = ''.join(map(_window_paper, papers))
+        content = f'<ul class="paper-list">{rows}</ul>' if rows else '<p>本组暂无可确认文献。</p>'
+        details.append(f'<section class="panel" id="{key}"><h2>{label}</h2>{content}</section>')
+    if report["unresolved"]:
+        rows = ''.join(map(_window_hit, report["unresolved"]))
+        details.append(f'<section class="panel"><h2>书目标识待核（来源记录 {len(report["unresolved"])} 条）</h2>'
+                       f'<p>这些记录的书目身份尚未确认，未计入唯一篇数。</p><ul>{rows}</ul></section>')
+    if report["prior_unresolved"]:
+        gaps = '、'.join(f'{source_id} 自 {start} UTC 起' for source_id, start in report["prior_unresolved"].items())
+        history_note = f'<p>此前存在身份无法核实的命中记录 · {escape(gaps)}。</p>'
+    else:
+        history_note = ''
+    source_rows = ''.join(_window_source(source, day) for source in sources)
+    links = f'<nav class="scope-nav" aria-label="窗口命中分组">{"".join(nav)}</nav>' if nav else ''
+    body = f"""<p><a href="/monitoring#journal-windows">返回期刊窗口回执</a></p>
+<p>[{day}, {report['end']}) UTC · {status}</p>
+<p>各刊成功采集、符合当轮画像且未排除的书目按身份合并。首次命中按订阅起始以来的采集窗口计算。
+能查到此前命中证据的文献计为此前已命中。此前覆盖不足且无法确认的文献列在历史不足组。</p>
+{links}
+<section class="panel"><h2>各刊回执与历史覆盖</h2><ul>{source_rows}</ul>{history_note}</section>
+{''.join(details)}"""
+    return _page("期刊窗口回执", body, "", False)
 
 
 def zotero_page(store, library):

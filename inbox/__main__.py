@@ -16,7 +16,7 @@ from .analysis_web import analysis_page
 from .classification import TYPES, validate_tags
 from .demo import DEMO
 from .monitor import Monitor
-from .monitor_web import monitoring_page, recommendations_page, zotero_page
+from .monitor_web import journal_window_page, monitoring_page, recommendations_page, zotero_page
 from .pubmed import PubMed
 from .standards_review import review_status, source_id_for_detail
 from .standards_web import DEFAULT_CATALOG, FILTER_STATES, standards_page
@@ -186,6 +186,17 @@ class Handler(BaseHTTPRequestHandler):
             self.send_content(body.encode(), "text/html; charset=utf-8")
         elif url.path == "/monitoring":
             self.send_content(monitoring_page(self.server.store).encode(), "text/html; charset=utf-8")
+        elif url.path == "/monitoring/journal-window":
+            window_params = parse_qs(url.query, keep_blank_values=True)
+            if set(window_params) != {"day"} or len(window_params["day"]) != 1:
+                self.unavailable()
+                return
+            try:
+                body = journal_window_page(self.server.store, window_params["day"][0])
+            except (ValueError, OverflowError):
+                self.unavailable()
+                return
+            self.send_content(body.encode(), "text/html; charset=utf-8")
         elif url.path == "/monitoring/zotero":
             zotero = self.server.zotero
             body = zotero_page(self.server.store, zotero.library if zotero else None)

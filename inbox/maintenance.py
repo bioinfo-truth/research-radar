@@ -576,8 +576,19 @@ def main():
     metadata = commands.add_parser("apply-publication-types", help="apply local publication types by exact PMID")
     metadata.add_argument("source", type=Path, help="upgraded SQLite copy to update")
     metadata.add_argument("metadata", type=Path, help="local JSON array of PMID and publication types")
+    for name, explanation in (("snapshot-backup", "capture a dated online backup"),
+                              ("snapshot-check", "verify the 24-hour recovery window in isolation")):
+        command = commands.add_parser(name, help=explanation)
+        command.add_argument("--config", required=True, type=Path, help="local snapshot settings JSON")
     options = parser.parse_args()
     try:
+        if options.command in ("snapshot-backup", "snapshot-check"):
+            from .snapshot_freshness import backup, check, load_config
+
+            settings = load_config(options.config)
+            report, exit_code = (backup if options.command == "snapshot-backup" else check)(*settings)
+            print(json.dumps(report, ensure_ascii=False, indent=2))
+            return exit_code
         if options.command == "status":
             report = status(options.source, topic_id=options.topic)
         elif options.command == "reconcile":

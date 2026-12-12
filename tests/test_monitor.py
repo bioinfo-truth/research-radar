@@ -9,6 +9,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from datetime import UTC, date, datetime
+from html import unescape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -75,6 +76,169 @@ class MonitorTest(unittest.TestCase):
 
     def run_journal(self, *rows, until=str(TODAY)):
         return self.monitor.run_source("journal", today=TODAY, until=until, fetch=lambda *_: list(rows))
+
+    def check_window_source(self, source, end, *records):
+        return self.monitor.run_source(source, today=TODAY, until=end, fetch=lambda *_: records)
+
+    def populate_journal_window_fixture(self):
+        self.register("second", "journal", "1111-2222", name="Second journal")
+        self.store.save(dict(DEMO, name="Topic A"), expected_version=0)
+        self.store.for_topic(2).save(dict(DEMO, name="Topic B"), expected_version=0)
+        reeval_doi = DOI + "-reeval"
+        reeval = record(reeval_doi, doi=reeval_doi, url="https://doi.org/" + reeval_doi, title="Orbital subject")
+        repeat = record(pmid=PMID)
+        self.run_journal(repeat, reeval, until=NEXT)
+        self.check_window_source("second", NEXT)
+        self.action("select", 1)
+        self.action("select", 2)
+        self.action("retain")
+        repeat_work = self.monitor.recommendations()[0][0]["work_id"]
+        self.store.decide(repeat_work, "included")
+        self.store.for_topic(2).decide(repeat_work, "skipped")
+        self.monitor.save_profile(name="V2", rules=[*RULES, {"all": ["orbital"], "reason": "New interest"}],
+                                  expected_version=1, exclusions=[{"all": ["excluded"], "reason": "Out of scope"}])
+        rec = next(rec for rec in self.monitor.recommendations()[0] if rec["work_id"] != repeat_work)
+        self.assertEqual(rec["first_match_origin"], "profile")
+        reeval_work = rec["work_id"]
+        cross_doi = DOI + "-cross"
+        cross = record(cross_doi, doi=cross_doi, url="https://doi.org/" + cross_doi,
+                       title="Cross-listed microbiota donor paper", online_date="2019-03")
+        other_hit = dict(cross, title="Second journal microbiota donor paper", print_date="2019-04")
+        second = self.check_window_source("second", AFTER, other_hit, repeat)
+        journal = self.run_journal(cross, repeat, reeval,
+                                   record("excluded", doi=DOI + "-excluded", title="Excluded microbiota donor paper"),
+                                   until=AFTER)
+        self.assertEqual((journal["matched"], journal["excluded"], second["matched"]), (3, 1, 2))
+        cross_work = next(rec["work_id"] for rec in self.monitor.recommendations()[0]
+                          if rec["first"]["payload"]["doi"] == cross_doi)
+        return cross, cross_work, repeat_work, reeval_work
+
+    def test_journal_window_counts_links_replay_and_reading_decisions(self):
+        cross, cross_work, repeat_work, reeval_work = self.populate_journal_window_fixture()
+        cross_doi = cross["doi"]
+        with offline_inbox(self.store.path) as base:
+            def read(path):
+                with urlopen(base + path) as response:
+                    return response.read().decode()
+
+            recommendations = read("/recommendations")
+            entry = re.search(r'<a href="([^"]+)">期刊窗口回执</a>', recommendations)[1]
+            monitor_page = read(entry)
+            url = re.search(rf'<a href="([^"]+)">{NEXT} UTC</a>', monitor_page)[1]
+            page = read(url)
+            self.assertIn("成功 · 唯一命中文献 3 篇", page)
+            self.assertIn("各刊回执与历史覆盖", page)
+            groups = {}
+            for key, label in (("first", "首次命中"), ("repeat", "此前已命中"), ("unknown", "历史不足")):
+                link, number = re.search(rf'<a href="(#{key})">{label} <span>(\d+)</span></a>', page).groups()
+                linked = read(url + link)
+                group = re.search(rf'<section class="panel" id="{key}">(.*?)</section>', linked, re.S)[1]
+                ids = re.findall(r'id="window-work-(\d+)"', group)
+                self.assertEqual(len(ids), int(number))
+                groups[key] = {int(value) for value in ids}
+            self.assertEqual(groups, {"first": {cross_work, reeval_work}, "repeat": {repeat_work}, "unknown": set()})
+            self.assertTrue(groups["first"].isdisjoint(groups["repeat"]))
+            self.assertEqual(sum(map(len, groups.values())), 3)
+            for label in (f"DOI {cross_doi}", f"PMID {PMID}", "Cross-listed microbiota donor paper",
+                          "Second journal microbiota donor paper", "在线发表 2019-03", "卷期出版 2019-04",
+                          "推荐已保留", "推荐操作历史"):
+                self.assertIn(label, page)
+            self.assertIn(f'<a href="https://doi.org/{cross_doi}">Cross-listed microbiota donor paper</a>', page)
+            self.assertNotIn("Excluded microbiota donor paper", page)
+            for label in ("Topic A · 收录", "Topic B · 略过"):
+                link = unescape(re.search(rf'<a href="([^"]+)">{label}</a>', page)[1])
+                self.assertIn(f'id="work-{repeat_work}"', read(link))
+            self.assertEqual(self.monitor.run_source("journal", until=AFTER, today=TODAY,
+                                                     fetch=self.fail)["state"], "up_to_date")
+            self.assertEqual(self.monitor.run_source("second", until=AFTER, today=TODAY,
+                                                     fetch=self.fail)["state"], "up_to_date")
+            self.assertEqual(read(url), page)
+            self.monitor.save_source(id="second", kind="journal", name="Renamed journal",
+                                     locator="1111-2222", start=START, expected_revision=1)
+            self.check_window_source("second", str(TODAY), dict(cross, title="New microbiota donor title"))
+            self.assertEqual(read(url), page)
+
+    def test_journal_window_coverage_failure_zero_and_missing_history(self):
+        self.register("second", "journal", "1111-2222")
+
+        def unavailable(*_):
+            raise OSError("synthetic transport failure")
+
+        failed = self.monitor.run_source("second", today=TODAY, until=NEXT, fetch=unavailable)
+        self.assertEqual((failed["state"], failed["matched"], failed["watermark"]), ("failed", None, None))
+        with offline_inbox(self.store.path) as base:
+            def read(day):
+                with urlopen(base + f"/monitoring/journal-window?day={day}") as response:
+                    return response.read().decode()
+
+            failure = read(START)
+            self.assertIn("本窗暂无成功回执", failure)
+            self.assertIn("second · 读取或提交失败", failure)
+            self.assertNotIn("成功 · 零命中", failure)
+            self.assertNotIn("窗口命中分组", failure)
+            recoverable = self.run_journal(record(), until=NEXT)
+            partial = read(START)
+            self.assertIn("窗口数据不全 · 已核实唯一命中文献 1 篇", partial)
+            self.assertIn("second · 读取或提交失败", partial)
+            self.assertEqual(self.check_window_source("second", NEXT)["matched"], 0)
+            mixed = read(START)
+            self.assertIn("second · 成功 · 零命中", mixed)
+            self.assertIn("成功 · 唯一命中文献 1 篇", mixed)
+            # Another older success still proves a repeat even after one archive loses rows.
+            self.check_window_source("second", AFTER, record())
+            self.run_journal(until=AFTER)
+            next_doi = DOI + "-history"
+            self.check_window_source("second", str(TODAY), record(next_doi, doi=next_doi), record())
+            self.run_journal()
+            self.assertIn('href="#first">首次命中 <span>1</span>', read(AFTER))
+            with self.store.connection(write=True) as db:
+                db.execute("DELETE FROM monitor_run_item WHERE run_id=?", (recoverable["id"],))
+            gap = read(AFTER)
+            self.assertIn(f"缺少完整回执 [{START}, {NEXT})", gap)
+            self.assertIn('href="#first">首次命中 <span>0</span>', gap)
+            self.assertIn('href="#repeat">此前已命中 <span>1</span>', gap)
+            self.assertIn('href="#unknown">历史不足 <span>1</span>', gap)
+            unknown = re.search(r'<section class="panel" id="unknown">(.*?)</section>', gap, re.S)[1]
+            self.assertIn(f"DOI {next_doi}", unknown)
+            self.assertNotIn(f"DOI {DOI} ·", unknown)
+            self.assertIn("成功回执存档不全", read(START))
+
+    def test_journal_window_all_sources_zero_and_late_earlier_match(self):
+        self.register("second", "journal", "1111-2222")
+        self.run_journal(until=NEXT)
+        self.run_journal(record(), until=AFTER)
+        self.check_window_source("second", NEXT, record())
+        self.check_window_source("second", AFTER)
+        self.run_journal()
+        self.check_window_source("second", str(TODAY))
+        with offline_inbox(self.store.path) as base:
+            with urlopen(base + f"/monitoring/journal-window?day={NEXT}") as response:
+                page = response.read().decode()
+            self.assertIn('href="#repeat">此前已命中 <span>1</span>', page)
+            self.assertIn(f"最早可证命中窗口 {START} UTC", page)
+            with urlopen(base + f"/monitoring/journal-window?day={AFTER}") as response:
+                zero = response.read().decode()
+            self.assertIn(f"[{AFTER}, 2026-05-04) UTC · 成功 · 零命中", zero)
+            self.assertEqual(re.findall(r'<span>(\d+)</span>', zero), ["0", "0", "0"])
+
+    def test_journal_window_conflicting_receipt_keeps_its_own_identity(self):
+        repeat = record(pmid=PMID)
+        self.run_journal(repeat, until=NEXT)
+        self.action("retain")
+        self.register("second", "journal", "1111-2222", start=NEXT)
+        self.run_journal(dict(repeat, pmid="900000099", title="Conflicting microbiota donor identity"), until=AFTER)
+        self.check_window_source("second", AFTER, repeat)
+        with offline_inbox(self.store.path) as base:
+            with urlopen(base + f"/monitoring/journal-window?day={NEXT}") as response:
+                page = response.read().decode()
+            self.assertIn("窗口数据不全 · 已核实唯一命中文献 1 篇", page)
+            self.assertIn('href="#repeat">此前已命中 <span>1</span>', page)
+            repeat_group = re.search(r'<section class="panel" id="repeat">(.*?)</section>', page, re.S)[1]
+            self.assertIn("推荐已保留", repeat_group)
+            self.assertNotIn("900000099", repeat_group)
+            unresolved = re.search(r'<section class="panel"><h2>书目标识待核(.*?)</section>', page, re.S)[1]
+            self.assertIn("PMID 900000099", unresolved)
+            self.assertNotIn("推荐已保留", unresolved)
 
     def action(self, action, topic=None, expected=None):
         rec = self.monitor.recommendations()[0][0]

@@ -67,6 +67,67 @@ def replay_sequence(monitor, *, on_receipt=None):
 
 
 class StandardReviewTest(unittest.TestCase):
+    def test_all_sources_cli_reports_each_attempt_after_one_timeout(self):
+        inputs = {SOURCE_ID: FIXTURE.read_bytes, BSI_SOURCE_ID: BSI_FIXTURE.read_bytes,
+                  GUT_TESTING_SOURCE_ID: GUT_TESTING_FIXTURE.read_bytes}
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "inbox.sqlite3"
+
+            def run(expected_exit):
+                output = io.StringIO()
+                with (patch("sys.argv", ["monitor_cli", "--db", str(path), "standard-check", "--all"]),
+                      patch("inbox.monitor.check_standard", side_effect=lambda store, source, **_: check(
+                          store, source, replay_fetch=inputs[source])), redirect_stdout(output)):
+                    self.assertEqual(monitor_cli(), expected_exit)
+                return json.loads(output.getvalue())
+
+            baseline = run(0)
+            self.assertEqual((baseline["status"], baseline["succeeded"], baseline["failed"]),
+                             ("succeeded", 3, 0))
+            self.assertEqual([row["state"] for row in baseline["results"]], ["baseline"] * 3)
+            inputs[BSI_SOURCE_ID] = fail_read
+            changed = GUT_TESTING_FIXTURE.read_bytes().replace(b"Current", b"Withdrawn")
+            inputs[GUT_TESTING_SOURCE_ID] = lambda: changed
+            partial = run(1)
+            repeated = run(1)
+            for batch in (partial, repeated):
+                self.assertEqual((batch["status"], batch["succeeded"], batch["failed"]),
+                                 ("partial_failure", 2, 1))
+                self.assertEqual([row["source_id"] for row in batch["results"]], list(inputs))
+                self.assertEqual([row["detail_path"] for row in batch["results"]],
+                                 [DETAIL_PATH, PROBIOTICS_DETAIL_PATH, GUT_TESTING_DETAIL_PATH])
+                self.assertEqual([row["state"] for row in batch["results"]],
+                                 ["unchanged", "read_failed", "changed"])
+                receipts = [row["receipt"] for row in batch["results"]]
+                self.assertEqual(receipts[1]["error"], "TimeoutError")
+                self.assertEqual(receipts[1]["last_success"], baseline["results"][1]["receipt"]["last_success"])
+                for receipt in receipts:
+                    self.assertLessEqual(batch["started_at"], receipt["started_at"])
+                    self.assertLessEqual(receipt["finished_at"], batch["finished_at"])
+            delta = partial["results"][2]["receipt"]
+            repeat = repeated["results"][2]["receipt"]
+            self.assertIsNotNone(delta["change_id"])
+            self.assertEqual(delta["change_id"], repeat["change_id"])
+            self.assertNotEqual(delta["id"], repeat["id"])
+            current = Monitor(Store(path)).status()["standard_sources"][2]
+            self.assertEqual([row["id"] for row in current["changes"]], [delta["change_id"]])
+
+    def test_all_sources_cli_reports_runner_errors_without_fabricating_receipts(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "inbox.sqlite3"
+            output = io.StringIO()
+            with (patch("sys.argv", ["monitor_cli", "--db", str(path), "standard-check", "--all"]),
+                  patch.object(Monitor, "run_standard", side_effect=RuntimeError("private detail")) as check_one,
+                  redirect_stdout(output)):
+                self.assertEqual(monitor_cli(), 1)
+            summary = json.loads(output.getvalue())
+            self.assertEqual((summary["status"], summary["succeeded"], summary["failed"]), ("failed", 0, 3))
+            self.assertEqual([call.args[0] for call in check_one.call_args_list],
+                             [SOURCE_ID, BSI_SOURCE_ID, GUT_TESTING_SOURCE_ID])
+            for result in summary["results"]:
+                self.assertEqual((result["state"], result["error"], result["receipt"]),
+                                 ("check_error", "RuntimeError", None))
+
     def test_replay_and_read_only_paths(self):
         browser = build_opener(ProxyHandler({}))
         with version_fixture() as (store, _, bases, _):

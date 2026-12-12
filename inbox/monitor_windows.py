@@ -8,16 +8,23 @@ from .monitor_schema import RECEIPT_IDENTITY_COMPATIBLE, RECEIPT_RECOMMENDATION
 from .monitor_sources import utc_day
 
 
+JOURNAL_RECEIPTS = """SELECT r.*, count(ri.item_id) AS stored,
+            count(CASE WHEN ri.reason!='' AND ri.exclusion_reason='' THEN 1 END) AS stored_hits
+        FROM monitor_source source JOIN monitor_run r ON r.source_id=source.id
+        LEFT JOIN monitor_run_item ri ON ri.run_id=r.id
+        WHERE source.kind='journal' AND r.start>=source.initial_start"""
+
+
+def counts_match(run):
+    return (run["checked"], run["matched"]) == (run["stored"], run["stored_hits"])
+
+
 def _coverage(db, day):
     sources = {row["id"]: dict(row, prior_gaps=[], attempts=[]) for row in db.execute(
         """SELECT id,name,initial_start FROM monitor_source
            WHERE kind='journal' AND initial_start<=? ORDER BY name,id""", (day,))}
     archived = defaultdict(list)
-    for row in db.execute("""SELECT r.*, count(ri.item_id) AS stored,
-            count(CASE WHEN ri.reason!='' AND ri.exclusion_reason='' THEN 1 END) AS stored_hits
-        FROM monitor_source source JOIN monitor_run r ON r.source_id=source.id
-        LEFT JOIN monitor_run_item ri ON ri.run_id=r.id
-        WHERE source.kind='journal' AND r.start>=source.initial_start
+    for row in db.execute(f"""{JOURNAL_RECEIPTS}
           AND (r.start=? OR (r.start<? AND r.state='succeeded'))
           AND r.end=date(r.start,'+1 day')
         GROUP BY r.id ORDER BY r.start,r.id""", (day, day)):
@@ -33,7 +40,7 @@ def _coverage(db, day):
         cursor = source["initial_start"]
         for start, runs in by_day.items():
             run = runs[0]
-            if len(runs) != 1 or (run["checked"], run["matched"]) != (run["stored"], run["stored_hits"]):
+            if len(runs) != 1 or not counts_match(run):
                 continue
             if start == day:
                 source["complete"] = True

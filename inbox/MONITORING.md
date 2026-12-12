@@ -90,9 +90,15 @@ n8n execute --id=RadarWeChatWf032
 
 CLI 和手动工作流都可复跑。若继续检查下一日，公众号需要下一日的完整导出。两套工作流分别只覆盖启用的同类来源。以上入口无需发布工作流或切换常驻服务。 [#32 验收索引](evidence/issue32-subscriptions.md)
 
-## 发布方标准目录复查（#87）
+## 发布方标准目录复查
 
-首个固定来源 `gb-t-41910-2022` 复用正式标准目录登记的公开 URL 和已核实元数据。标准是时点快照，不占用期刊/公众号的闭合日窗、画像版本、水位或推荐表。沿用 `Monitor`、`monitor_cli`、SQLite 事务和状态回执入口；`status`（包括负责人 MCP 的 `monitor_status`）新增 `standard_sources`，不改变既有订阅项。每次手动触发都读同一目录，不需要研究画像。
+手动复查按 `standard-check --source` 选择正式目录已登记的来源。每次手动触发读取所选文件的公开目录。CLI `status` 与负责人 MCP `monitor_status` 在 `standard_sources` 按 `source_id` 返回回执，继续在 `sources` 返回既有订阅项。标准复查使用独立的时点快照，可在没有研究画像的库运行。
+
+| 来源 ID | 标准方向 | 核对字段 |
+| --- | --- | --- |
+| `gb-t-41910-2022` | 粪菌移植相关 | 标准号（含年份版本）、中文名称、标准状态、发布日、实施日、发布单位 |
+| `bs-iso-19344-2015` | 益生菌相关 | BSI 英国版文号、目录题名、英国版状态 |
+| `pd-cen-ts-17626-2021` | 肠菌检测 | BSI 英国版文号、目录题名、英国版状态 |
 
 在独立私有库（或按 [UPGRADE](UPGRADE.md) 升级、对账后的隔离副本）复验：
 
@@ -102,16 +108,16 @@ mkdir -p .rr-inbox/standard-check
 export RR_MONITOR_ROOT="$PWD"
 export RR_MONITOR_DB="$PWD/.rr-inbox/standard-check/inbox.sqlite3"
 python3 -m inbox.monitor_cli --db "$RR_MONITOR_DB" status
-python3 -m inbox.monitor_cli --db "$RR_MONITOR_DB" standard-check --source gb-t-41910-2022
-python3 -m inbox.monitor_cli --db "$RR_MONITOR_DB" standard-check --source gb-t-41910-2022
-python3 -m inbox --db "$RR_MONITOR_DB" --offline --tracking-interval-seconds 0 --port 8765
+python3 -m inbox.monitor_cli --db "$RR_MONITOR_DB" standard-check --source pd-cen-ts-17626-2021
+python3 -m inbox.monitor_cli --db "$RR_MONITOR_DB" status
+python3 -m inbox --db "$RR_MONITOR_DB" --offline --interval-seconds 0 --tracking-interval-seconds 0 --port 8765
 ```
 
-打开 [标准详情](http://127.0.0.1:8765/standards/fecal-transplant/gb-t-41910-2022)，也可从 [已发布标准目录](http://127.0.0.1:8765/standards/fecal-transplant?status=published) 进入。有明确国标版本书目的课题从 [标准筛选](http://127.0.0.1:8765/?filter=all&type=standard) 进入原版本详情并返回原筛选；空库不会凭空出现课题书目。公开标准回执不包含课题数据。网页仅查询已存回执，不发起外部检查或写操作。
+从收件箱侧栏「标准」进入所选方向和文件详情，查看已存回执。上例对应 [肠菌检测技术规范详情](http://127.0.0.1:8765/standards/gut-testing/pd-cen-ts-17626-2021)。有明确国标版本书目的课题仍可从 [标准筛选](http://127.0.0.1:8765/?filter=all&type=standard) 进入原版本详情并返回原筛选。
 
-- 业务字段：标准号（含年份版本）、中文名称、标准状态、发布日、实施日、发布单位。忽略样式、脚本、其他非登记字段和外层排版；标点宽度及空白作规范化。缺失、歧义、非法日期或非该标准号系列不能形成成功观察。原始响应 SHA-256 是证据指纹，不作为差异判断。
+- BSI 两个来源分别核对完整英国版文号。其他产品、其他年份和仅有国际版文号均记为字段证据不足。国标仍按已登记文号系列核对。原始响应 SHA-256 用于存证，字段差异按规范化后的元数据判断。
 - 正式目录和原核对日期不由抓取自动改写。首次与正式记录一致时为 `baseline`，之后一致为 `unchanged`；即使首次成功已观察到差异也标为 `changed`，不能将未经复核的观察冒充正式基线。分别保留最近尝试、最近成功及最近与正式记录一致的检查、UTC 时间、官方 URL 和响应摘要指纹。待复核差异按正式前值和规范化观察值唯一入库，同一差异重试新增检查回执而不重复新增差异。若后续观察恢复一致，历史差异仍可复核，页面将其标为历史观察；本轮没有人工确认或自动正式目录更新操作。
 - `read_failed` 与 `missing_fields` 分开记录，并保留最近成功观察；同来源较新的开始会取代仍在途的旧检查，旧执行不得覆盖新结果；进程中断后可手动重跑。成功比较（包括待核变化）退出 0，读取/字段失败或被取代退出 1。回放适配器只在隔离测试中使用，有测试标记且与实取不能混用同一库；不作为生产 CLI 参数。
-- 可在获准的隔离 n8n 中导入 [标准手动复查工作流](workflows/standard.json)（`RadarStandard087`），使用上面的环境变量，沿用既有 Execute Command 节点启用约定，反复执行同一手动入口。工作流未发布且不含定时节点；目前没有生产定时任务，启用频率和生产副本切换须另行验收决定。
+- 可在获准的隔离 n8n 中导入固定选择 `gb-t-41910-2022` 的 [手动复查工作流](workflows/standard.json)（`RadarStandard087`）。工作流沿用既有 Execute Command 节点启用约定，无定时节点。
 
-[固定输入、运行回执及复现步骤](evidence/issue87.md)。
+[国标隔离验收](evidence/issue87.md) · [益生菌隔离验收](evidence/issue97-bsi-review.md) · [肠菌检测隔离验收](evidence/issue103-bsi-gut-testing-review.md)

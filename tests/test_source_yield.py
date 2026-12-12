@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 
 from inbox.demo import DEMO
 from inbox.monitor import Monitor
-from inbox.pubmed import Paper
+from inbox.pubmed import BATCH_SIZE, Paper
 from inbox.source_yield import source_yield
 from inbox.store import Store
 from tests.test_monitor import START, NEXT, AFTER, TODAY, RULES, record
@@ -117,6 +117,46 @@ class YieldTest(unittest.TestCase):
         with self.a.connection(write=True) as db:
             db.execute("DELETE FROM discovery WHERE run_id=3")
         self.assert_uncertain_retry(3)
+
+    def stage_first_batch(self, store, key):
+        run = store.enqueue("backfill")
+        store.claim(topic_id=store.topic_id)
+        ids = [str(900010000 + n) for n in range(BATCH_SIZE + 1)]
+        store.snapshot(run, ids, "synthetic")
+        papers = [Paper(pmid, "Synthetic", "1999", "1999-01-01", "test",
+                        paper(key)["doi"] if n == 0 else None) for n, pmid in enumerate(ids)]
+        store.stage(run, 0, papers[:-1], "first")
+        store.fail(run, "last batch unavailable")
+        return run, papers[-1]
+
+    def test_staged_doi_until_retry_completes(self):
+        before = self.report()["papers"][2]["intake_receipts"]
+        run, last = self.stage_first_batch(self.a, "z")
+        self.assert_uncertain_retry(run)
+        self.assertEqual(self.report()["papers"][2]["intake_receipts"], before)
+        self.a.retry(run)
+        self.a.claim(topic_id=1)
+        self.a.stage(run, BATCH_SIZE, [last], "last")
+        self.assert_uncertain_retry(run)
+        self.a.complete(run)
+        self.assertEqual(self.report()["total"]["sets"]["overlap"], [2, 3])
+
+    def test_staging_does_not_prove_coverage_or_intake(self):
+        self.a.save(dict(DEMO, name="New", start=NEXT, end=NEXT))
+        run, _ = self.stage_first_batch(self.a, "x")
+        report = self.report()
+        self.assertFalse(report["search"]["complete"])
+        self.assertEqual(report["papers"][0]["topic_runs"], [run])
+        self.assertEqual(report["papers"][0]["intake_receipts"], [])
+        self.assertEqual(report["total"]["sets"]["overlap"], [2])
+        self.assertEqual(report["total"]["sets"]["unattributed"], [1, 3])
+
+    def test_other_topic_and_unrelated_staging(self):
+        self.stage_first_batch(self.b, "z")
+        self.stage_first_batch(self.a, "unrelated")
+        report = self.report()
+        self.assertEqual(report["papers"][2]["topic_runs"], [])
+        self.assertEqual(report["total"]["sets"]["exclusive_included"], [3])
 
     def test_prior_search_intake(self):
         self.a.save(dict(DEMO, name="Earlier", start=START, end=START))

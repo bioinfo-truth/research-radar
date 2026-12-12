@@ -56,6 +56,8 @@ PY
 
 ## 复查与历史入题回执
 
+- 同课题相交轮次尚未核实的批次，按暂存的规范化 DOI 和 PMID 分别匹配权威标识。若指向不同书目，两者均保留为候选。暂存命中可阻止独有判定，不能证明重合、完整覆盖或正式入题。
+- 合成复查 51 篇，首批 50 篇中 PMID 900010000 的 DOI 匹配 Z，末批失败。轮次 3 返回 `verified=false`、`work_ids=[3]`。右刊与合计保留 `included=[3]`，同时列为 `unattributed=[3]`，独有和独有收录均为空。合计重合仍为 [2]，补齐末批并完成整轮后变为 [2,3]。B 的暂存命中及 A 的无关批次均不影响 A 的独有收录。
 - 同窗复查抓取失败或缺失 discovery 行时，按权威 PMID 将检索快照关联到书目。此轮的 `verified=false`，不能补足覆盖。即使另一轮已完整覆盖，受影响书目仍待核，除非已有可核实的同期重合。检索状态 zero 只表示已核实轮次零命中，须结合待核集合读取。
 - 合成复查命中 Z（PMID 900000003）后模拟上述两种故障。右刊与合计均为 `unattributed=[3]`、`included=[3]`、`exclusive=[]`、`exclusive_included=[]`。Y 仍属同期重合，X 仍属历史重复。
 - `papers[].intake_receipts` 列出本课题最早入题的并列依据。search 用 run_id，citation 用 run_id、seed_id、source、direction，selection 用 topic_id 与 work_id 查选入记录。时间不明时不推断首次依据。

@@ -51,6 +51,14 @@ def _topic_windows(db, topic, start, end):
                 SELECT i.work_id FROM json_each(?) j JOIN identifier i
                 ON i.kind='pmid' AND i.value=j.value WHERE j.type='text'
             """, (run["pmids"],)))
+        if not valid:
+            # Staged summaries can link a new PMID to a journal DOI before
+            # publication. Keep both candidates if their identifiers disagree.
+            works.update(row[0] for row in db.execute("""
+                SELECT i.work_id FROM staging s JOIN identifier i
+                ON (i.kind='doi' AND i.value=s.doi) OR (i.kind='pmid' AND i.value=s.pmid)
+                WHERE s.run_id=?
+            """, (run["id"],)))
         receipt.update(verified=valid, contained=contained, work_ids=sorted(works))
         if valid and run["version"] == topic["version"] and run["start"] <= cursor:
             cursor = max(cursor, run["end"])

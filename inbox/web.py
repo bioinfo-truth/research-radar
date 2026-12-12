@@ -427,9 +427,8 @@ def citation_history(runs, token, *, topic_id=1, offline=False):
                 {token}{hidden("run_id", run["id"])}
                 <button class="quiet compact" type="submit">继续失败组</button>
               </form>"""
-        elif token is not None and run["state"] == "partial" and not offline:
-            hint = "下个定时周期将检查当前跟踪名单。" if scheduled else "可用顶部「采集一层引文」重新采集。"
-            retry = f'<p class="muted">{hint}</p>'
+        elif token is not None and run["state"] == "partial" and not offline and not scheduled:
+            retry = '<p class="muted">可用顶部「采集一层引文」重新采集。</p>'
         error = f'<p class="error">{escape(run["error"])}</p>' if run["error"] else ""
         entries.append(f"""
           <li id="citation-run-{run["id"]}">
@@ -766,8 +765,84 @@ def article(paper, paths, token, view_fields, version, zotero=None, *, standard_
     """
 
 
+def tracking_schedule(store, seeds, *, interval, offline, timer):
+    tracked = [seed for seed in seeds if seed["tracking"]]
+    if offline:
+        builtin = "当前入口离线，内建定期前向引文已暂停。"
+    elif interval:
+        cadence = "24 小时" if interval == TRACKING_INTERVAL else f"{interval:,} 秒"
+        builtin = f"内建跟踪每 {cadence}检查一次已标记种子，入队时固定主题版本和跟踪名单。"
+        if tracked:
+            due = store.tracking_deadline(interval)
+            if due and due > datetime.now(UTC):
+                builtin += f' 下次内建计划 {due:%Y-%m-%d %H:%M:%S}（UTC）。'
+            else:
+                builtin += " 下次内建时间尚未确认。"
+        else:
+            builtin += " 当前课题暂无已标记种子。"
+    else:
+        builtin = "" if timer else "内建定期前向引文已暂停。"
+    built_in_status = f'<p class="muted">{builtin}</p>' if builtin else ""
+    if timer is None:
+        return built_in_status + '<p class="muted">本课题未绑定外部单篇引文排期。</p>'
+
+    pmid = timer.pmid
+    status = None if offline else timer.read(store.path, eligible=any(seed["pmid"] == pmid for seed in tracked))
+    baseline, natural = store.single_seed_tracking_receipts(pmid, status.natural_run if status else None)
+    if status is None:
+        schedule = "当前入口离线，未核对外部排期。"
+        receipt = "离线模式未核对自然运行回执。"
+    else:
+        schedule = {
+            "active": "外部单篇排期生效。",
+            "no_future": "计时器在运行，当前无可信的下次计划时间。",
+            "disabled": "外部单篇排期已停用。",
+            "ineligible": "当前课题版本的该文献未标记跟踪，外部单篇排期对其不生效。",
+            "unavailable": "当前无法核实外部单篇排期。",
+        }[status.state]
+        if status.cadence:
+            schedule += f" {status.cadence}。"
+        if status.next_due and status.next_due > datetime.now(UTC):
+            schedule += f" 下次计划 {status.next_due:%Y-%m-%d %H:%M %Z}。"
+        elif status.state == "active":
+            schedule = "计时器在运行，下次计划时间待刷新确认。"
+        if natural:
+            history_url = escape(inbox_url(topic_id=store.topic_id, citation_detail=natural["id"]))
+            finished = f' · 结束 {escape(natural["finished_at"])}' if natural["finished_at"] else ""
+            counts = (f' · 去重 {natural["observed_works"]} 篇 · 首次入题 {natural["first_intakes"]} 篇'
+                      if natural["coverage"]["complete"] and not natural["unknown_intakes"] else "")
+            receipt = (f'<a href="{history_url}#citation-run-{natural["id"]}">轮次 #{natural["id"]}</a>'
+                       f' · {CITATION_STATES[natural["state"]]}'
+                       f' · 该轮计划 {escape(natural["scheduled_at"])}{finished}{counts}')
+        elif status.last_trigger == 0:
+            receipt = "暂无自然运行回执。"
+        elif status.last_trigger:
+            trigger = datetime.fromtimestamp(status.last_trigger / 1_000_000, UTC)
+            receipt = f"最近自然触发 {trigger:%Y-%m-%d %H:%M:%S}（UTC），该次引文回执暂无法核实。"
+        else:
+            receipt = "当前无法核实自然运行回执。"
+
+    baseline_text = "暂无可核实的单篇跨源基线。"
+    if baseline:
+        history_url = escape(inbox_url(topic_id=store.topic_id, citation_detail=baseline["id"]))
+        counts = baseline.get("finished_counts")
+        candidates, first = ((counts["candidates"], counts["new_count"]) if counts else
+                             (baseline["observed_works"], baseline["first_intakes"]))
+        intake = f'{first} 篇'
+        if not counts and baseline["unknown_intakes"]:
+            intake = f'未知（已确认 {intake}）'
+        baseline_text = (f'<a href="{history_url}#citation-run-{baseline["id"]}">轮次 #{baseline["id"]}</a>'
+                         f' · 跨源去重 {candidates} 篇 · 首次入题 {intake}')
+    return f"""{built_in_status}
+      <section id="external-citation-schedule" aria-label="单篇引文排期">
+        <p><strong>外部单篇跟踪 · PMID {escape(pmid)}</strong><br>{escape(schedule)}</p>
+        <p><strong>引文基线</strong> · {baseline_text}</p>
+        <p><strong>最近自然运行回执</strong> · {receipt}</p>
+      </section>"""
+
+
 def page(store, selected, csrf, message="", error=False, interval=0, *, history=False,
-         model_version=None, offline=False, tracking_interval=0, arrival="all", zotero=None,
+         model_version=None, offline=False, tracking_interval=0, citation_timer=None, arrival="all", zotero=None,
          literature_type="all", tags=(), citation_detail=None):
     read_only = csrf is None
     day = datetime.now(UTC).date()
@@ -891,10 +966,6 @@ def page(store, selected, csrf, message="", error=False, interval=0, *, history=
     refresh = escape(inbox_url(selected, history=history, arrival=arrival, topic_id=store.topic_id,
                                literature_type=literature_type, tags=tags))
     schedule = f"定时更新每 {interval:,} 秒检查一次，首次回溯完成后启用。" if interval else "定时更新未启用。"
-    tracking_schedule = "定期前向引文已暂停。"
-    if tracking_interval and not offline:
-        cadence = "24 小时" if tracking_interval == TRACKING_INTERVAL else f"{tracking_interval:,} 秒"
-        tracking_schedule = f"每 {cadence} 检查一次已标记种子。入队时固定主题版本和跟踪名单。"
     demo = ""
     if not topic and store.topic_id == 1 and not read_only:
         demo = f'<form action="/demo" method="post">{token}<button class="quiet">载入公开示例</button></form>'
@@ -915,7 +986,12 @@ def page(store, selected, csrf, message="", error=False, interval=0, *, history=
         screening = f'<div class="scope-hint">{status} <a href="{refresh}">刷新</a>{retry}</div>'
     analysis_link = f'<a href="/analysis?topic={store.topic_id}">已收录文献分析</a>' if topic else ""
     title = "只读收件箱" if read_only else "文献收件箱"
-    citation_hint = "" if read_only else f'<p class="muted">手动采集查询参考文献与前向引用。{tracking_schedule}</p>'
+    citation_hint = ""
+    if not read_only:
+        timer = citation_timer if citation_timer and citation_timer.topic_id == store.topic_id else None
+        citation_hint = tracking_schedule(store, seeds, interval=tracking_interval, offline=offline, timer=timer)
+        if not offline:
+            citation_hint = '<p class="muted">手动采集查询参考文献与前向引用。</p>' + citation_hint
     schedule_hint = "" if read_only else f'<p class="muted">{schedule}</p>'
     return f"""<!doctype html>
 <html lang="zh-Hans">
@@ -956,7 +1032,7 @@ def page(store, selected, csrf, message="", error=False, interval=0, *, history=
           {topic_form(topic, token)}
         </section>
         {seed_panel(topic, seeds, token, view_fields)}
-        <section class="panel">
+        <section class="panel" id="citation-panel">
           <div class="panel-heading"><h2>一层引文采集</h2><a href="{refresh}">刷新</a></div>
           {citation_hint}
           {citation_history(citation_runs, token, topic_id=store.topic_id, offline=offline)}

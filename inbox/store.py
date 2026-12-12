@@ -1547,6 +1547,17 @@ class Store:
                        (interval, deadline, self.topic_id))
             return deadline
 
+    def tracking_deadline(self, interval):
+        with self.connection() as db:
+            row = db.execute("SELECT next_due FROM citation_schedule WHERE id=? AND interval_seconds=?",
+                             (self.topic_id, interval)).fetchone()
+        if row:
+            try:
+                return datetime.fromtimestamp(row["next_due"], UTC)
+            except (OSError, OverflowError, TypeError, ValueError):
+                pass
+        return None
+
     def claim_citation(self, *, topic_id=None):
         with self.connection(write=True) as db:
             row = db.execute(
@@ -1756,6 +1767,42 @@ class Store:
         with self.connection() as db:
             citation = CitationHistory(db, self.topic_id, read_only=self.read_only)
             return self._citation_receipts(db, citation, limit, run_id=run_id)
+
+    def single_seed_tracking_receipts(self, pmid, natural):
+        """Read the seed's shared forward baseline and the scheduler's verified enqueue."""
+        with self.connection() as db:
+            citation = CitationHistory(db, self.topic_id)
+            groups = defaultdict(dict)
+            for (seed_pmid, doi, direction, source), task in citation.first_complete.items():
+                if seed_pmid == pmid and direction == "forward":
+                    groups[doi][source] = task["run_id"]
+            baseline_ids = {next(iter(runs.values())) for runs in groups.values()
+                            if runs.keys() == set(SOURCES) and len(set(runs.values())) == 1}
+            ids = baseline_ids | ({natural.run_id} if natural else set())
+            receipts = {}
+            for run_id in ids:
+                runs = self._citation_receipts(db, citation, 1, run_id=run_id)
+                if not runs or not runs[0]["scheduled_at"]:
+                    continue
+                run = runs[0]
+                tasks = run["tasks"]
+                if (len(tasks) == len(SOURCES)
+                        and len(run["seeds"]) == 1 and run["seeds"][0]["pmid"] == pmid
+                        and {(task["source"], task["direction"]) for task in tasks}
+                        == {(source, "forward") for source in SOURCES}):
+                    receipts[run_id] = run
+            baseline = next((receipts[run_id] for run_id in sorted(baseline_ids)
+                             if run_id in receipts and receipts[run_id]["coverage"]["complete"]), None)
+            latest = receipts.get(natural.run_id) if natural else None
+            if latest:
+                try:
+                    created = datetime.fromisoformat(latest["created_at"]).replace(tzinfo=UTC).timestamp()
+                except (TypeError, ValueError):
+                    latest = None
+                else:
+                    if not natural.started_at <= created <= natural.logged_at:
+                        latest = None
+            return baseline, latest
 
     def _citation_receipts(self, db, citation, limit, *, run_id=None, detail_run=None):
         rows = db.execute(

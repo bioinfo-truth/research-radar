@@ -25,6 +25,9 @@ OFFICIAL = "https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=FE0C66561094B162
 BSI_NUMBER = "BS ISO 19344:2015"
 BSI_STATUS = "Current"
 BSI_OFFICIAL = "https://knowledge.bsigroup.com/products/milk-and-milk-products-starter-cultures-probiotics-and-fermented-products-quantification-of-lactic-acid-bacteria-by-flow-cytometry"
+GUT_TESTING_NUMBER = "PD CEN/TS 17626:2021"
+GUT_TESTING_STATUS = "Current"
+GUT_TESTING_OFFICIAL = "https://knowledge.bsigroup.com/products/molecular-in-vitro-diagnostic-examinations-specifications-for-pre-examination-processes-for-human-specimen-isolated-microbiome-dna"
 PLAN = "20213264-T-469"
 PLAN_SOURCE = "https://std.samr.gov.cn/gb/search/gbDetailed?mode=plan&id=YQeTonu%2FIAA%3D"
 
@@ -126,11 +129,10 @@ DEFAULT_CATALOG = StandardsCatalog((
         adoption="ISO 19344:2015（未独立核对国际版状态）",
     ),
     StandardRecord(
-        GUT_TESTING_DETAIL_PATH, GUT_TESTING_PATH, "PD CEN/TS 17626:2021",
+        GUT_TESTING_DETAIL_PATH, GUT_TESTING_PATH, GUT_TESTING_NUMBER,
         "人体样本微生物组 DNA 检测前质量控制", "published", "英国标准协会（BSI）", "2021-05-31",
-        "https://knowledge.bsigroup.com/products/molecular-in-vitro-diagnostic-examinations-specifications-for-pre-examination-processes-for-human-specimen-isolated-microbiome-dna",
-        "BSI 官方目录 · PD CEN/TS 17626:2021",
-        effectiveness="现行（Current，指 BSI 目录中的 PD CEN/TS 17626:2021）", category="技术规范",
+        GUT_TESTING_OFFICIAL, f"BSI 官方目录 · {GUT_TESTING_NUMBER}",
+        effectiveness=f"现行（{GUT_TESTING_STATUS}，指 BSI 目录中的 {GUT_TESTING_NUMBER}）", category="技术规范",
         scope="含人体粪便在内的样本用于微生物组 DNA 检测前的质量控制；不涉及测序结果分析、临床解释或诊断阈值。",
     ),
 ))

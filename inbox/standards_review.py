@@ -6,6 +6,7 @@ import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, date
+from functools import partial
 from hashlib import sha256
 from html.parser import HTMLParser
 from http.client import HTTPException
@@ -15,12 +16,14 @@ from urllib.request import Request, build_opener
 from research.m0.collection.verify import NoRedirects
 
 from .standards_web import (
-    BSI_NUMBER, BSI_OFFICIAL, BSI_STATUS, CHECKED, DETAIL_PATH, NAME, NUMBER, OFFICIAL,
+    BSI_NUMBER, BSI_OFFICIAL, BSI_STATUS, CHECKED, DETAIL_PATH, GUT_TESTING_DETAIL_PATH,
+    GUT_TESTING_NUMBER, GUT_TESTING_OFFICIAL, GUT_TESTING_STATUS, NAME, NUMBER, OFFICIAL,
     PROBIOTICS_DETAIL_PATH, PUBLISHED_AND_EFFECTIVE, PUBLISHERS, STATUS,
 )
 
 SOURCE_ID = "gb-t-41910-2022"
 BSI_SOURCE_ID = "bs-iso-19344-2015"
+GUT_TESTING_SOURCE_ID = "pd-cen-ts-17626-2021"
 FORMAL = dict(number=NUMBER, name=NAME, status=STATUS, published=PUBLISHED_AND_EFFECTIVE,
               effective=PUBLISHED_AND_EFFECTIVE, publisher=PUBLISHERS)
 FIELDS = {"number": "标准号", "name": "中文标准名称", "status": "标准状态",
@@ -149,15 +152,22 @@ BSI_FORMAL = dict(
          "Quantification of lactic acid bacteria by flow cytometry",
     status=BSI_STATUS,
 )
-BSI_STATUSES = {label.casefold(): label for label in (BSI_STATUS, "Current, Under Review", "Withdrawn")}
+GUT_TESTING_FORMAL = dict(
+    number=GUT_TESTING_NUMBER,
+    name="Molecular in vitro diagnostic examinations. Specifications for pre-examination processes for human "
+         "specimen. Isolated microbiome DNA",
+    status=GUT_TESTING_STATUS,
+)
+BSI_STATUSES = {label.casefold(): label for label in ("Current", "Current, Under Review", "Withdrawn")}
 
 
-def parse_bsi_directory(raw):
+def parse_bsi_directory(raw, *, expected_number=BSI_NUMBER):
+    """Require the exact UK designator from the selected source."""
     parser = BSIDirectoryParser()
     parser.feed(raw.decode("utf-8-sig"))
     parser.close()
     if (parser.designators != 1 or parser.header_depth is not None
-            or [value for tag, value in parser.cells if tag == "h1"] != [BSI_NUMBER]):
+            or [value for tag, value in parser.cells if tag == "h1"] != [expected_number]):
         raise MissingFields("缺少或无法唯一确定已登记的英国版编号。")
     names = [value for tag, value in parser.cells if tag == "h2"]
     if len(names) != 1 or not 0 < len(names[0]) <= 400:
@@ -166,7 +176,7 @@ def parse_bsi_directory(raw):
     statuses = [heading for heading in headings if heading in BSI_STATUSES]
     if len(statuses) != 1 or headings[0] != statuses[0]:
         raise MissingFields("缺少或无法唯一确定 BSI 英国版状态。")
-    return dict(number=BSI_NUMBER, name=names[0], status=BSI_STATUSES[statuses[0]])
+    return dict(number=expected_number, name=names[0], status=BSI_STATUSES[statuses[0]])
 
 
 @dataclass(frozen=True)
@@ -181,8 +191,14 @@ class DirectorySource:
 
 SOURCES = {
     SOURCE_ID: DirectorySource(OFFICIAL, DETAIL_PATH, FORMAL, FIELDS, CHECKED, parse_directory),
-    BSI_SOURCE_ID: DirectorySource(BSI_OFFICIAL, PROBIOTICS_DETAIL_PATH, BSI_FORMAL, BSI_FIELDS,
-                                   CHECKED, parse_bsi_directory),
+    BSI_SOURCE_ID: DirectorySource(
+        BSI_OFFICIAL, PROBIOTICS_DETAIL_PATH, BSI_FORMAL, BSI_FIELDS, CHECKED,
+        partial(parse_bsi_directory, expected_number=BSI_FORMAL["number"]),
+    ),
+    GUT_TESTING_SOURCE_ID: DirectorySource(
+        GUT_TESTING_OFFICIAL, GUT_TESTING_DETAIL_PATH, GUT_TESTING_FORMAL, BSI_FIELDS, CHECKED,
+        partial(parse_bsi_directory, expected_number=GUT_TESTING_FORMAL["number"]),
+    ),
 }
 
 

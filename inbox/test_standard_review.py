@@ -12,11 +12,15 @@ from urllib.error import HTTPError
 from urllib.request import ProxyHandler, build_opener
 
 from .monitor import Monitor
-from .monitor_cli import main as monitor_cli
+from .monitor_cli import main as monitor_cli, serve_mcp
 from .standards_review import (
-    BSI_FORMAL, BSI_SOURCE_ID, FORMAL, SOURCE_ID, MissingFields, check, parse_bsi_directory, parse_directory,
+    BSI_FORMAL, BSI_SOURCE_ID, FORMAL, GUT_TESTING_FORMAL, GUT_TESTING_SOURCE_ID, SOURCE_ID,
+    MissingFields, check, parse_bsi_directory, parse_directory,
 )
-from .standards_web import BSI_OFFICIAL, DETAIL_PATH, OFFICIAL, PROBIOTICS_DETAIL_PATH, PROBIOTICS_PATH
+from .standards_web import (
+    BSI_OFFICIAL, DETAIL_PATH, GUT_TESTING_DETAIL_PATH, GUT_TESTING_NUMBER, GUT_TESTING_OFFICIAL,
+    OFFICIAL, PROBIOTICS_DETAIL_PATH, PROBIOTICS_PATH,
+)
 from .store import Store
 from . import test_standards
 from .test_standards import ENTRY_LABEL, version_fixture
@@ -24,6 +28,7 @@ from .test_classification import counts_and_links
 
 FIXTURE = Path(__file__).parent / "evidence" / "issue87-fixtures" / "directory.html"
 BSI_FIXTURE = Path(__file__).parent / "evidence" / "issue97-fixtures" / "bsi-directory.html"
+GUT_TESTING_FIXTURE = Path(__file__).parent / "evidence" / "issue103-fixtures" / "bsi-gut-testing-directory.html"
 
 
 def fixtures():
@@ -250,8 +255,8 @@ class StandardReviewTest(unittest.TestCase):
                 self.assertIsNone(failed["change_id"])
                 pages(label, repeated, pending=changed["change_id"])
 
-            gb_status, bsi_status = cli("status")["standard_sources"]
-            self.assertEqual([gb_status["source_id"], bsi_status["source_id"]], [SOURCE_ID, BSI_SOURCE_ID])
+            status = {row["source_id"]: row for row in cli("status")["standard_sources"]}
+            gb_status, bsi_status = status[SOURCE_ID], status[BSI_SOURCE_ID]
             self.assertEqual(gb_status["last_match"]["id"], gb["id"])
             self.assertEqual(gb_status["latest_attempt"]["id"], gb_repeat["id"])
             self.assertEqual([row["id"] for row in gb_status["changes"]], [gb_delta["change_id"]])
@@ -271,6 +276,111 @@ class StandardReviewTest(unittest.TestCase):
                 self.assertEqual(tuple(db.iterdump()), after)
                 self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
                 self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+
+    def test_gut_testing_bsi_checks_keep_the_two_uk_records_separate(self):
+        raw = GUT_TESTING_FIXTURE.read_bytes()
+        probiotics_raw = BSI_FIXTURE.read_bytes()
+        changed = raw.replace(b"<h3>Current", b"<h3>Withdrawn")
+        browser = build_opener(ProxyHandler({}))
+        with version_fixture() as (store, _, bases, _):
+            monitor = Monitor(store)
+
+            def run(fetch):
+                return monitor.run_standard(GUT_TESTING_SOURCE_ID, replay_fetch=fetch)
+
+            def statuses():
+                return {row["source_id"]: row for row in monitor.status()["standard_sources"]}
+
+            def get(scope, path):
+                with browser.open(bases[scope] + path, timeout=5) as response:
+                    return response.read().decode()
+
+            direction = test_standards.StandardsTest.link(get(2, "/"), "肠菌检测")
+            detail = test_standards.StandardsTest.link(
+                get(2, direction), f"{GUT_TESTING_NUMBER} 人体样本微生物组 DNA 检测前质量控制")
+            self.assertEqual(detail.split("?")[0], GUT_TESTING_DETAIL_PATH)
+            before = get(2, detail)
+            self.assertIn("未检查", before)
+            self.assertEqual(test_standards.StandardsTest.link(before, f"BSI 官方目录 · {GUT_TESTING_NUMBER}"),
+                             GUT_TESTING_OFFICIAL)
+
+            gb = monitor.run_standard(SOURCE_ID, replay_fetch=FIXTURE.read_bytes)
+            probiotics = monitor.run_standard(BSI_SOURCE_ID, replay_fetch=lambda: probiotics_raw)
+            # Test the CLI source selection and dispatch; only substitute the isolated input.
+            output = io.StringIO()
+            args = ["monitor_cli", "--db", str(store.path), "standard-check", "--source", GUT_TESTING_SOURCE_ID]
+            with (patch("sys.argv", args), redirect_stdout(output),
+                  patch("inbox.monitor.check_standard", side_effect=lambda db, selected, **_: check(
+                      db, selected, replay_fetch=lambda: raw))):
+                self.assertEqual(monitor_cli(), 0)
+            baseline = json.loads(output.getvalue())
+            self.assertEqual((baseline["source_id"], baseline["source_url"], baseline["state"],
+                              baseline["observed"]), (GUT_TESTING_SOURCE_ID, GUT_TESTING_OFFICIAL,
+                                                      "baseline", GUT_TESTING_FORMAL))
+            same = run(lambda: raw)
+            self.assertEqual(same["state"], "unchanged")
+            self.assertEqual(statuses()[GUT_TESTING_SOURCE_ID]["changes"], [])
+
+            delta = run(lambda: changed)
+            repeat = run(lambda: changed)
+            self.assertEqual([delta["state"], repeat["state"]], ["changed", "changed"])
+            self.assertEqual(delta["change_id"], repeat["change_id"])
+            failed = run(fail_read)
+            self.assertEqual(failed["state"], "read_failed")
+            self.assertEqual(failed["last_success"]["id"], repeat["id"])
+            self.assertIn("TimeoutError", get(2, detail))
+
+            for wrong_product in (
+                probiotics_raw,
+                raw.replace(b"PD CEN/TS 17626:2021", b"CEN/TS 17626:2021"),
+                raw.replace(b"PD CEN/TS 17626:2021", b"PD CEN/TS 17626:2026"),
+            ):
+                wrong = run(lambda: wrong_product)
+                self.assertEqual(wrong["state"], "missing_fields")
+                self.assertIsNone(wrong["observed"])
+                self.assertIsNone(wrong["change_id"])
+            reverse = monitor.run_standard(BSI_SOURCE_ID, replay_fetch=lambda: raw)
+            self.assertEqual(reverse["state"], "missing_fields")
+            self.assertEqual(reverse["last_success"]["id"], probiotics["id"])
+
+            status = statuses()
+            gut = status[GUT_TESTING_SOURCE_ID]
+            self.assertEqual(gut["last_match"]["id"], same["id"])
+            self.assertEqual(gut["last_success"]["id"], repeat["id"])
+            self.assertEqual([row["first_check_id"] for row in gut["changes"]], [delta["id"]])
+            self.assertEqual(status[SOURCE_ID]["latest_attempt"]["id"], gb["id"])
+            self.assertEqual(status[BSI_SOURCE_ID]["changes"], [])
+            frames = [
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}},
+                {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                 "params": {"name": "monitor_status", "arguments": {}}},
+            ]
+            requests = io.StringIO("\n".join(map(json.dumps, frames)))
+            replies = io.StringIO()
+            serve_mcp(monitor, reader=requests, writer=replies)
+            result = json.loads(replies.getvalue().splitlines()[1])["result"]
+            self.assertFalse(result["isError"])
+            self.assertEqual(json.loads(result["content"][0]["text"])["standard_sources"], list(status.values()))
+
+            page = get(2, detail)
+            panel = '<section class="panel standard-review">'
+            self.assertEqual(page.split(panel)[0], before.split(panel)[0])
+            self.assertIn("文件类别</dt><dd>技术规范", page)
+            self.assertIn(f"现行（Current，指 BSI 目录中的 {GUT_TESTING_NUMBER}）", page)
+            self.assertIn("微生物组 DNA 检测前的质量控制", page)
+            self.assertIn("缺失或无效关键字段", page)
+            self.assertIn(repeat["raw_sha256"], page)
+            self.assertIn("英国版状态：前值 Current → 观察值 Withdrawn", page)
+            self.assertIn("隔离回放（测试输入）", page)
+            self.assertEqual(page.count("<strong>待复核 #"), 1)
+            self.assertEqual(test_standards.StandardsTest.link(page, "返回收件箱"), "/")
+            scoped = get(2, detail + "?topic=2&type=standard")
+            self.assertEqual(test_standards.StandardsTest.link(scoped, "返回原课题"),
+                             "/?filter=all&topic=2&type=standard")
+            self.assertIn(repeat["raw_sha256"], scoped)
+            self.assertEqual(get(1, GUT_TESTING_DETAIL_PATH), get(2, GUT_TESTING_DETAIL_PATH))
+            self.assertNotIn(repeat["raw_sha256"], get(2, PROBIOTICS_DETAIL_PATH))
+            self.assertNotIn(repeat["raw_sha256"], get(2, DETAIL_PATH))
 
     def test_concurrent_attempts_and_initial_difference(self):
         with TemporaryDirectory() as directory:

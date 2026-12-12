@@ -3,13 +3,14 @@
 import json
 import re
 from collections import Counter
+from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from html import escape
 from urllib.parse import quote, urlencode, urlsplit
 
 from .classification import TAGS, TYPES, classification_snapshot
 from .pubmed import ONE_DAY
-from .standards_web import DETAIL_PATH, NUMBER, STANDARDS_PATH, direction_links, matches_version
+from .standards_web import DETAIL_PATH, NUMBER, STANDARDS_PATH, direction_links, directory_url, matches_version
 from .store import TRACKING_INTERVAL, topic_label, zotero_binding
 from .triage import CATEGORIES, RELEVANCE, TIERS, VERSION
 
@@ -58,6 +59,49 @@ def inbox_url(decision="all", *, history=False, notice=None, arrival="all", topi
     return "/?" + urlencode([*params.items(), *classification_params(literature_type, tags)])
 
 
+@dataclass(frozen=True)
+class Navigation:
+    read_only: bool
+    configured: bool
+    return_url: str | None = None
+
+    @classmethod
+    def for_store(cls, store, return_url=None):
+        with store.connection() as db:
+            return cls(store.read_only, bool(store.topic(db)), return_url)
+
+    def link(self, path):
+        return directory_url(path, return_url=self.return_url)
+
+    def header(self, current):
+        home = escape(self.return_url or "/")
+        links = [("收件箱", home)]
+        if not self.read_only:
+            links.append(("相关推荐", self.link("/recommendations")))
+        links.append(("标准", self.link(STANDARDS_PATH)))
+        if self.configured:
+            links.append(("分析", self.link("/analysis")))
+        if not self.read_only:
+            links.append(("监测与配置", self.link("/monitoring")))
+        items = []
+        for label, href in links:
+            active = ' aria-current="page"' if label == current else ""
+            items.append(f'<a href="{href}"{active}>{label}</a>')
+        role = "只读收件箱" if self.read_only else "文献收件箱"
+        return f"""
+<header class="masthead"><div class="masthead-inner">
+  <a class="brand" href="{home}"><svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true"
+      fill="none" stroke="currentColor" stroke-width="1.6">
+    <circle cx="16" cy="16" r="14"/><circle cx="16" cy="16" r="8" opacity=".6"/>
+    <path d="M16 16L26 6"/><circle cx="11" cy="19" r="2" fill="currentColor"/>
+  </svg>Research Radar</a>
+  <nav aria-label="主导航">{"".join(items)}</nav>
+  <span>{role}</span>
+  <label hidden>主题<select id="theme"><option value="system">跟随系统</option>
+    <option value="light">明亮</option><option value="dark">深色</option></select></label>
+</div></header>"""
+
+
 def catalog_url(literature_type="all", tags=(), *, notice=None):
     params = classification_params(literature_type, tags)
     if notice:
@@ -72,7 +116,6 @@ def hidden(name, value):
 def overview(store, day, *, read_only=False):
     unique, topics = store.overview(day=day, topic_id=store.topic_id if read_only else None)
     catalog_label = "课题唯一书目" if read_only else "全局唯一书目"
-    extra_links = "" if read_only else '<a href="/recommendations">相关推荐</a><a href="/monitoring">监测与配置</a>'
     rows = []
     for entry in topics:
         topic_id = entry["id"]
@@ -103,8 +146,7 @@ def overview(store, day, *, read_only=False):
     return f"""
       <section class="panel overview" aria-labelledby="overview-title">
         <div class="panel-heading"><h2 id="overview-title" tabindex="-1">主题总览</h2>
-          <nav class="overview-links" aria-label="收件箱入口"><a href="/catalog">{catalog_label} {unique}</a>
-          {extra_links}</nav></div>
+          <nav class="overview-links" aria-label="收件箱入口"><a href="/catalog">{catalog_label} {unique}</a></nav></div>
         <div class="overview-scroll"><table>
           <thead><tr><th scope="col">主题</th><th scope="col">最近成功检查</th>
           <th scope="col">当前水位（不含当日）</th><th scope="col">本期新增</th><th scope="col">待筛</th>
@@ -178,6 +220,8 @@ def classification_editor(paper, token, view_fields):
 
 
 def catalog(store, *, csrf, literature_type="all", tags=(), message="", error=False, topic_id=None):
+    target = store.for_topic(topic_id or 1)
+    navigation = Navigation.for_store(target)
     works = store.catalog(topic_id=topic_id)
     label = "全局" if topic_id is None else "课题"
     required = set(tags)
@@ -206,8 +250,8 @@ def catalog(store, *, csrf, literature_type="all", tags=(), message="", error=Fa
     return f"""<!doctype html>
 <html lang="zh-Hans"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Research Radar · {label}书目</title><link rel="stylesheet" href="/style.css"></head>
-<body><main class="shell"><a href="/">返回主题总览</a><h1>{label}唯一书目 {len(works)}</h1>
+<title>Research Radar · {label}书目</title><script src="/theme.js"></script><link rel="stylesheet" href="/style.css"></head>
+<body>{navigation.header("书目")}<main class="shell"><a href="/">返回主题总览</a><h1>{label}唯一书目 {len(works)}</h1>
 {alert}{stats}{listing}</main></body></html>"""
 
 
@@ -546,7 +590,7 @@ def recommendation(paper, token, view_fields, version):
     if alternatives or form:
         details = f'<details><summary>修订建议</summary>{f"<ul>{alternatives}</ul>" if alternatives else ""}{form}</details>'
     return f"""
-      <div class="recommendation">
+      <div class="recommendation" data-tier="{tier}">
         <p><strong>{TIERS[tier]}</strong> · {source} · {escape(reason)}</p>
         {evidence}{failure}
         {details}
@@ -793,6 +837,8 @@ def page(store, selected, csrf, message="", error=False, interval=0, *, history=
     view_fields = base_fields + "".join(hidden(*field) for field in classification_params(literature_type, tags))
     revision = f'v{topic["version"]}' if topic else ""
     version = f'<span class="version">{revision}</span>' if topic and not history else ""
+    if history and topic:
+        version = f'<span class="history-topic">{escape(topic["name"])}</span>'
     name = "历史累计文献" if history else escape(topic["name"]) if topic else (
         "课题收件箱" if read_only else "设置主题")
     active = any(run["state"] in ("queued", "running") for run in runs) or any(
@@ -888,8 +934,9 @@ def page(store, selected, csrf, message="", error=False, interval=0, *, history=
         inbox = f'<p class="empty">{action}</p>'
     hint = '<p class="scope-hint">汇总各版本命中。发现路径标明检索版本、来源、种子和方向，筛选决定按文献保留。</p>' if history else ""
     heading = "历次命中" if history else "当前版本命中"
-    refresh = escape(inbox_url(selected, history=history, arrival=arrival, topic_id=store.topic_id,
-                               literature_type=literature_type, tags=tags))
+    context = inbox_url(selected, history=history, arrival=arrival, topic_id=store.topic_id,
+                        literature_type=literature_type, tags=tags)
+    refresh = escape(context)
     schedule = f"定时更新每 {interval:,} 秒检查一次，首次回溯完成后启用。" if interval else "定时更新未启用。"
     tracking_schedule = "定期前向引文已暂停。"
     if tracking_interval and not offline:
@@ -913,8 +960,8 @@ def page(store, selected, csrf, message="", error=False, interval=0, *, history=
                 <button class="quiet compact">重试失败的初筛</button>
               </form>"""
         screening = f'<div class="scope-hint">{status} <a href="{refresh}">刷新</a>{retry}</div>'
-    analysis_link = f'<a href="/analysis?topic={store.topic_id}">已收录文献分析</a>' if topic else ""
-    title = "只读收件箱" if read_only else "文献收件箱"
+    default = inbox_url(topic_id=store.topic_id if read_only else 1)
+    navigation = Navigation(read_only, bool(topic), context if context != default else None)
     citation_hint = "" if read_only else f'<p class="muted">手动采集查询参考文献与前向引用。{tracking_schedule}</p>'
     schedule_hint = "" if read_only else f'<p class="muted">{schedule}</p>'
     return f"""<!doctype html>
@@ -923,12 +970,10 @@ def page(store, selected, csrf, message="", error=False, interval=0, *, history=
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Research Radar · {name}</title>
-  <link rel="stylesheet" href="/style.css">
+  <script src="/theme.js"></script><link rel="stylesheet" href="/style.css">
 </head>
 <body>
-  <header class="masthead">
-    <div class="masthead-inner"><a class="brand" href="/">Research Radar</a><span>{title}</span></div>
-  </header>
+  {navigation.header("收件箱")}
   <main class="shell">
     {overview(store, day, read_only=read_only)}
     <header class="topic-heading">
@@ -942,14 +987,16 @@ def page(store, selected, csrf, message="", error=False, interval=0, *, history=
         <header class="inbox-heading"><h2 id="inbox-title">{heading}</h2><nav aria-label="筛选状态">{"".join(filters)}</nav></header>
         <nav class="scope-nav" aria-label="新增入口">{"".join(entries)}</nav>
         {hint}
-        {stats}
+        <details class="classification-tools"{" open" if tags or literature_type != "all" else ""}>
+          <summary>文献分类统计与筛选 · {len(visible)} 篇</summary>{stats}
+        </details>
         {screening}
         {inbox}
       </section>
       <aside aria-label="收件箱导航、配置及采集记录">
         <nav class="panel" aria-label="收件箱板块">
-          <a href="#overview-title">我的研究课题</a><a href="{STANDARDS_PATH}">标准</a>{analysis_link}
-          <ul class="standards-directions" aria-label="标准方向">{direction_links()}</ul>
+          <a href="#overview-title">我的研究课题</a><a href="{navigation.link(STANDARDS_PATH)}">标准</a>
+          <ul class="standards-directions" aria-label="标准方向">{direction_links(navigation.link)}</ul>
         </nav>
         <section class="panel">
           <div class="panel-heading"><h2>当前主题设置</h2>{demo}</div>

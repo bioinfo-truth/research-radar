@@ -311,7 +311,7 @@ def directory_review(record, review):
     </section>"""
 
 
-def standards_page(path, *, catalog=DEFAULT_CATALOG, status="all", return_url=None, review=None):
+def standards_page(path, *, catalog=DEFAULT_CATALOG, status="all", return_url=None, review=None, header=""):
     def link(target):
         return directory_url(target, status, return_url)
 
@@ -333,8 +333,8 @@ def standards_page(path, *, catalog=DEFAULT_CATALOG, status="all", return_url=No
     return f"""<!doctype html>
 <html lang="zh-Hans"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Research Radar · {escape(title)}</title><link rel="stylesheet" href="/style.css"></head>
-<body><main class="shell">
+<title>Research Radar · {escape(title)}</title><script src="/theme.js"></script><link rel="stylesheet" href="/style.css"></head>
+<body>{header}<main class="shell">
   <nav class="scope-nav" aria-label="标准导航">{back}{parents}</nav>
   <h1>{escape(title)}</h1>
   {body}

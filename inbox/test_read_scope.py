@@ -1284,6 +1284,9 @@ print(json.dumps([pubmed, confirmed]))
         self.assertIn("本轮首次入题", self.receipt(reader, manual))
         self.assertNotIn(f"#work-{self.private[2]}", self.receipt(reader, contested))
         repeat = self.publish(a, record("openalex", "W403"))
+        # Keep the repeat after the fixed first observation at any UTC runtime.
+        with a.connection(write=True) as db:
+            db.execute("UPDATE citation_task SET finished_at=? WHERE run_id=?", (f"{day} 04:05:07", repeat))
         self.assertIn("原已在课题", self.receipt(reader, repeat))
         self.assertIn("首次入题 0 篇", self.receipt(reader, repeat))
 

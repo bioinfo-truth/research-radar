@@ -1,21 +1,29 @@
 """Isolated publisher replay and existing web/permission contract."""
+import io
+import json
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
+from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import ProxyHandler, build_opener
 
 from .monitor import Monitor
-from .standards_review import FORMAL, SOURCE_ID, MissingFields, parse_directory
-from .standards_web import DETAIL_PATH, OFFICIAL
+from .monitor_cli import main as monitor_cli
+from .standards_review import (
+    BSI_FORMAL, BSI_SOURCE_ID, FORMAL, SOURCE_ID, MissingFields, check, parse_bsi_directory, parse_directory,
+)
+from .standards_web import BSI_OFFICIAL, DETAIL_PATH, OFFICIAL, PROBIOTICS_DETAIL_PATH, PROBIOTICS_PATH
 from .store import Store
 from . import test_standards
 from .test_standards import ENTRY_LABEL, version_fixture
 from .test_classification import counts_and_links
 
 FIXTURE = Path(__file__).parent / "evidence" / "issue87-fixtures" / "directory.html"
+BSI_FIXTURE = Path(__file__).parent / "evidence" / "issue97-fixtures" / "bsi-directory.html"
 
 
 def fixtures():
@@ -30,6 +38,10 @@ def fixtures():
 
 def fail_read():
     raise TimeoutError()
+
+
+def fail_bsi_http():
+    raise HTTPError(BSI_OFFICIAL, 403, "Forbidden", None, None)
 
 
 def replay_sequence(monitor, *, on_receipt=None):
@@ -133,6 +145,133 @@ class StandardReviewTest(unittest.TestCase):
             with self.assertRaises(MissingFields):
                 parse_directory(broken)
 
+    def test_bsi_parser_reads_only_the_registered_uk_product_header(self):
+        raw = BSI_FIXTURE.read_bytes()
+        self.assertEqual(parse_bsi_directory(raw), BSI_FORMAL)
+        updated = raw.replace(b"Current", b"<span>Current, Under&nbsp;Review</span>")
+        self.assertEqual(parse_bsi_directory(updated), dict(BSI_FORMAL, status="Current, Under Review"))
+        updated = raw.replace(b"Quantification", b"Enumeration")
+        self.assertEqual(parse_bsi_directory(updated)["name"], BSI_FORMAL["name"].replace(
+            "Quantification", "Enumeration"))
+        for broken in (
+            raw.replace(b"BS ISO 19344:2015", b"ISO 19344:2015"),
+            raw.replace(b"BS ISO 19344:2015", b"BS ISO 19344:2026"),
+            raw.replace(b"<h2>", b"<p>").replace(b"</h2>", b"</p>"),
+            raw.replace(b"<h3>Current", b"<h3>Unavailable"),
+            raw.replace(b"<h3>Current", b"<h3>Withdrawn</h3><h3>Current"),
+            raw.replace(b"<h3>Current", b"<script>let status = 'Current';</script><h3>"),
+            raw.replace(b"<h3>Current", b"<h3>").replace(b"</aside>", b"<h3>Current</h3></aside>"),
+            raw.replace(b"</body>", b'<div><h1 data-testid="standard-designator">ISO 19344:2015</h1></div></body>'),
+            b"<html><h1>Access Denied</h1></html>",
+        ):
+            with self.subTest(raw=broken), self.assertRaises(MissingFields):
+                parse_bsi_directory(broken)
+
+    def test_bsi_cli_and_detail_replay_interleave_with_gb(self):
+        browser = build_opener(ProxyHandler({}))
+        bsi_raw = BSI_FIXTURE.read_bytes()
+        gb_raw, _, gb_changed, _, _ = fixtures()
+        with version_fixture() as (store, _, bases, _):
+            def cli(*args, expected_exit=0):
+                output = io.StringIO()
+                with patch("sys.argv", ["monitor_cli", "--db", str(store.path), *args]), redirect_stdout(output):
+                    self.assertEqual(monitor_cli(), expected_exit)
+                return json.loads(output.getvalue())
+
+            def run(source_id, fetch, *, expected_exit=0):
+                # Keep the CLI selection and JSON output under test, while writing replay receipts.
+                with patch("inbox.monitor.check_standard", side_effect=lambda db, selected, **_: check(
+                        db, selected, replay_fetch=fetch)):
+                    return cli("standard-check", "--source", source_id, expected_exit=expected_exit)
+
+            def get(path, scope=2):
+                with browser.open(bases[scope] + path, timeout=5) as response:
+                    return response.read().decode()
+
+            def pages(expected_latest, success=None, *, pending=None):
+                detail = get(PROBIOTICS_DETAIL_PATH)
+                self.assertIn(expected_latest, detail)
+                self.assertIn("现行（Current，指英国版 BS ISO 19344:2015）", detail)
+                self.assertIn("ISO 19344:2015（未独立核对国际版状态）", detail)
+                self.assertNotIn(OFFICIAL, detail)
+                if success:
+                    self.assertIn(success["raw_sha256"], detail)
+                    self.assertIn("隔离回放（测试输入）", detail)
+                if pending:
+                    self.assertEqual(detail.count("<strong>待复核 #"), 1)
+                    self.assertIn(f"待复核 #{pending}", detail)
+                    self.assertIn("英国版状态：前值 Current → 观察值 Withdrawn", detail)
+                else:
+                    self.assertIn("暂无待复核差异", detail)
+                return detail
+
+            with store.connection() as db:
+                before = tuple(db.iterdump())
+            page = get("/")
+            self.assertEqual(test_standards.StandardsTest.link(page, "益生菌相关").split("?")[0],
+                             PROBIOTICS_PATH)
+            direction = get(test_standards.StandardsTest.link(page, "益生菌相关"))
+            detail = get(test_standards.StandardsTest.link(direction, "BS ISO 19344:2015 乳及乳制品中的乳酸菌流式计数"))
+            self.assertEqual(test_standards.StandardsTest.link(detail, "BSI 官方目录 · BS ISO 19344:2015"),
+                             BSI_OFFICIAL)
+            pages("未检查")
+            self.assertTrue(all(row["latest_attempt"] is None for row in cli("status")["standard_sources"]))
+            with store.connection() as db:
+                self.assertEqual(tuple(db.iterdump()), before)
+
+            gb = run(SOURCE_ID, lambda: gb_raw)
+            pages("未检查")
+            bsi = run(BSI_SOURCE_ID, lambda: bsi_raw)
+            self.assertEqual((bsi["source_id"], bsi["source_url"], bsi["state"], bsi["observed"]),
+                             (BSI_SOURCE_ID, BSI_OFFICIAL, "baseline", BSI_FORMAL))
+            pages("建立基线", bsi)
+            gb_delta = run(SOURCE_ID, lambda: gb_changed)
+            same = run(BSI_SOURCE_ID, lambda: bsi_raw)
+            self.assertEqual(same["state"], "unchanged")
+            pages("与正式记录一致", same)
+            bsi_changed = bsi_raw.replace(b"Current", b"Withdrawn")
+            changed = run(BSI_SOURCE_ID, lambda: bsi_changed)
+            self.assertEqual(changed["state"], "changed")
+            pages("发现待复核差异", changed, pending=changed["change_id"])
+            gb_repeat = run(SOURCE_ID, lambda: gb_changed)
+            repeated = run(BSI_SOURCE_ID, lambda: bsi_changed)
+            self.assertEqual(repeated["state"], "changed")
+            self.assertEqual(repeated["change_id"], changed["change_id"])
+            self.assertEqual(repeated["last_match"]["id"], same["id"])
+            pages("发现待复核差异", repeated, pending=changed["change_id"])
+
+            missing = bsi_raw.replace(b"<h3>Current", b"<h3>")
+            for fetch, state, label in ((fail_bsi_http, "read_failed", "HTTP 403"),
+                                        (fail_read, "read_failed", "TimeoutError"),
+                                        (lambda: missing, "missing_fields", "缺失或无效关键字段")):
+                failed = run(BSI_SOURCE_ID, fetch, expected_exit=1)
+                self.assertEqual(failed["state"], state)
+                self.assertEqual(failed["last_success"]["id"], repeated["id"])
+                self.assertIsNone(failed["change_id"])
+                pages(label, repeated, pending=changed["change_id"])
+
+            gb_status, bsi_status = cli("status")["standard_sources"]
+            self.assertEqual([gb_status["source_id"], bsi_status["source_id"]], [SOURCE_ID, BSI_SOURCE_ID])
+            self.assertEqual(gb_status["last_match"]["id"], gb["id"])
+            self.assertEqual(gb_status["latest_attempt"]["id"], gb_repeat["id"])
+            self.assertEqual([row["id"] for row in gb_status["changes"]], [gb_delta["change_id"]])
+            self.assertEqual(bsi_status["last_success"]["id"], repeated["id"])
+            self.assertEqual([row["id"] for row in bsi_status["changes"]], [changed["change_id"]])
+            self.assertEqual(bsi_status["changes"][0]["first_check_id"], changed["id"])
+            self.assertEqual(bsi_status["changes"][0]["source_url"], BSI_OFFICIAL)
+            with store.connection() as db:
+                after = tuple(db.iterdump())
+            gb_detail = get(DETAIL_PATH)
+            self.assertIn(gb_repeat["raw_sha256"], gb_detail)
+            self.assertNotIn(repeated["raw_sha256"], gb_detail)
+            self.assertNotIn(BSI_OFFICIAL, gb_detail)
+            self.assertNotIn(gb_repeat["raw_sha256"], get(PROBIOTICS_DETAIL_PATH))
+            self.assertEqual(get(PROBIOTICS_DETAIL_PATH, scope=1), get(PROBIOTICS_DETAIL_PATH))
+            with store.connection() as db:
+                self.assertEqual(tuple(db.iterdump()), after)
+                self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+                self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+
     def test_concurrent_attempts_and_initial_difference(self):
         with TemporaryDirectory() as directory:
             store = Store(Path(directory) / "replay.sqlite3")
@@ -148,6 +287,10 @@ class StandardReviewTest(unittest.TestCase):
                 prior = pool.submit(monitor.run_standard, SOURCE_ID, replay_fetch=stalled)
                 try:
                     self.assertTrue(started.wait(5))
+                    with self.assertRaisesRegex(ValueError, "separate databases"):
+                        monitor.run_standard(BSI_SOURCE_ID)
+                    bsi = monitor.run_standard(BSI_SOURCE_ID, replay_fetch=BSI_FIXTURE.read_bytes)
+                    self.assertEqual(bsi["state"], "baseline")
                     self.assertEqual(monitor.status()["standard_sources"][0]["latest_attempt"]["state"], "running")
                     result = monitor.run_standard(SOURCE_ID, replay_fetch=lambda: changed)
                     self.assertEqual(result["state"], "changed")
@@ -159,6 +302,7 @@ class StandardReviewTest(unittest.TestCase):
             recovered = monitor.run_standard(SOURCE_ID, replay_fetch=lambda: raw)
             self.assertEqual(recovered["state"], "unchanged")
             self.assertEqual(len(monitor.status()["standard_sources"][0]["changes"]), 1)
+            self.assertEqual(monitor.status()["standard_sources"][1]["latest_attempt"]["id"], bsi["id"])
 
 
 if __name__ == "__main__":

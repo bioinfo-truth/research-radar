@@ -3,6 +3,8 @@
 import json
 import re
 import unicodedata
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime, date
 from hashlib import sha256
 from html.parser import HTMLParser
@@ -12,10 +14,13 @@ from urllib.request import Request, build_opener
 
 from research.m0.collection.verify import NoRedirects
 
-from .standards_web import CHECKED, DETAIL_PATH, NAME, NUMBER, OFFICIAL, PUBLISHED_AND_EFFECTIVE, PUBLISHERS, STATUS
+from .standards_web import (
+    BSI_NUMBER, BSI_OFFICIAL, BSI_STATUS, CHECKED, DETAIL_PATH, NAME, NUMBER, OFFICIAL,
+    PROBIOTICS_DETAIL_PATH, PUBLISHED_AND_EFFECTIVE, PUBLISHERS, STATUS,
+)
 
 SOURCE_ID = "gb-t-41910-2022"
-# Fixed public source registration, bound to the existing formal catalogue entry.
+BSI_SOURCE_ID = "bs-iso-19344-2015"
 FORMAL = dict(number=NUMBER, name=NAME, status=STATUS, published=PUBLISHED_AND_EFFECTIVE,
               effective=PUBLISHED_AND_EFFECTIVE, publisher=PUBLISHERS)
 FIELDS = {"number": "标准号", "name": "中文标准名称", "status": "标准状态",
@@ -45,15 +50,18 @@ class DirectoryParser(HTMLParser):
             self.ignored = tag
         if self.ignored:
             return
-        classes = (dict(attrs).get("class") or "").split()
-        role = tag if tag in ("h1", "td") else None
-        if tag == "div":
-            role = next((name for name in ("title", "content") if name in classes), None)
+        role = self.role(tag, dict(attrs))
         for entry in self.active:
             if entry[0] == tag:
                 entry[3] += 1
         if role:
             self.active.append([tag, role, [], 1])
+
+    def role(self, tag, attrs):
+        if tag == "div":
+            classes = (attrs.get("class") or "").split()
+            return next((name for name in ("title", "content") if name in classes), None)
+        return tag if tag in ("h1", "td") else None
 
     def handle_data(self, data):
         if not self.ignored:
@@ -107,10 +115,85 @@ def parse_directory(raw):
     return record
 
 
-def fetch_directory():
-    request = Request(OFFICIAL, headers={"User-Agent": "ResearchRadar/1.0 (public standard directory check)"})
+class BSIDirectoryParser(DirectoryParser):
+    """Read headings from the product header that encloses the designator."""
+
+    def __init__(self):
+        super().__init__()
+        self.div_depth = 0
+        self.header_depth = None
+        self.designators = 0
+
+    def role(self, tag, attrs):
+        if tag == "div":
+            self.div_depth += 1
+        if tag == "h1" and attrs.get("data-testid") == "standard-designator":
+            self.designators += 1
+            self.header_depth = self.div_depth or None
+        if self.header_depth is not None and tag in ("h1", "h2", "h3"):
+            return tag
+        return None
+
+    def handle_endtag(self, tag):
+        if tag == "div" and not self.ignored:
+            if self.header_depth == self.div_depth:
+                self.header_depth = None
+            self.div_depth -= 1
+        super().handle_endtag(tag)
+
+
+BSI_FIELDS = {"number": "英国版编号", "name": "目录题名", "status": "英国版状态"}
+BSI_FORMAL = dict(
+    number=BSI_NUMBER,
+    name="Milk and milk products. Starter cultures, probiotics and fermented products. "
+         "Quantification of lactic acid bacteria by flow cytometry",
+    status=BSI_STATUS,
+)
+BSI_STATUSES = {label.casefold(): label for label in (BSI_STATUS, "Current, Under Review", "Withdrawn")}
+
+
+def parse_bsi_directory(raw):
+    parser = BSIDirectoryParser()
+    parser.feed(raw.decode("utf-8-sig"))
+    parser.close()
+    if (parser.designators != 1 or parser.header_depth is not None
+            or [value for tag, value in parser.cells if tag == "h1"] != [BSI_NUMBER]):
+        raise MissingFields("缺少或无法唯一确定已登记的英国版编号。")
+    names = [value for tag, value in parser.cells if tag == "h2"]
+    if len(names) != 1 or not 0 < len(names[0]) <= 400:
+        raise MissingFields("缺少或无法唯一确定 BSI 目录题名。")
+    headings = [value.casefold() for tag, value in parser.cells if tag == "h3"]
+    statuses = [heading for heading in headings if heading in BSI_STATUSES]
+    if len(statuses) != 1 or headings[0] != statuses[0]:
+        raise MissingFields("缺少或无法唯一确定 BSI 英国版状态。")
+    return dict(number=BSI_NUMBER, name=names[0], status=BSI_STATUSES[statuses[0]])
+
+
+@dataclass(frozen=True)
+class DirectorySource:
+    url: str
+    detail_path: str
+    formal: dict[str, str]
+    fields: dict[str, str]
+    formal_checked: str
+    parse: Callable[[bytes], dict[str, str]]
+
+
+SOURCES = {
+    SOURCE_ID: DirectorySource(OFFICIAL, DETAIL_PATH, FORMAL, FIELDS, CHECKED, parse_directory),
+    BSI_SOURCE_ID: DirectorySource(BSI_OFFICIAL, PROBIOTICS_DETAIL_PATH, BSI_FORMAL, BSI_FIELDS,
+                                   CHECKED, parse_bsi_directory),
+}
+
+
+def source_id_for_detail(path):
+    return next((source_id for source_id, source in SOURCES.items() if source.detail_path == path), None)
+
+
+def fetch_directory(url=OFFICIAL):
+    request = Request(url, headers={"User-Agent": "ResearchRadar/1.0 (public standard directory check)"})
     with build_opener(NoRedirects()).open(request, timeout=20) as response:
-        if response.geturl() != OFFICIAL or response.status != 200:
+        if response.geturl() != url or response.status != 200:
             raise OSError("Unexpected publisher response URL or status.")
         raw = response.read(MAX_BYTES + 1)
         length = response.headers.get("Content-Length") if not response.headers.get("Transfer-Encoding") else None
@@ -133,19 +216,22 @@ def receipt(row):
     return dict(row, observed=json.loads(row["observed"]) if row["observed"] else None)
 
 
-def review_status(db):
+def review_status(db, source_id=SOURCE_ID):
     """One consistent read snapshot, usable by both owner and reader routes."""
+    source = SOURCES[source_id]
+
     def latest(predicate="1"):
         return receipt(db.execute(f"""SELECT * FROM standard_check
-            WHERE source_id=? AND {predicate} ORDER BY id DESC LIMIT 1""", (SOURCE_ID,)).fetchone())
+            WHERE source_id=? AND {predicate} ORDER BY id DESC LIMIT 1""", (source_id,)).fetchone())
 
     changes = [dict(row, previous=json.loads(row["previous"]), observed=json.loads(row["observed"]))
                for row in db.execute("""SELECT c.*, r.finished_at AS first_observed_at,
                                                r.raw_sha256 AS first_sha256, r.source_url AS source_url
-                                        FROM standard_change c JOIN standard_check r ON r.id=c.first_check_id
-                                        WHERE c.source_id=? ORDER BY c.id DESC""", (SOURCE_ID,))]
-    return dict(source_id=SOURCE_ID, source_url=OFFICIAL, detail_path=DETAIL_PATH,
-                formal=dict(FORMAL), formal_checked=CHECKED, latest_attempt=latest(),
+                                        FROM standard_change c JOIN standard_check r
+                                          ON r.id=c.first_check_id AND r.source_id=c.source_id
+                                        WHERE c.source_id=? ORDER BY c.id DESC""", (source_id,))]
+    return dict(source_id=source_id, source_url=source.url, detail_path=source.detail_path,
+                formal=dict(source.formal), formal_checked=source.formal_checked, latest_attempt=latest(),
                 last_success=latest("state IN ('baseline','unchanged','changed')"),
                 last_match=latest("state IN ('baseline','unchanged')"), changes=changes)
 
@@ -156,25 +242,26 @@ def check(store, source_id, *, replay_fetch=None):
     The replay adapter is for isolated tests, not exposed to live CLI/workflows.
     A database with replay receipts cannot be used for live checks or vice versa.
     """
-    if source_id != SOURCE_ID or store.read_only:
+    if source_id not in SOURCES or store.read_only:
         raise ValueError("Expected a registered standard source and owner database.")
+    source = SOURCES[source_id]
     mode = "replay" if replay_fetch is not None else "live"
     with store.connection(write=True) as db:
-        previous = db.execute("SELECT mode FROM standard_check WHERE source_id=? LIMIT 1", (source_id,)).fetchone()
+        previous = db.execute("SELECT mode FROM standard_check ORDER BY id LIMIT 1").fetchone()
         if previous and previous["mode"] != mode:
             raise ValueError("Live checks and replay require separate databases.")
         db.execute("""UPDATE standard_check SET state='superseded', finished_at=?, error='被后续检查取代'
                       WHERE source_id=? AND state='running'""", (now(), source_id))
         run_id = db.execute("""INSERT INTO standard_check(source_id,source_url,mode,state,started_at)
-                    VALUES (?,?,?,'running',?)""", (source_id, OFFICIAL, mode, now())).lastrowid
+                    VALUES (?,?,?,'running',?)""", (source_id, source.url, mode, now())).lastrowid
     raw_sha = observed = error = None
     try:
-        raw = replay_fetch() if replay_fetch is not None else fetch_directory()
+        raw = replay_fetch() if replay_fetch is not None else fetch_directory(source.url)
         if len(raw) > MAX_BYTES:
             raise OSError("Publisher response exceeded the limit.")
         raw_sha = sha256(raw).hexdigest()
-        observed = parse_directory(raw)
-        state = "changed" if observed != FORMAL else "unchanged"
+        observed = source.parse(raw)
+        state = "changed" if observed != source.formal else "unchanged"
     except (MissingFields, UnicodeError) as exc:
         state = "missing_fields"
         error = str(exc)[:400] if isinstance(exc, MissingFields) else "目录文本编码无效"
@@ -200,7 +287,7 @@ def check(store, source_id, *, replay_fetch=None):
                 state = "baseline"
             change_id = None
             if state == "changed":
-                previous_json, observed_json = encoded(FORMAL), encoded(observed)
+                previous_json, observed_json = encoded(source.formal), encoded(observed)
                 db.execute("""INSERT INTO standard_change(source_id,previous,observed,first_check_id)
                               VALUES (?,?,?,?) ON CONFLICT(source_id,previous,observed) DO NOTHING""",
                            (source_id, previous_json, observed_json, run_id))
@@ -211,5 +298,5 @@ def check(store, source_id, *, replay_fetch=None):
                           WHERE id=?""", (state, now(), raw_sha, encoded(observed) if observed else None,
                                           error, change_id, run_id))
         result = receipt(db.execute("SELECT * FROM standard_check WHERE id=?", (run_id,)).fetchone())
-        status = review_status(db)
+        status = review_status(db, source_id)
         return dict(result, last_success=status["last_success"], last_match=status["last_match"])

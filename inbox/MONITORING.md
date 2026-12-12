@@ -92,7 +92,7 @@ CLI 和手动工作流都可复跑。若继续检查下一日，公众号需要�
 
 ## 发布方标准目录复查
 
-手动复查按 `standard-check --source` 选择正式目录已登记的来源。每次手动触发读取所选文件的公开目录。CLI `status` 与负责人 MCP `monitor_status` 在 `standard_sources` 按 `source_id` 返回回执，继续在 `sources` 返回既有订阅项。标准复查使用独立的时点快照，可在没有研究画像的库运行。
+手动复查按 `standard-check --source` 选择一个已登记的来源，或用 `standard-check --all` 顺序尝试全部已登记来源。每项读取其各自的公开目录，并独立写入回执。CLI `status` 与负责人 MCP `monitor_status` 在 `standard_sources` 按 `source_id` 返回回执，继续在 `sources` 返回既有订阅项。标准复查使用独立的时点快照，可在没有研究画像的库运行。
 
 | 来源 ID | 标准方向 | 核对字段 |
 | --- | --- | --- |
@@ -118,6 +118,26 @@ python3 -m inbox --db "$RR_MONITOR_DB" --offline --interval-seconds 0 --tracking
 - BSI 两个来源分别核对完整英国版文号。其他产品、其他年份和仅有国际版文号均记为字段证据不足。国标仍按已登记文号系列核对。原始响应 SHA-256 用于存证，字段差异按规范化后的元数据判断。
 - 正式目录和原核对日期不由抓取自动改写。首次与正式记录一致时为 `baseline`，之后一致为 `unchanged`；即使首次成功已观察到差异也标为 `changed`，不能将未经复核的观察冒充正式基线。分别保留最近尝试、最近成功及最近与正式记录一致的检查、UTC 时间、官方 URL 和响应摘要指纹。待复核差异按正式前值和规范化观察值唯一入库，同一差异重试新增检查回执而不重复新增差异。若后续观察恢复一致，历史差异仍可复核，页面将其标为历史观察；本轮没有人工确认或自动正式目录更新操作。
 - `read_failed` 与 `missing_fields` 分开记录，并保留最近成功观察；同来源较新的开始会取代仍在途的旧检查，旧执行不得覆盖新结果；进程中断后可手动重跑。成功比较（包括待核变化）退出 0，读取/字段失败或被取代退出 1。回放适配器只在隔离测试中使用，有测试标记且与实取不能混用同一库；不作为生产 CLI 参数。
-- 可在获准的隔离 n8n 中导入固定选择 `gb-t-41910-2022` 的 [手动复查工作流](workflows/standard.json)（`RadarStandard087`）。工作流沿用既有 Execute Command 节点启用约定，无定时节点。
 
-[国标隔离验收](evidence/issue87.md) · [益生菌隔离验收](evidence/issue97-bsi-review.md) · [肠菌检测隔离验收](evidence/issue103-bsi-gut-testing-review.md)
+### 一次维护复查三个方向
+
+在获准的隔离自托管 n8n 中，按上文配置 `N8N_USER_FOLDER`、回环 broker、Execute Command 节点、`RR_MONITOR_ROOT` 和 `RR_MONITOR_DB`。单独导入[标准目录维护工作流](workflows/standard.json)。导入后为未发布状态，唯一入口是手动触发，工作流没有定时节点。
+
+```bash
+n8n import:workflow --input=inbox/workflows/standard.json
+n8n execute --id=RadarStandard087 --rawOutput
+# 无 n8n 时可直接执行同一批次
+python3 -m inbox.monitor_cli --db "$RR_MONITOR_DB" standard-check --all
+```
+
+n8n 的 `Check all publisher directories` 节点在 `stdout` 返回 JSON 汇总。n8n 执行成功表示已生成汇总。三项复查结果以汇总的 `status` 和计数为准。直接使用 CLI 时，全部成功退出 0，有失败退出 1，退出前仍会输出汇总。
+
+| 本轮结果 | 识别方式 |
+| --- | --- |
+| 全成功 | `status=succeeded`、`succeeded=3`。单项 `baseline`、`unchanged`、`changed` 均表示完成比较，`changed` 仍需复核差异。 |
+| 部分失败 | `status=partial_failure`，按 `results` 查失败项的 `source_id`、`state` 和回执。若 `status=failed`，三项均未成功。 |
+| 未运行或运行中断 | 尚未触发时没有本轮执行和汇总，来源从未检查时详情显示「未检查」。如果启动失败或执行中断，可能没有完整汇总。按各详情的开始、完成时间和 CLI `status` 核对本轮是否留下个别回执。`check_error` 表示该来源调用抛出异常，汇总无单项回执可确认，需回读详情。 |
+
+从汇总的每项 `detail_path` 打开详情，用 `receipt.started_at`、`receipt.finished_at` 和存在时的 `receipt.raw_sha256` 核对该轮结果。CLI `status` 可按 `latest_attempt.id` 对照汇总的 `receipt.id`。详情只显示各来源最新尝试及最近成功等历史回执，后续复查会推进这些记录。超时项的「本次检查」显示读取失败，「最近成功检查」仍显示上次已存回执。
+
+[三方向维护隔离验收](evidence/issue109-standard-maintenance.md) · [国标隔离验收](evidence/issue87.md) · [益生菌隔离验收](evidence/issue97-bsi-review.md) · [肠菌检测隔离验收](evidence/issue103-bsi-gut-testing-review.md)

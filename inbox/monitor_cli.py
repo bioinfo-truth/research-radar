@@ -8,11 +8,12 @@ from pathlib import Path
 
 from .monitor import INTERESTS, KINDS, Monitor
 from .store import FIELDS, Store
-from .standards_review import SOURCES as STANDARD_SOURCES
+from .standards_review import SOURCES as STANDARD_SOURCES, now as standard_timestamp
 
 PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 STRING = {"type": "string"}
 INTEGER = {"type": "integer", "minimum": 0}
+STANDARD_SUCCESS = ("baseline", "unchanged", "changed")
 
 
 def object_schema(properties, required):
@@ -157,14 +158,42 @@ def serve_mcp(monitor, reader=sys.stdin, writer=sys.stdout):
         print(json.dumps(response, ensure_ascii=False), file=writer, flush=True)
 
 
+def check_all_standards(monitor):
+    started_at = standard_timestamp()
+    results = []
+    for source_id, source in STANDARD_SOURCES.items():
+        result = {"source_id": source_id, "detail_path": source.detail_path}
+        try:
+            receipt = monitor.run_standard(source_id)
+        except Exception as error:
+            # A runner error may occur before or after a write. Do not invent a receipt.
+            result.update(state="check_error", error=type(error).__name__, receipt=None)
+        else:
+            result.update(state=receipt["state"], receipt=receipt)
+        results.append(result)
+
+    succeeded = sum(result["state"] in STANDARD_SUCCESS for result in results)
+    failed = len(results) - succeeded
+    if failed == 0:
+        status = "succeeded"
+    elif succeeded:
+        status = "partial_failure"
+    else:
+        status = "failed"
+    return dict(status=status, started_at=started_at, finished_at=standard_timestamp(),
+                succeeded=succeeded, failed=failed, results=results)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--db", type=Path, required=True)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("mcp")
     commands.add_parser("status")
-    standard = commands.add_parser("standard-check", help="check a registered publisher directory snapshot")
-    standard.add_argument("--source", required=True, choices=tuple(STANDARD_SOURCES))
+    standard = commands.add_parser("standard-check", help="check registered publisher directory snapshots")
+    standard_selection = standard.add_mutually_exclusive_group(required=True)
+    standard_selection.add_argument("--source", choices=tuple(STANDARD_SOURCES))
+    standard_selection.add_argument("--all", action="store_true", help="check all registered standard sources")
     run = commands.add_parser("check")
     selection = run.add_mutually_exclusive_group(required=True)
     selection.add_argument("--source")
@@ -183,12 +212,16 @@ def main():
         print(json.dumps(monitor.status(), ensure_ascii=False))
         return 0
     if options.command == "standard-check":
+        if options.all:
+            summary = check_all_standards(monitor)
+            print(json.dumps(summary, ensure_ascii=False))
+            return int(summary["status"] != "succeeded")
         try:
             receipt = monitor.run_standard(options.source)
         except ValueError as error:
             parser.error(str(error))
         print(json.dumps(receipt, ensure_ascii=False))
-        return int(receipt["state"] not in ("baseline", "unchanged", "changed"))
+        return int(receipt["state"] not in STANDARD_SUCCESS)
     if options.until and not options.source:
         parser.error("--until requires --source")
     try:

@@ -1,6 +1,6 @@
 {
   "id": "RadarStandard087",
-  "name": "Research Radar · Publisher directory check",
+  "name": "Research Radar · Publisher directory maintenance",
   "active": false,
   "nodes": [
     {
@@ -16,7 +16,7 @@
     },
     {
       "id": "a265d618-d5b0-40d3-9d07-276ffb63eb7b",
-      "name": "Check publisher directory",
+      "name": "Check all publisher directories",
       "type": "n8n-nodes-base.executeCommand",
       "typeVersion": 1,
       "position": [
@@ -24,7 +24,7 @@
         200
       ],
       "parameters": {
-        "command": "cd \"$RR_MONITOR_ROOT\" && exec python3 -m inbox.monitor_cli --db \"${RR_MONITOR_DB:?Set RR_MONITOR_DB}\" standard-check --source gb-t-41910-2022",
+        "command": "cd \"${RR_MONITOR_ROOT:?Set RR_MONITOR_ROOT}\" || exit $?\n: \"${RR_MONITOR_DB:?Set RR_MONITOR_DB}\"\ncheck_exit=0\nsummary=$(python3 -m inbox.monitor_cli --db \"$RR_MONITOR_DB\" standard-check --all) || check_exit=$?\nif [ \"$check_exit\" -le 1 ] && [ -n \"$summary\" ]; then\n  printf '%s\\n' \"$summary\"\nelse\n  exit 1\nfi",
         "executeOnce": true
       }
     }
@@ -34,7 +34,7 @@
       "main": [
         [
           {
-            "node": "Check publisher directory",
+            "node": "Check all publisher directories",
             "type": "main",
             "index": 0
           }

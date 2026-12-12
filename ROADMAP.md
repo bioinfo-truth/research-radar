@@ -20,6 +20,8 @@
 | 已上线 · [三个标准方向 #76](https://github.com/bioinfo-truth/research-radar/issues/76) | 从侧栏分别进入粪菌移植相关、益生菌相关和肠菌检测，查看各方向的一份真实文件及官方依据。 | 保留原粪菌移植标准页，核对 BS ISO 19344:2015 的乳酸菌计数适用范围及 PD CEN/TS 17626:2021 的检验前技术规范类别，课题读者访问范围及标准导航共 24 项独立复验通过。已随统一版本上线。[验收回执](https://github.com/bioinfo-truth/research-radar/issues/76#issuecomment-7625305756) |
 | 已上线待试用 · [标准板块首版 #36](https://github.com/bioinfo-truth/research-radar/issues/36) | 从一个标准方向打开一份正式标准，核对发布机构、效力和版本来源。 | 先交付可点开的真实样例，收集能否找到所需版本的反馈，再逐步补齐三个方向的内容、草案对照和增量维护。 |
 
+[期刊窗口首次与重复命中明细 #99](https://github.com/bioinfo-truth/research-radar/pull/99) 和 [益生菌标准英国发布方目录复查 #98](https://github.com/bioinfo-truth/research-radar/pull/98) 均已合并并通过隔离验收。两项常驻上线待确认。
+
 三刊每日增量已在原收件箱启用。北京时间每天 08:17 运行项目专用 n8n 工作流；成功水位按已结束的协调世界时（UTC）自然日推进。启用时补采 12 月 10 日，三刊共检查 666 条、命中 16 条，推荐页累计 30 条。12 月 12 日 08:17 首次自然触发通过，三刊检查 905 条、命中 29 条，成功水位均至 12 月 12 日，常驻推荐页已展示本窗记录。[自然运行回执](https://github.com/bioinfo-truth/research-radar/issues/32#issuecomment-7642373459) [三刊运行回执](https://github.com/bioinfo-truth/research-radar/issues/32#issuecomment-7626808726)
 
 统一上线验收：原端口 34015 已从 #49 版本切换至 `e0215b14`。停服前在线备份，停服后最终快照升级对账通过。两个真实课题的分析均能按类型和来源汇总，三个标准方向可逐一进入并打开对应版本，两份 Zotero PDF 的文件散列与 10 页和 15 页基准一致。课题登记和回读在同版升级副本验证，正式库沿用原两个课题。自动引文跟踪维持关闭，Zotero 沿用只读模式。

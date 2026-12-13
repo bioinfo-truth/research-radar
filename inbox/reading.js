@@ -26,7 +26,10 @@
 
   function save() {
     if (document.querySelector(".notice.error")) return;
+    // Save section names only. Optional sections can change order between visits.
+    const opened = papers[index]?.querySelectorAll("details[data-section][open]") || [];
     const state = {context, work: links[index]?.hash, list: list.scrollTop,
+      sections: Array.from(opened, section => section.dataset.section),
       detail: detail.scrollTop, top: scrollY};
     try {
       sessionStorage.setItem("reading:" + topic, JSON.stringify(state));
@@ -69,10 +72,17 @@
 
   const previous = load(topic);
   const same = previous.context === context;
-  const hash = location.hash || previous.work;
+  // Page anchors such as #candidates move the viewport without selecting a paper.
+  const hash = /^#work-[0-9]+$/.test(location.hash) ? location.hash : previous.work;
   const initial = links.findIndex(link => link.hash === hash);
   papers.forEach(paper => { paper.hidden = true; });
   select(Math.max(0, initial), false);
+  const restoring = same && initial >= 0 && previous.work === hash;
+  if (restoring && Array.isArray(previous.sections)) {
+    for (const section of papers[initial].querySelectorAll("details[data-section]")) {
+      section.open = previous.sections.includes(section.dataset.section);
+    }
+  }
   links.forEach((link, n) => link.addEventListener("click", event => {
     if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
@@ -82,11 +92,13 @@
     select(links.findIndex(link => link.hash === location.hash));
   });
   window.addEventListener("pagehide", save);
-  window.addEventListener("pageshow", () => {
+  window.addEventListener("pageshow", event => {
     resumeLinks();
     boxes.forEach(box => { box.checked = false; });
     updateBatch();
-    if (same && initial >= 0 && previous.work === hash) {
+    // A back/forward cache hit already has the live selection and expanded sections.
+    if (event.persisted) return;
+    if (restoring) {
       list.scrollTop = previous.list;
       detail.scrollTop = previous.detail;
       if (!document.querySelector(".notice") && (!location.hash || location.hash === previous.work))

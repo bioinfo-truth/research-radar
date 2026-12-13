@@ -209,7 +209,7 @@ def classification_editor(paper, token, view_fields):
     if token is None:
         return f'<p class="metadata">{labels}（{source}）</p>'
     return f"""
-      <details class="classification-editor">
+      <details class="classification-editor" data-section="classification">
         <summary>{labels}（{source}） · 编辑分类</summary>
         <form action="/classification" method="post">
           {token}{hidden("work", paper["id"])}{view_fields}
@@ -591,7 +591,7 @@ def recommendation(paper, token, view_fields, version):
           </form>"""
     details = ""
     if alternatives or form:
-        details = f'<details><summary>修订建议</summary>{f"<ul>{alternatives}</ul>" if alternatives else ""}{form}</details>'
+        details = f'<details data-section="triage"><summary>修订建议</summary>{f"<ul>{alternatives}</ul>" if alternatives else ""}{form}</details>'
     return f"""
       <div class="recommendation" data-tier="{tier}">
         <p><strong>{TIERS[tier]}</strong> · {source} · {escape(reason)}</p>
@@ -744,7 +744,7 @@ def article(paper, paths, token, view_fields, version, zotero=None, *, standard_
     other = ""
     if len(trail) > 1:
         items = "".join(f"<li>{value}</li>" for value in trail[1:])
-        other = f'<details><summary>另有 {len(trail) - 1} 条发现路径</summary><ul>{items}</ul></details>'
+        other = f'<details data-section="paths"><summary>另有 {len(trail) - 1} 条发现路径</summary><ul>{items}</ul></details>'
     badges = []
     if paper["bucket"]:
         badges.append(f'<span class="badge {paper["bucket"]}">{BUCKETS[paper["bucket"]]}</span>')
@@ -813,7 +813,7 @@ def article(paper, paths, token, view_fields, version, zotero=None, *, standard_
           {other}
           <p class="abstract"><strong>摘要</strong>　{escape(paper.get("abstract") or "当前可读题录未提供摘要。")}</p>
           {fulltext}
-          <details class="notes"><summary>课题笔记</summary>{notes}</details>
+          <details class="notes" data-section="notes"><summary>课题笔记</summary>{notes}</details>
         </div>
         <div class="triage">
           <span class="decision {status}">{LABELS[status]}</span>

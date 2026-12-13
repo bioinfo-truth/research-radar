@@ -15,6 +15,50 @@ from inbox.worker import Worker
 from inbox.zotero import ZoteroSync
 
 
+def check_resume(tab, store, url, private, shared):
+    mobile = tab(viewport=dict(width=375, height=812))
+    before = snapshot(store)
+    mobile.goto(url)
+    mobile.locator(f'.candidate a[href="#work-{private}"]').click()
+    mobile.get_by_text("返回列表", exact=True).click()
+    mobile.reload()
+    assert mobile.url.endswith("#candidates")
+    assert mobile.locator(".candidate a[aria-current]").get_attribute("href") == f"#work-{private}"
+    assert mobile.locator(".paper:visible .paper-copy").get_attribute("id") == f"work-{private}"
+    assert snapshot(store) == before
+    with mobile.expect_navigation():
+        mobile.keyboard.press("x")
+    changes = store.reading_actions()[0]["changes"]
+    assert [(c["work"], c["before"], c["after"]) for c in changes] == [(private, "pending", "skipped")]
+    assert [paper["id"] for paper in store.view("included")[2]] == [shared]
+    with mobile.expect_navigation():
+        mobile.keyboard.press("z")
+    mobile.close()
+
+    store.add_note(private, "Synthetic reading position A\n" * 24)
+    desktop = tab(viewport=dict(width=1100, height=620))
+    desktop.goto(url)
+    desktop.locator(f'.candidate a[href="#work-{private}"]').click()
+    notes = desktop.locator(".paper:visible .notes")
+    notes.locator("summary").click()
+    detail = desktop.locator(".reading")
+    offset = detail.evaluate("el => {el.scrollTop = el.scrollHeight; return el.scrollTop}")
+    assert offset > 0
+    desktop.locator('.topics [data-topic="2"]').click()
+    assert not notes.evaluate("el => el.open")
+    desktop.locator('.topics [data-topic="1"]').click()
+    assert desktop.locator(".paper:visible .paper-copy").get_attribute("id") == f"work-{private}"
+    assert notes.evaluate("el => el.open")
+    assert detail.evaluate("el => el.scrollTop") == offset
+    desktop.reload()
+    assert notes.evaluate("el => el.open")
+    assert detail.evaluate("el => el.scrollTop") == offset
+    desktop.goto(url + f"#work-{shared}")
+    assert desktop.locator(".paper:visible .paper-copy").get_attribute("id") == f"work-{shared}"
+    assert not notes.evaluate("el => el.open")
+    desktop.close()
+
+
 def main():
     output = Path(__file__).with_name("issue133")
     output.mkdir(exist_ok=True)
@@ -57,7 +101,8 @@ def main():
 
         page = tab()
         current = page.locator(".paper:visible .paper-copy")
-        url = base + "/?filter=all&scope=history&arrival=topic"
+        history = base + "/?filter=all&scope=history&arrival=topic"
+        url = history
         page.goto(url)
         for width, height in [(1440, 1120), (375, 1800)]:
             page.set_viewport_size(dict(width=width, height=height))
@@ -121,6 +166,9 @@ def main():
         assert pdf.value.status == 200
         assert page.request.post(base + "/batch", form={"topic": "1", "decision": "included"}).status == 403
         assert before == snapshot(store)
+
+        check_resume(tab, store, history, private, shared)
+        before = snapshot(store)
 
         # Independent tabs submit the same snapshot, then a newer decision invalidates undo.
         other = tab()

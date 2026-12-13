@@ -19,16 +19,17 @@ def counts_match(run):
     return (run["checked"], run["matched"]) == (run["stored"], run["stored_hits"])
 
 
-def _coverage(db, day):
+def _coverage(db, day, *, since=None):
+    since = since or day
     sources = {row["id"]: dict(row, prior_gaps=[], attempts=[]) for row in db.execute(
         """SELECT id,name,initial_start FROM monitor_source
            WHERE kind='journal' AND initial_start<=? ORDER BY name,id""", (day,))}
     archived = defaultdict(list)
     for row in db.execute(f"""{JOURNAL_RECEIPTS}
-          AND (r.start=? OR (r.start<? AND r.state='succeeded'))
+          AND (r.start BETWEEN ? AND ? OR (r.start<? AND r.state='succeeded'))
           AND r.end=date(r.start,'+1 day')
-        GROUP BY r.id ORDER BY r.start,r.id""", (day, day)):
-        if row["start"] == day:
+        GROUP BY r.id ORDER BY r.start,r.id""", (since, day, since)):
+        if row["start"] >= since:
             sources[row["source_id"]]["attempts"].append(dict(row))
         if row["state"] == "succeeded":
             archived[row["source_id"]].append(row)
@@ -57,7 +58,7 @@ def _coverage(db, day):
 def _hits(db, day):
     # Re-evaluations and recommendation creation order do not establish a
     # collection window. The archived judgment and identifiers must support it.
-    return db.execute(f"""SELECT r.start,r.source_id,r.source_name,r.profile_version,
+    return db.execute(f"""SELECT r.id AS run_id,i.id AS item_id,r.start,r.source_id,r.source_name,r.profile_version,
                ri.payload,ri.reason,s.title AS assessed_title,
                doi.value AS doi,pmid.value AS pmid,rec.id AS recommendation_id,
                CASE WHEN r.source_id=i.source_id AND json_extract(ri.payload,'$.kind')='paper'

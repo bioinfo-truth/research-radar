@@ -81,3 +81,18 @@ git diff --check
 ## 单源补跑复验
 
 2026-12-13，同一隔离环境及上述三个历史目录。评审新增的手动、定期两项复现在 `3f6e96b0` 均失败，修复后与前一轮三项复现全部通过。合成回执中 Europe PMC 最近失败仍为第 2 轮 23:20 UTC，最近成功为第 1 轮 23:10 UTC，只有 OpenAlex 在第 1 轮补跑到 23:30 UTC。新增四项回归，覆盖同秒顺序、定期单源补跑、无顺序列的旧库及整源明细缺失。按上方命令复跑，专项 20 项、全量 268 项、五模块 83 项、M0 9 项全部通过，无跳过，各组有重叠。编译及差异检查通过。未接入正式服务或外部采集。
+
+## 与 M9 联合复验
+
+按 [PL 返工决定](https://github.com/bioinfo-truth/research-radar/pull/131#issuecomment-7664989642)，在原分支合入 main `70bf733cc3a2bf1ebb41e0d71148407de789557a4ecec7c87305a17dd670827b`。保留 `_coverage(db, day, *, since=None)` 的逐日和区间查询、历史缺窗及回执字段。健康汇总与收益报告共用 `JOURNAL_RECEIPTS` 和 `counts_match`。
+
+2026-12-13，Linux、Python 3.14.4、SQLite 3.46.1、Git 2.53.0。使用临时合成库、离线替身和本机回环测试，清空测试进程环境，仅保留 PATH，全量另设置上述三个 #21 历史目录。未接入实际采集、正式服务、告警或全文存储。
+
+| 两刊合成回执 | 收益与健康核对 |
+| --- | --- |
+| 右刊首日零命中，次日两条均命中 | 次日只有回执 4，两日包含 2、4。独有且收录集合为 [3]，健康为 success，重复查看前后 SQL 导出相同 |
+| 右刊次日命中数不符，或删除其全部明细 | 当日不完整，两日为 partial，独有集合为空。健康为 unknown，原因 window_mismatch，最近成功仍为 2。左刊成功不变 |
+| 左刊首日明细缺失 | 保留首日缺窗，次日不能确认首次的书目为 [1, 2, 3]，次日健康仍为 success |
+
+`python3 -m unittest -v tests.test_source_yield inbox.test_run_status tests.test_monitor` 联合 68 项通过。
+`python3 -m unittest discover -v` 全量 301 项通过，含上述联合用例。另跑 `python3 -m unittest discover -s research/m0/collection -v` 9 项通过。以上无失败或跳过。`python3 -m compileall -q inbox tests evaluation research/m0/collection research/m1/single-topic-pilot` 和暂存差异检查通过。

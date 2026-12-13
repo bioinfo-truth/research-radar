@@ -351,24 +351,26 @@ OBSERVATION_FROM_PATHS = """(
     )
 )"""
 
-OBSERVATIONS_BY_TOPIC = """
-    SELECT topic_id,work_id,CASE WHEN count(*)=count(observed) THEN min(observed) END AS observed
-    FROM (
+TOPIC_OBSERVATION_ROWS = """
         SELECT topic.topic_id, discovery.work_id,
                CASE WHEN run.state='complete' AND length(run.finished_at)>=19
-                    THEN datetime(run.finished_at) END AS observed
+                    THEN datetime(run.finished_at) END AS observed,
+               'search' AS kind, run.id AS run_id, NULL AS seed_id, NULL AS source, NULL AS direction
         FROM discovery JOIN run ON run.id=discovery.run_id JOIN topic USING(version)
         UNION ALL
         SELECT topic.topic_id, path.work_id,
-               CASE WHEN length(task.finished_at)>=19 THEN datetime(task.finished_at) END
-        FROM {paths} path JOIN citation_run ON citation_run.id=path.run_id JOIN topic USING(version)
+               CASE WHEN length(task.finished_at)>=19 THEN datetime(task.finished_at) END,
+               'citation', path.run_id, path.seed_id, path.source, path.direction
+        FROM citation_path path JOIN citation_run ON citation_run.id=path.run_id JOIN topic USING(version)
         LEFT JOIN citation_task task ON (task.run_id, task.seed_id, task.source, task.direction)
                                      = (path.run_id, path.seed_id, path.source, path.direction)
         UNION ALL
-        SELECT topic_id,work_id,selected_at FROM topic_selection
-    ) GROUP BY topic_id,work_id
+        SELECT topic_id,work_id,selected_at,'selection',NULL,NULL,NULL,NULL FROM topic_selection
 """
-TOPIC_OBSERVATIONS = OBSERVATIONS_BY_TOPIC.format(paths="citation_path")
+TOPIC_OBSERVATIONS = f"""
+    SELECT topic_id,work_id,CASE WHEN count(*)=count(observed) THEN min(observed) END AS observed
+    FROM ({TOPIC_OBSERVATION_ROWS}) GROUP BY topic_id,work_id
+"""
 
 LEGACY_MEMBERSHIP_COLUMNS = (
     "topic_id", "work_id", "decision", "reading_conflict", "first_topic_run", "first_tracking_run",

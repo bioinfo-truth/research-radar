@@ -58,3 +58,23 @@ git diff --cached --check
 - 未使用真实文库、配置、凭据、科研或临床资料。外部检索、真实 Zotero、部署以及其他浏览器均未运行，验证范围限离线合成数据。
 - 追加检查从已收录组略过后返回的情况。首次在收件箱加载完成前发送快捷键，等待导航超时。等待加载后复跑，通过并加入 UI-3 脚本。原组变空时保留筛选并说明所选项已离开。
 - 最终定向 151 项、全量 311 项、M0 采集 9 项均通过，无失败或跳过。定向测试包含在全量中。工作区和暂存差异检查通过。
+
+## 独立评审返工复核 · 2026-12-13 UTC
+
+在原提交 `ee8f8e509e7c7a6cf82ca9b80405d654402f45b3bbf49a22e871baad25c1048a` 和修复后各运行一次评审附件 `offline_test -B < reproduce135.txt`。同一隔离环境和合成输入，三项均先复现。下列仓库内回归可独立复跑，无需附件。
+
+| 检查 | 原提交 | 修复后实测 |
+| --- | --- | --- |
+| 从引文组打开共享项，再分别点收录、本期新增、临床类型 | 三次都丢失返回入口，初筛缓存各从 0 行变 2 行 | 三次均可返回，SQL 转储不变，缓存仍为 0 行 |
+| PRIMARY 与 BACKGROUND 首次打开和刷新 | 优先阅读、背景、待核分别为 0、0、2 | 均为 1、1、0，与普通收件箱一致，沿用题名规则在内存补算 |
+| M9 完整覆盖、唯一新增文献身份待核 | 独有显示 0 / 1 | 显示横线和无法归因提示。另测已确认独有 1 / 1、确认重合 0 / 1 |
+
+```sh
+offline_test -m unittest -v \
+  inbox.test_today.TodayTest.test_same_topic_filters_preserve_origin \
+  inbox.test_triage.TriageTest.test_today_cold_inbox_matches_normal_tiers_without_caching \
+  tests.test_source_yield.YieldTest.test_today_unattributed_is_not_a_measured_zero
+offline_test -m inbox.evidence.issue135_browser
+```
+
+上列三项回归均通过。UI-3 增加开启和关闭脚本两种路径，依次切换决定、入题时间、一级类型、标签表单和版本范围，刷新后返回，核对原日期、引文组、选中文献及整库 SQL 转储。UI-1、UI-2、UI-3 均输出 PASS。此次将三个脚本复制到隔离目录执行，保留原截图。上文定向命令复跑 154 项通过。全量和 M0 以原 PR 最新提交的交付记录为准。

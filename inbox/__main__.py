@@ -517,14 +517,13 @@ class Handler(BaseHTTPRequestHandler):
                 self.render_catalog(str(error), error=True, **classification)
             else:
                 self.render(view, str(error), error=True, history=history, arrival=arrival, topic_id=topic_id,
-                            origin=data.get("origin", "") if reading else "", **classification)
+                            origin=data.get("origin", ""), **classification)
             return
         if path != "/classification" and not reading:
             self.server.worker.wake.set()
         location = catalog_url(**classification, notice=notice) if from_catalog else inbox_url(
-            view, history=history, notice=notice, arrival=arrival, topic_id=topic_id, **classification)
-        if reading and data.get("origin"):
-            location += "&" + urlencode({"origin": data["origin"]})
+            view, history=history, notice=notice, arrival=arrival, topic_id=topic_id,
+            origin=data.get("origin", ""), **classification)
         self.send_response(303)
         self.send_header("Location", location)
         self.end_headers()

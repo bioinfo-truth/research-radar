@@ -18,6 +18,8 @@ from inbox.pubmed import BATCH_SIZE, Paper
 from inbox.source_yield import source_yield
 from inbox.store import Store
 from inbox.today import snapshot
+from inbox.today_web import page as today_page
+from inbox.web import Navigation
 from tests.test_monitor import START, NEXT, AFTER, TODAY, RULES, record
 
 
@@ -77,6 +79,24 @@ class YieldTest(unittest.TestCase):
 
     def report(self):
         return source_yield(self.a, NEXT, AFTER, 1)
+
+    def test_today_unattributed_is_not_a_measured_zero(self):
+        def render():
+            return today_page(self.a, Navigation.for_store(self.a), {"day": [NEXT]}, False)
+
+        with self.a.connection(write=True) as db:
+            db.execute("UPDATE run SET finished_at=? WHERE id=1", (START + " 23:59:59",))
+        self.a.save(dict(DEMO, name="A2", start=NEXT, end=NEXT))
+        self.search(self.a)
+        self.assertIn("M9 期刊独有<b>1 / 1</b>", render())
+        with self.a.connection(write=True) as db:
+            db.execute("UPDATE work SET identity='review' WHERE id=3")
+        self.assertIn(3, self.report()["total"]["sets"]["unattributed"])
+        self.assertIn("M9 期刊独有<b>—</b>", render())
+        with self.a.connection(write=True) as db:
+            db.execute("UPDATE work SET identity='resolved' WHERE id=3")
+        self.search(self.a, "z", pmid="900000003")
+        self.assertIn("M9 期刊独有<b>0 / 1</b>", render())
 
     def test_today_exclusive_requires_identity_and_coverage(self):
         def exclusive():

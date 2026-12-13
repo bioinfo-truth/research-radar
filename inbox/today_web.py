@@ -85,7 +85,8 @@ def page(store, navigation, params, tracking):
         # A day without observations or an unverified source is not a measured zero.
         reliable = key in FUNNEL or key == "selection" or count
         if key == "exclusive" and data["coverage"]:
-            reliable = count or all(search and journal for _, _, search, journal in data["coverage"])
+            reliable = count or (not data["unresolved"] and all(
+                search and journal for _, _, search, journal in data["coverage"]))
         value = f"{count} / {denominator}" if reliable and denominator else "—"
         current = 'aria-current="true"' if group == key else ""
         bar = f'<progress value="{count}" max="{denominator}"></progress>' if value != "—" else ""
@@ -134,6 +135,8 @@ def page(store, navigation, params, tracking):
                        for name, v, search, journal in data["coverage"])
     journal_note = ("期刊为全库资料，只读范围不可见。" if store.read_only else
                     "期刊列出归档窗口起日和完成时间。独有仅计当日 M9 可归因项，覆盖不足或身份待核不推断独有。")
+    if data["unresolved"]:
+        journal_note += " 存在无法归因的期刊命中，独有仅列已核实项。"
     label = LABELS.get(group, group)
     return f"""<!doctype html><html lang="zh-Hans"><head><meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">

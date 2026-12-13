@@ -15,7 +15,7 @@ from .test_inbox import Provider
 from .test_read_scope import publish_fixture
 from .today import DAY, snapshot
 from .today_web import page
-from .web import Navigation
+from .web import Navigation, page as inbox_page
 from .worker import collect
 
 
@@ -75,6 +75,23 @@ class TodayTest(unittest.TestCase):
                 links = re.findall('href="([^"]+)#evidence"', html)
                 self.assertEqual([int(parse_qs(urlsplit(unescape(link)).query)["work"][0])
                                   for link in links], sorted(works))
+
+    def test_same_topic_filters_preserve_origin(self):
+        origin = f"topic=1&day={self.day}&group=citation&work={self.shared}&returning=1"
+        with self.store.connection() as db:
+            before = list(db.iterdump())
+        html = inbox_page(self.store, "all", "test", history=True, origin=origin)
+        links = [parse_qs(urlsplit(unescape(href)).query) for href in re.findall(r'href="(/\?[^"]+)"', html)]
+        self.assertTrue(links)
+        analysis = re.search(r'href="(/analysis[^"]*)"', html)[1]
+        self.assertNotIn("origin", parse_qs(urlsplit(unescape(analysis)).query))
+        for params in links:
+            if params.get("topic", ["1"]) == ["1"]:
+                self.assertEqual(params.get("origin"), [origin], params)
+            else:
+                self.assertNotIn("origin", params)
+        with self.store.connection() as db:
+            self.assertEqual(list(db.iterdump()), before)
 
     def test_replay_and_unknown(self):
         with self.store.connection(write=True) as db:

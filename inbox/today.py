@@ -49,6 +49,8 @@ def snapshot(store, day, *, combined=False, tracking=False):
                     detail += f' · {e["source"]} / {e["direction"]} · 种子 #{e["seed_id"]}'
                 paths[e["work_id"]].append((e["kind"], detail, e["observed"]))
         exclusive = set()
+        unattributed = set()
+        unresolved = False
         coverage = []
         journal_times = defaultdict(list)
         if not store.read_only:
@@ -67,6 +69,8 @@ def snapshot(store, day, *, combined=False, tracking=False):
                     coverage.append((names[t], profile, report["search"]["complete"],
                                      all(s["status"] in ("complete", "zero") for s in report["sources"].values())
                                      and bool(report["sources"])))
+                    unresolved |= bool(report["total"]["unresolved_count"])
+                    unattributed.update((t, w) for w in report["total"]["sets"]["unattributed"])
                     exclusive.update((t, w) for w in report["total"]["sets"]["exclusive"])
 
     trend = {str(day - DAY * n): set() for n in reversed(range(7))}
@@ -91,10 +95,13 @@ def snapshot(store, day, *, combined=False, tracking=False):
                 groups["reviewed"].add(work)
                 if item["decision"] == "included":
                     groups["included"].add(work)
+            if (t, work) in unattributed:
+                unresolved = True
             if (t, work) in exclusive:
                 groups["exclusive"].add(work)
         if work in groups["new"]:
             for kind, _, _ in paths[work]:
                 groups[kind].add(work)
     return dict(names=names, scope=scope, rows=rows, paths=paths, tasks=tasks, first=first,
-                groups={**groups, **trend}, trend=trend, cutoff=now, coverage=coverage)
+                groups={**groups, **trend}, trend=trend, cutoff=now, coverage=coverage,
+                unresolved=unresolved)

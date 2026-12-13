@@ -146,7 +146,9 @@ def direction_links(link=lambda path: path):
 
 def directory_params(return_url):
     # Only the authorized, server-generated inbox URL is passed in here.
-    params = parse_qsl(urlsplit(return_url).query) if return_url else []
+    # The daily discovery return target belongs to the inbox, not directory filters.
+    params = [(key, value) for key, value in parse_qsl(urlsplit(return_url or "").query)
+              if key != "origin"]
     # inbox_url omits topic=1 in canonical inbox links. Keep it explicit
     # on standards routes so subsequent navigation retains the context.
     if return_url and not any(key == "topic" for key, _ in params):

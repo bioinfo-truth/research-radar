@@ -2313,7 +2313,7 @@ class Store:
                     path["relation"] = citation.relations.get((*seed_direction(row), row["work_id"]))
                 discoveries.setdefault(row["work_id"], []).append(path)
             papers = []
-            screening = self._triage_for_view(db, topic, model_version, uncached=rows if self.read_only else ())
+            screening = self._triage_for_view(db, topic, model_version, uncached=rows if self.read_only or not refresh else ())
             for row in rows:
                 paper = classified_work(row)
                 if zotero_library:

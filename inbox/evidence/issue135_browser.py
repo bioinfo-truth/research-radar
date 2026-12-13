@@ -3,6 +3,7 @@ import os
 from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import sync_playwright
 
@@ -12,6 +13,33 @@ from inbox.store import Store
 from inbox.test_today import fixture
 from inbox.test_zotero import run_server
 from inbox.worker import Worker
+
+
+def check_filters(browser, base, store, shared, scripted):
+    before = snapshot(store)
+    tab = browser.new_page(java_script_enabled=scripted)
+    tab.set_default_timeout(5000)
+    tab.goto(base + f"/today?group=citation&work={shared}")
+    day = tab.locator('input[name=day]').input_value()
+    tab.locator("#evidence a").click()
+    tab.wait_for_load_state()
+    tab.locator('.inbox-heading a[href*="filter=included"]').click()
+    tab.locator('.scope-nav a[href*="arrival=period"]').click()
+    tab.locator(".classification-tools summary").click()
+    tab.locator('.classification-counts a[href*="type=clinical"]').click()
+    tab.locator('.classification-panel input[name=tag]').first.check()
+    tab.locator(".classification-panel button").click()
+    tab.wait_for_load_state()
+    assert "tag" in parse_qs(urlsplit(tab.url).query)
+    tab.locator('nav[aria-label="文献范围"] a').first.click()
+    tab.reload()
+    tab.get_by_text("返回今日发现", exact=True).click()
+    tab.wait_for_load_state()
+    params = parse_qs(urlsplit(tab.url).query)
+    assert (params["day"], params["group"], params["work"]) == ([day], ["citation"], [str(shared)])
+    assert tab.locator(".choices a[aria-current]").inner_text().startswith(f"#{shared} ")
+    assert snapshot(store) == before
+    tab.close()
 
 
 def main():
@@ -32,6 +60,8 @@ def main():
         stack.callback(browser.close)
         print(browser.version)
         before = snapshot(store)
+        for scripted in (False, True):
+            check_filters(browser, base, store, shared, scripted)
         plain = browser.new_page(java_script_enabled=False)
         plain.goto(limited + f"/today?work={shared}")
         assert plain.locator("#evidence li").count() == 4

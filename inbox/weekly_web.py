@@ -62,7 +62,9 @@ def changes(previous, report):
     old, new = previous["papers"], report["papers"]
     result = []
     for work in sorted(old.keys() | new.keys(), key=int):
-        if work not in old or work not in new:
+        if work in previous["aliases"] and previous["aliases"][work] in new and work not in new:
+            result.append(f'#{work} 已归并至 #{previous["aliases"][work]}')
+        elif work not in old or work not in new:
             result.append(f"#{work} " + ("加入" if work in new else "移出"))
         elif old[work] != new[work]:
             before, after = decision(old[work]), decision(new[work])
@@ -128,10 +130,12 @@ def render(report, previous, link, work):
     receipts = "".join(f'<details><summary>{escape(title)}</summary><ul>'
                        + "".join(f"<li>{escape(line)}</li>" for line in lines) + "</ul></details>"
                        for title, lines in report["coverage"])
+    merged = "".join(f"<p>当前归并依据 · 原文献 #{old} → #{target}，原版按当时编号统计</p>"
+                     for old, target in report["aliases"].items())
     partial = "本周未结束 · " if not report["closed"] else ""
     return f"""<section><h2>{escape(report['name'])} · 课题 v{report['version']} / 周报 v{report['revision']}</h2>
     <p>{partial}快照截至 {report['cutoff'][:19].replace('T', ' ')} UTC</p><p>输入 <code>{report['input_id']}</code></p>
-    <p>{changes(previous, report)}</p></section>
+    <p>{changes(previous, report)}</p>{merged}</section>
     <h2>新增文献与新增引用合并 · {len(unique)} 篇</h2>
     <p>按文献去重，栏目可重叠。引用按既有基线后的正向首见，待核含无法归周的材料。计数仅限已知证据，缺窗不能推断零新增。</p>
     <div class="panels">{panels}</div>{evidence(papers[work]) if work else ''}

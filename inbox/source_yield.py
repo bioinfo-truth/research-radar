@@ -21,15 +21,16 @@ def _status(attempts, complete, hits):
     return "partial"
 
 
-def _topic_windows(db, topic, start, end):
+def _topic_windows(db, topic, start, end, *, cutoff=None):
     # A rolling search can prove absence over a subwindow, but cannot
     # date an individual match inside it. Keep those matches separate.
     paths = defaultdict(list)
     attempts = []
     cursor = start
     for run in db.execute("""SELECT r.* FROM run r JOIN topic USING(version)
-            WHERE topic_id=? AND r.start<? AND r.end>? ORDER BY r.start,r.id""",
-                          (topic["topic_id"], end, start)):
+            WHERE topic_id=? AND r.start<? AND r.end>?
+              AND (? IS NULL OR datetime(coalesce(r.finished_at,r.created_at)) < ?)
+            ORDER BY r.start,r.id""", (topic["topic_id"], end, start, cutoff, cutoff)):
         receipt = {k: run[k] for k in ("id", "version", "kind", "start", "end", "state")}
         attempts.append(receipt)
         papers = dict(db.execute("""SELECT d.work_id,i.value FROM discovery d
@@ -71,11 +72,11 @@ def _topic_windows(db, topic, start, end):
                 status=_status(attempts, complete, hits)), paths
 
 
-def _journals(db, start, end, profile):
+def _journals(db, start, end, profile, *, cutoff=None):
     last = str(utc_day(end) - DAY)
     sources = {}
     gaps = []
-    for source in _coverage(db, last, since=start):
+    for source in _coverage(db, last, since=start, cutoff=cutoff):
         attempts = [{k: row[k] for k in ("id", "start", "end", "profile_version", "state",
                                           "checked", "matched", "stored", "stored_hits")}
                     for row in source["attempts"] if row["profile_version"] == profile]
@@ -93,7 +94,7 @@ def _journals(db, start, end, profile):
     unresolved = []
     earliest = {}
     unknown = []
-    for row in _hits(db, last):
+    for row in _hits(db, last, cutoff=cutoff):
         work = row["work_id"]
         hit = {k: row[k] for k in ("source_id", "start", "run_id", "item_id", "profile_version")}
         if work is None:

@@ -21,19 +21,20 @@ def monday(day):
     return day - DAY * day.weekday()
 
 
-def paths(db, store):
+def paths(db, store, *, cutoff=None):
     events = TOPIC_EVENT_SQL.format(paths=store._citation_paths)
     result = defaultdict(list)
     for row in db.execute(f"""SELECT * FROM ({events}) WHERE topic_id=?
             ORDER BY work_id,observed,kind,run_id,seed_id,source,direction""", (store.topic_id,)):
-        result[row["work_id"]].append(dict(row))
+        if not cutoff or not row["observed"] or row["observed"] < cutoff:
+            result[row["work_id"]].append(dict(row))
     return result
 
 
-def citation_evidence(db, topic, start, end, reader):
+def citation_evidence(db, topic, start, end, reader, cutoff):
     # Even for the owner, provisional paths cannot establish a new citation.
-    history = CitationHistory(db, topic, read_only=True)
-    scoped = history if reader else CitationHistory(db, topic)
+    history = CitationHistory(db, topic, read_only=True, cutoff=cutoff)
+    scoped = history if reader else CitationHistory(db, topic, cutoff=cutoff)
     relations = defaultdict(list)
     for key, original in scoped.relations.items():
         work = key[-1]
@@ -47,17 +48,38 @@ def citation_evidence(db, topic, start, end, reader):
     tasks = defaultdict(list)
     for task in history.tasks.values():
         tasks[task["run_id"]].append(task)
-    for run in db.execute("""SELECT r.*,datetime(r.finished_at) AS stamp FROM citation_run r
-                             JOIN topic USING(version) WHERE topic_id=? ORDER BY r.id""", (topic,)):
+    hidden = set()
+    if reader:
+        hidden = {r[0] for r in db.execute("""
+            SELECT DISTINCT p.run_id FROM citation_path p JOIN citation_run r ON r.id=p.run_id
+            JOIN topic USING(version) WHERE topic_id=? AND NOT EXISTS (
+                SELECT 1 FROM reader_citation_path v
+                WHERE (v.run_id,v.work_id,v.seed_id,v.source,v.direction)
+                    = (p.run_id,p.work_id,p.seed_id,p.source,p.direction))""", (topic,))}
+    reported = set()
+    for run in db.execute("""SELECT r.*,datetime(r.finished_at) AS stamp,
+                                    datetime(coalesce(r.started_at,r.created_at)) AS attempted
+                             FROM citation_run r JOIN topic USING(version)
+                             WHERE topic_id=? ORDER BY r.id""", (topic,)):
         items = tasks[run["id"]]
-        if not any(not stamp or start <= stamp < end
-                   for stamp in [run["stamp"], *(t["observed"] for t in items)]):
+        active = run["state"] in ("queued", "running")
+        stamps = [run["attempted"] if active else run["stamp"], *(t["observed"] for t in items)]
+        if not any(stamp and start <= stamp < end for stamp in stamps):
             continue
+        reported.add(run["id"])
         summary = scoped.summarize(run, items)
         if not reader and summary != history.summarize(run, items):
             summary["later"] = None
+        # A completed query can have matches outside the reader's scope.
+        # Never infer a measured zero from the absence of visible paths.
+        if run["id"] in hidden and summary["later"] == 0:
+            summary["later"] = None
         state = "已核实零新增" if summary["later"] == 0 else "基线或证据不足"
-        if run["state"] == "failed":
+        if active:
+            state = "排队中" if run["state"] == "queued" else "运行中"
+        elif not run["stamp"] or run["stamp"] >= cutoff:
+            state = "尚无可核实完成时间"
+        elif run["state"] == "failed":
             state = "失败"
         elif not summary["complete"]:
             state = "部分失败或未完成"
@@ -66,11 +88,11 @@ def citation_evidence(db, topic, start, end, reader):
         detail = [f'{t["source"]}/{t["direction"]} 种子 #{t["seed_id"]} · {t["state"]} '
                   f'{t["observed"] or "时间未知"}' for t in items]
         receipts.append([f'引文 #{run["id"]} · v{run["version"]} · {run["state"]} · {state}', detail])
-    return relations, receipts
+    return relations, receipts, reported
 
 
-def coverage(db, topic, start, end, reader):
-    search, _ = _topic_windows(db, topic, start, end)
+def coverage(db, topic, start, end, reader, cutoff):
+    search, _ = _topic_windows(db, topic, start, end, cutoff=cutoff)
     finished = dict(db.execute("""SELECT r.id,datetime(r.finished_at) FROM run r JOIN topic USING(version)
                                   WHERE topic_id=?""", (topic["topic_id"],)))
     attempts = [f'#{a["id"]} · v{a["version"]} [{a["start"]}, {a["end"]}) · {a["state"]} '
@@ -89,7 +111,7 @@ def coverage(db, topic, start, end, reader):
         return result
     profile = db.execute("SELECT max(version) FROM research_profile").fetchone()[0]
     if profile:
-        sources, _, _, _, _, unresolved = _journals(db, start, end, profile)
+        sources, _, _, _, _, unresolved = _journals(db, start, end, profile, cutoff=cutoff)
         for source in sources.values():
             detail = [f'#{a["id"]} [{a["start"]}, {a["end"]}) · {a["state"]}' for a in source["attempts"]]
             detail += [f"漏窗 [{a}, {b})" for a, b in source["gaps"]]
@@ -126,9 +148,12 @@ def standards(db, start, end):
 def freeze(db, store, topic, week, now):
     start, end = str(week), str(week + 7 * DAY)
     through = min(end, str(now.date() + DAY))
-    limit = min(end, (now + timedelta(seconds=1)).strftime("%Y-%m-%d %H:%M:%S"))
-    relations, receipts = citation_evidence(db, store.topic_id, start, limit, store.read_only)
-    sources = coverage(db, topic, start, through, store.read_only)
+    # Week membership and evidence availability are independent. An archived
+    # week may include later corroboration available at snapshot time.
+    cutoff = (now + timedelta(seconds=1)).strftime("%Y-%m-%d %H:%M:%S")
+    limit = min(end, cutoff)
+    relations, receipts, reported = citation_evidence(db, store.topic_id, start, limit, store.read_only, cutoff)
+    sources = coverage(db, topic, start, through, store.read_only, cutoff)
     sources.extend(receipts or [["引文 · 未运行", []]])
     entries = []
     for row in topic_entries(db, store, store.topic_id):
@@ -140,7 +165,11 @@ def freeze(db, store, topic, week, now):
         row.update(id=work, new=new, relations=sorted(relations[work], key=canonical))
         entries.append(row)
     screening = store._triage_for_view(db, topic, None, uncached=entries)
-    evidence = paths(db, store)
+    evidence = paths(db, store, cutoff=cutoff)
+    # Summaries also depend on backward and baseline observations of works
+    # outside the paper panels. Preserve those grants for every later read.
+    summary_paths = [path for items in evidence.values() for path in items
+                     if path["kind"] == "citation" and path["run_id"] in reported]
     papers = {}
     for item in entries:
         work = item["id"]
@@ -152,12 +181,12 @@ def freeze(db, store, topic, week, now):
         papers[str(work)] = item
     if not store.read_only:
         finished = dict(db.execute("SELECT id,datetime(finished_at) FROM monitor_run"))
-        for hit in _hits(db, str(now.date())):
+        for hit in _hits(db, str(now.date()), cutoff=cutoff):
             if str(hit["work_id"]) in papers:
                 evidence[hit["work_id"]].append(dict(kind="journal", source=hit["source_name"],
                     run_id=hit["run_id"], observed=finished[hit["run_id"]], start=hit["start"],
                     profile=hit["profile_version"], item=hit["item_id"]))
-    return dict(format=1, topic=store.topic_id, reader=store.read_only, name=topic["name"],
+    return dict(format=2, summary_paths=summary_paths, topic=store.topic_id, reader=store.read_only, name=topic["name"],
                 version=topic["version"], start=start, end=end, through=through,
                 closed=str(now.date()) >= end, papers=papers, coverage=sources, standards=standards(db, start, limit))
 
@@ -212,6 +241,14 @@ def history(store, week):
                 if str(hit["work_id"]) in members:
                     current.setdefault(str(hit["work_id"]), set()).add(
                         ("journal", hit["run_id"], None, hit["source_name"], None, hit["item_id"]))
+        # Store flattens alias chains on each merge. Resolve only for access
+        # checks and annotations, never rewrite frozen paper IDs or counts.
+        aliases = {str(old): str(target) for old, target in db.execute("SELECT old_id,work_id FROM work_alias")}
+
+        def authorized(work, receipts):
+            target = aliases.get(work, work)
+            return target in members and all(path_key(p) in current.get(target, ()) for p in receipts)
+
         visible = []
         for row in db.execute("""SELECT * FROM weekly_report WHERE topic_id=? AND monday=? AND reader=?
                                  ORDER BY revision""", (store.topic_id, str(week), store.read_only)):
@@ -219,10 +256,15 @@ def history(store, week):
             if (data["topic"] != store.topic_id or data["reader"] != store.read_only
                     or data["start"] != str(week) or digest(data) != row["input_id"]):
                 continue
-            if not data["papers"].keys() <= members:
+            if not all(authorized(work, paper["paths"]) for work, paper in data["papers"].items()):
                 continue
-            if any(path_key(path) not in current.get(work, ()) for work, paper in data["papers"].items()
-                   for path in paper["paths"]):
-                continue
+            if data["format"] == 2:
+                if not all(authorized(str(p["work_id"]), [p]) for p in data["summary_paths"]):
+                    continue
+            elif store.read_only:
+                # Pre-fix payloads do not identify the grants behind summaries.
+                data["coverage"] = [entry for entry in data["coverage"] if not entry[0].startswith("引文 ")]
+                data["coverage"].append(["引文 · 旧版缺少授权依据，隐藏运行摘要", []])
+            data["aliases"] = {work: aliases[work] for work in data["papers"] if work in aliases}
             visible.append(dict(data, revision=row["revision"], cutoff=row["cutoff"], input_id=row["input_id"]))
         return names, visible

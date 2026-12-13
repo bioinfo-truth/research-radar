@@ -19,7 +19,7 @@ def counts_match(run):
     return (run["checked"], run["matched"]) == (run["stored"], run["stored_hits"])
 
 
-def _coverage(db, day, *, since=None):
+def _coverage(db, day, *, since=None, cutoff=None):
     since = since or day
     sources = {row["id"]: dict(row, prior_gaps=[], attempts=[]) for row in db.execute(
         """SELECT id,name,initial_start FROM monitor_source
@@ -28,7 +28,8 @@ def _coverage(db, day, *, since=None):
     for row in db.execute(f"""{JOURNAL_RECEIPTS}
           AND (r.start BETWEEN ? AND ? OR (r.start<? AND r.state='succeeded'))
           AND r.end=date(r.start,'+1 day')
-        GROUP BY r.id ORDER BY r.start,r.id""", (since, day, since)):
+          AND (? IS NULL OR datetime(coalesce(r.finished_at,r.started_at)) < ?)
+        GROUP BY r.id ORDER BY r.start,r.id""", (since, day, since, cutoff, cutoff)):
         if row["start"] >= since:
             sources[row["source_id"]]["attempts"].append(dict(row))
         if row["state"] == "succeeded":
@@ -55,7 +56,7 @@ def _coverage(db, day, *, since=None):
     return list(sources.values())
 
 
-def _hits(db, day):
+def _hits(db, day, *, cutoff=None):
     # Re-evaluations and recommendation creation order do not establish a
     # collection window. The archived judgment and identifiers must support it.
     return db.execute(f"""SELECT r.id AS run_id,i.id AS item_id,r.start,r.source_id,r.source_name,r.profile_version,
@@ -71,7 +72,8 @@ def _hits(db, day):
         {RECEIPT_RECOMMENDATION}
         WHERE source.kind='journal' AND r.state='succeeded' AND r.start BETWEEN source.initial_start AND ?
           AND r.end=date(r.start,'+1 day') AND ri.reason!='' AND ri.exclusion_reason=''
-        ORDER BY r.start,r.source_id,r.id,i.id""", (day,))
+          AND (? IS NULL OR datetime(r.finished_at) < ?)
+        ORDER BY r.start,r.source_id,r.id,i.id""", (day, cutoff, cutoff))
 
 
 def journal_window_receipt(store, day):

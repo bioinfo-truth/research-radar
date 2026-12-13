@@ -9,6 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from .analysis import canonical, digest
 from .monitor import Monitor
 from .store import SCHEMA, SCHEMA_VERSION, Store
 from .test_citations import record
@@ -175,3 +176,85 @@ class WeeklyTest(unittest.TestCase):
         with self.store.connection() as db:
             self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION)
             self.assertFalse(db.execute("PRAGMA foreign_key_check").fetchall())
+
+    def test_confirmed_alias_retains_snapshot_but_not_revoked_access(self):
+        for pmid in (None, "900000001"):
+            hit = record("openalex", "W601", doi="10.1000/merge", pmid=pmid)
+            publish_fixture(self.store, ("openalex", "forward", hit))
+            generate(self.store, self.week)
+        for scope in (self.store, self.reader):
+            old, new = history(scope, self.week)[1]
+            self.assertEqual([sum(p["new"] for p in v["papers"].values()) for v in (old, new)], [3, 2])
+            alias, = old["aliases"]
+            self.assertEqual(old["aliases"][alias], str(self.a))
+            nav = Navigation.for_store(scope)
+            self.assertIn(f"#{alias} 已归并至 #{self.a}", page(scope, nav, {}))
+            self.assertIn("当前归并依据", page(scope, nav, {"revision": ["1"], "work": [alias]}))
+        with self.store.connection(write=True) as db:
+            db.execute("UPDATE citation_path SET confirmed=0 WHERE run_id=5")
+        self.assertFalse(history(self.reader, self.week)[1])
+
+    def test_backward_only_summary_requires_current_access(self):
+        with self.store.connection(write=True) as db:
+            db.execute("UPDATE run SET finished_at=?", (f"{self.week - DAY} 11:59:59",))
+        hit = record("europepmc", "MED:900000001", pmid="900000001")
+        run = publish_fixture(self.store, ("europepmc", "backward", hit))
+        generate(self.store, self.week)
+        old, = history(self.reader, self.week)[1]
+        self.assertNotIn(str(self.a), old["papers"])
+        self.assertIn("有新增关系", str(old["coverage"]))
+        with self.store.connection(write=True) as db:
+            db.execute("UPDATE work SET reader_merge_review=1 WHERE id=?", (self.a,))
+        self.assertFalse(history(self.reader, self.week)[1])
+        with self.assertRaises(ValueError):
+            page(self.reader, Navigation.for_store(self.reader), {"revision": ["1"]})
+        generate(self.store, self.week)
+        latest, = history(self.reader, self.week)[1]
+        label, = [title for title, _ in latest["coverage"] if title.startswith(f"引文 #{run} ·")]
+        self.assertIn("证据不足", label)
+
+    def test_queue_scoped_to_attempt_week(self):
+        past = self.week - 14 * DAY
+        first = generate(self.store, past)
+        self.store.enqueue_citation()
+        self.assertEqual(generate(self.store, past), first)
+        generate(self.store, self.week)
+        for scope in (self.store, self.reader):
+            self.assertEqual(len(history(scope, past)[1]), 1)
+            self.assertIn("排队中", str(history(scope, self.week)[1][0]["coverage"]))
+
+    def test_cutoff_limits_paths_and_window_receipts_independently_of_week(self):
+        noon = datetime.fromisoformat(f"{self.day}T12:00:00+00:00")
+        past = self.week - 7 * DAY
+        future = f"{self.day} 12:00:01"
+        with self.store.connection(write=True) as db:
+            db.execute("UPDATE run SET finished_at=? WHERE id=1", (f"{past} 12:00:00",))
+            db.execute("UPDATE run SET finished_at=? WHERE id=2", (future,))
+            db.execute("UPDATE monitor_run SET finished_at=?", (future,))
+            db.execute("UPDATE citation_task SET finished_at=?", (future,))
+            db.execute("UPDATE citation_run SET finished_at=?", (future,))
+            for scope in (self.store, self.reader):
+                topic = scope.topic(db)
+                report = freeze(db, scope, topic, past, noon)
+                self.assertTrue(report["papers"][str(self.shared)]["new"])
+                self.assertNotIn(future, str(report))
+                current = freeze(db, scope, topic, self.week, noon)
+                self.assertNotIn(future, str(current))
+                self.assertNotIn("#2 · v1", str(current["coverage"][0]))
+                db.execute("UPDATE run SET finished_at=? WHERE id=2", (f"{self.day} 11:59:59",))
+                amended = freeze(db, scope, topic, past, noon)
+                self.assertEqual(len(amended["papers"][str(self.a)]["paths"]), 2)
+                db.execute("UPDATE run SET finished_at=? WHERE id=2", (future,))
+
+    def test_legacy_reader_report_hides_unverifiable_summary(self):
+        generate(self.store, self.week)
+        with self.store.connection(write=True) as db:
+            data = json.loads(db.execute("SELECT payload FROM weekly_report WHERE reader=1").fetchone()[0])
+            data["format"] = 1
+            del data["summary_paths"]
+            db.execute("UPDATE weekly_report SET payload=?,input_id=? WHERE reader=1",
+                       (canonical(data), digest(data)))
+        html = page(self.reader, Navigation.for_store(self.reader), {})
+        self.assertIn("旧版缺少授权依据", html)
+        self.assertNotIn("已核实零新增", html)
+        self.assertIn("首次入题 · 2", html)

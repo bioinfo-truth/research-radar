@@ -13,6 +13,7 @@ from threading import Thread
 from urllib.parse import parse_qs, urlsplit
 
 from .analysis_web import analysis_page
+from .citation_schedule import CitationTimer
 from .classification import TYPES, validate_tags
 from .demo import DEMO
 from .monitor import Monitor
@@ -56,7 +57,7 @@ def classification_filters(values):
 
 class InboxServer(ThreadingHTTPServer):
     def __init__(self, port, store, worker, *, zotero=None, read_only_topic=None,
-                 standards_catalog=DEFAULT_CATALOG):
+                 standards_catalog=DEFAULT_CATALOG, citation_timer=None):
         scoped = read_only_topic is not None
         if store.read_only != scoped or (scoped and (
                 read_only_topic not in store.topic_ids() or worker is not None
@@ -69,6 +70,7 @@ class InboxServer(ThreadingHTTPServer):
         self.zotero = zotero
         self.read_only_topic = read_only_topic
         self.standards_catalog = standards_catalog
+        self.citation_timer = None if scoped else citation_timer
         self.token = secrets.token_urlsafe(32) if read_only_topic is None else None
 
 
@@ -104,7 +106,9 @@ class Handler(BaseHTTPRequestHandler):
         body = page(self.server.store.for_topic(topic_id), view, self.server.token, message, error,
                     worker.interval if worker else 0,
                     history=history, model_version=worker.model.version if worker and worker.model else None,
-                    offline=bool(worker and worker.offline), tracking_interval=worker.tracking_interval if worker else 0,
+                    offline=bool(worker and worker.offline),
+                    tracking_interval=worker.tracking_interval if worker and not worker.stop.is_set() else 0,
+                    citation_timer=self.server.citation_timer,
                     arrival=arrival,
                     zotero=self.server.zotero, literature_type=literature_type, tags=tags,
                     citation_detail=citation_detail)
@@ -457,6 +461,8 @@ def main():
     parser.add_argument("--interval-seconds", type=int, default=0, help="enable periodic checks (0 disables)")
     parser.add_argument("--tracking-interval-seconds", type=int, default=TRACKING_INTERVAL,
                         help="forward citation timer (default: 86400 seconds; 0 disables)")
+    parser.add_argument("--citation-timer", nargs=5, metavar=("TOPIC", "PMID", "TIMER", "SERVICE", "RUNNER_SHA256"),
+                        help="read a project-bound systemd user timer for one seed")
     parser.add_argument("--demo", action="store_true", help="save the public example topic in a new inbox")
     parser.add_argument("--offline", action="store_true", help="disable all network collection")
     parser.add_argument("--read-only-topic", type=int,
@@ -477,9 +483,11 @@ def main():
     if bool(options.model_url) != bool(options.model_name):
         parser.error("--model-url and --model-name must be specified together")
     read_only = options.read_only_topic is not None
-    if read_only and (options.demo or options.interval_seconds or options.model_url or options.zotero == "write"):
-        parser.error("--read-only-topic cannot be combined with demo, periodic collection, model or Zotero writes")
+    if read_only and (options.demo or options.interval_seconds or options.model_url or options.zotero == "write"
+                      or options.citation_timer):
+        parser.error("--read-only-topic cannot be combined with demo, collection, a citation timer, model or Zotero writes")
     try:
+        citation_timer = CitationTimer.parse(*options.citation_timer) if options.citation_timer else None
         model = LocalModel(options.model_url, options.model_name) if options.model_url else None
         api, free_pdf = (configure_zotero(options.zotero_linked_root, options.zotero_free_dir)
                          if options.zotero else (None, None))
@@ -511,7 +519,8 @@ def main():
             client = None if options.offline else PubMed()
             worker = Worker(store, client, options.interval_seconds, model=model, offline=options.offline,
                             tracking_interval=options.tracking_interval_seconds)
-        with InboxServer(options.port, store, worker, zotero=zotero, read_only_topic=options.read_only_topic) as server:
+        with InboxServer(options.port, store, worker, zotero=zotero, read_only_topic=options.read_only_topic,
+                         citation_timer=citation_timer) as server:
             if worker:
                 Thread(target=worker.run, daemon=True, name="inbox-worker").start()
             if zotero and not read_only:

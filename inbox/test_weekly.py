@@ -14,7 +14,7 @@ from .monitor import Monitor
 from .store import SCHEMA, SCHEMA_VERSION, Store
 from .test_citations import record
 from .test_read_scope import publish_fixture
-from .test_standard_review import replay_sequence
+from .test_standard_review import SOURCE_ID, replay_sequence
 from .test_today import fixture
 from .today import DAY, snapshot
 from .web import Navigation
@@ -110,6 +110,41 @@ class WeeklyTest(unittest.TestCase):
         self.assertFalse(history(self.reader, self.week)[1])
         with self.assertRaises(ValueError):
             page(self.reader, nav, {"revision": ["1"]})
+
+    def test_running_standard_belongs_only_to_started_week_after_cutoff(self):
+        past = self.week - 14 * DAY
+        original = generate(self.store, past)
+
+        def interrupt():
+            raise KeyboardInterrupt
+
+        with self.assertRaises(KeyboardInterrupt):
+            Monitor(self.store).run_standard(SOURCE_ID, replay_fetch=interrupt)
+        self.assertEqual(generate(self.store, past), original)
+        generate(self.store, self.week)
+        for scope in (self.store, self.reader):
+            nav = Navigation.for_store(scope)
+            self.assertNotIn("最近尝试 运行中", page(scope, nav, {"week": [str(past)]}))
+            self.assertIn("最近尝试 运行中", page(scope, nav, {"week": [str(self.week)]}))
+        noon = datetime.fromisoformat(f"{self.day}T12:00:00+00:00")
+        with self.store.connection(write=True) as db:
+            db.execute("UPDATE standard_check SET started_at=?", (f"{self.day} 12:00:01",))
+            report = freeze(db, self.store, self.store.topic(db), self.week, noon)
+            self.assertFalse(any(s["checks"] for s in report["standards"]))
+
+    def test_missing_or_malformed_search_finish_keeps_unverified_receipts(self):
+        for finish in (None, "unknown"):
+            with self.store.connection(write=True) as db:
+                db.execute("UPDATE run SET finished_at=? WHERE id IN (1,2)", (finish,))
+            generate(self.store, self.week)
+            for scope in (self.store, self.reader):
+                with self.subTest(reader=scope.read_only, finish=finish):
+                    report = history(scope, self.week)[1][-1]
+                    self.assertFalse(report["papers"][str(self.a)]["new"])
+                    title, attempts = report["coverage"][0]
+                    self.assertNotIn("未运行", title)
+                    self.assertEqual(sum("时间未知 · 未核实" in line for line in attempts), 2)
+                    self.assertTrue(any("漏窗" in line for line in attempts))
 
     def test_undated_changes_and_corrected_time(self):
         replay_sequence(Monitor(self.store))

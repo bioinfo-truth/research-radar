@@ -131,13 +131,18 @@ def standards(db, start, end):
         changes = {c["first_check_id"]: c for c in status["changes"]}
         checks = []
         for row in db.execute("""SELECT id,mode,state,raw_sha256,
+                                        CASE WHEN length(started_at)>=19 THEN datetime(started_at) END AS started,
                                         CASE WHEN length(finished_at)>=19 THEN datetime(finished_at) END AS stamp
                                  FROM standard_check WHERE source_id=? ORDER BY id""", (key,)):
-            stamp = row["stamp"]
-            if stamp and not start <= stamp < end:
+            # A start can date an attempt, never a verified change.
+            check = dict(row)
+            started = check.pop("started")
+            stamp = check["stamp"]
+            attempted = stamp or started
+            if not attempted or not start <= attempted < end:
                 continue
             change = changes.get(row["id"])
-            checks.append(dict(row, change=bool(change and stamp),
+            checks.append(dict(check, change=bool(change and stamp),
                                before=change["previous"] if change else None,
                                after=change["observed"] if change else None))
         current = run_summary("standard", key, checks[::-1])

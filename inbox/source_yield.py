@@ -27,9 +27,11 @@ def _topic_windows(db, topic, start, end, *, cutoff=None):
     paths = defaultdict(list)
     attempts = []
     cursor = start
-    for run in db.execute("""SELECT r.* FROM run r JOIN topic USING(version)
+    for run in db.execute("""SELECT r.*,
+                   CASE WHEN length(r.finished_at)>=19 THEN datetime(r.finished_at) END AS completed
+            FROM run r JOIN topic USING(version)
             WHERE topic_id=? AND r.start<? AND r.end>?
-              AND (? IS NULL OR datetime(coalesce(r.finished_at,r.created_at)) < ?)
+              AND (? IS NULL OR coalesce(datetime(r.finished_at),datetime(r.created_at),'') < ?)
             ORDER BY r.start,r.id""", (topic["topic_id"], end, start, cutoff, cutoff)):
         receipt = {k: run[k] for k in ("id", "version", "kind", "start", "end", "state")}
         attempts.append(receipt)
@@ -42,7 +44,7 @@ def _topic_windows(db, topic, start, end, *, cutoff=None):
             ids = None
         valid = (run["state"] == "complete" and isinstance(ids, list) and len(ids) == len(papers)
                  and all(isinstance(i, str) and i.isdigit() for i in ids)
-                 and set(ids) == set(papers.values()) and bool(run["finished_at"])
+                 and set(ids) == set(papers.values()) and run["completed"] is not None
                  and run["next_offset"] == len(ids))
         contained = start <= run["start"] and run["end"] <= end
         # A snapshot can survive a failed fetch or a lost discovery row.

@@ -111,7 +111,7 @@ def _publication_dates(payload):
             if online or printed else [f'发表日期 {payload["date"]}' if payload.get("date") else ""])
 
 
-def _recommendation(rec, topics, csrf):
+def _recommendation(rec, topics, csrf, action_url):
     fields = (hidden("csrf", csrf) + hidden("recommendation", rec["id"])
               + hidden("profile", rec["profile_version"])
               + hidden("assessment", rec["assessment_token"])
@@ -151,7 +151,7 @@ def _recommendation(rec, topics, csrf):
             select = ""
             if (rec["state"] != "removed" and rec["work_identity"] == "resolved" and
                     (not membership or membership["selected_at"] is None)):
-                select = (f'<form action="/recommendation-action" method="post">{fields}'
+                select = (f'<form action="{action_url}" method="post">{fields}'
                           f'{hidden("action", "select")}{hidden("topic", topic_id)}'
                           f'<button class="quiet compact">选入 {escape(topic)}</button></form>')
             topic_rows.append(f'<li>{escape(topic)}{status}{select}</li>')
@@ -190,7 +190,7 @@ def _recommendation(rec, topics, csrf):
 <p>{escape(rec['first_reason'])} · {escape(origin)}{match_title}</p>{identity}
 <details><summary>当前画像 v{rec['profile_version']} · 来源和依据</summary><ul>{reasons}</ul></details>
 {history}
-<form action="/recommendation-action" method="post">{fields}{actions}</form>
+<form action="{action_url}" method="post">{fields}{actions}</form>
 {f'<ul>{"".join(topic_rows)}</ul>' if topic_rows else ''}{audit}</div></li>"""
 
 
@@ -213,10 +213,11 @@ def recommendations_page(store, csrf, message="", error=False, *, navigation):
     history = (f'<details><summary>历史命中与排除（最多 20 条）</summary><ul>{evaluations}</ul></details>'
                if evaluations else "")
     visible = [rec for rec in recs if rec["state"] != "removed" and rec["matched"]]
-    priority = "".join(_recommendation(rec, topics, csrf) for rec in visible if rec["topic_priority"])
-    ordinary = "".join(_recommendation(rec, topics, csrf) for rec in visible if not rec["topic_priority"])
-    reviewed = "".join(_recommendation(rec, topics, csrf) for rec in recs if rec["state"] != "removed" and not rec["matched"])
-    hidden_recs = "".join(_recommendation(rec, topics, csrf) for rec in recs if rec["state"] == "removed")
+    action_url = navigation.link("/recommendation-action")
+    priority = "".join(_recommendation(rec, topics, csrf, action_url) for rec in visible if rec["topic_priority"])
+    ordinary = "".join(_recommendation(rec, topics, csrf, action_url) for rec in visible if not rec["topic_priority"])
+    reviewed = "".join(_recommendation(rec, topics, csrf, action_url) for rec in recs if rec["state"] != "removed" and not rec["matched"])
+    hidden_recs = "".join(_recommendation(rec, topics, csrf, action_url) for rec in recs if rec["state"] == "removed")
     rows = f'<h2>课题优先</h2><ul class="paper-list">{priority}</ul>' if priority else ""
     if ordinary:
         rows += f'<h2>其他候选</h2><ul class="paper-list">{ordinary}</ul>'

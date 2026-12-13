@@ -1173,6 +1173,41 @@ Monitor(Store(sys.argv[1])).run_source("journal", today=date(2026,5,5), fetch=la
             self.assertIn("Amended Original donor paper · New Journal", page)
             self.assertIn("操作历史", page)
 
+    def test_recommendation_forms_return_to_source_after_save_and_stale_submission(self):
+        self.store.save(dict(DEMO, name="Topic A"), expected_version=0)
+        self.store.for_topic(2).save(dict(DEMO, name="Topic B"), expected_version=0)
+        self.run_journal(record(pmid=PMID))
+        query = "filter=skipped&topic=2&scope=history&arrival=topic&type=clinical&tag=clinical&tag=rct"
+        home = f'href="/?{query}">收件箱</a>'
+        with offline_inbox(self.store.path) as base:
+            page = urlopen(base + "/recommendations?" + query).read().decode()
+            for verb in ("select", "retain", "remove", "restore"):
+                forms = re.findall(r'<form action="([^"]+)" method="post">(.*?)</form>', page, re.S)
+                action, form = next((url, body) for url, body in forms
+                                    if f'value="{verb}"' in body and
+                                    (verb != "select" or 'name="topic" value="1"' in body))
+                fields = dict(re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)"', form))
+                payload = urlencode(dict(fields, action=verb)).encode()
+                endpoint = base + unescape(action)
+                if verb == "select":
+                    for invalid in ("&topic=1", "&tag=unknown", "&type=invalid"):
+                        with self.assertRaises(HTTPError) as rejected:
+                            urlopen(endpoint + invalid, payload)
+                        with rejected.exception as response:
+                            self.assertEqual(response.code, 400)
+                with urlopen(endpoint, payload) as response:
+                    self.assertIn("/recommendations?notice=saved", response.url)
+                    page = response.read().decode()
+                    self.assertIn(home, unescape(page))
+                with self.assertRaises(HTTPError) as stale:
+                    urlopen(endpoint, payload)
+                with stale.exception as response:
+                    self.assertEqual(response.code, 400)
+                    self.assertIn(home, unescape(response.read().decode()))
+        rec, = self.monitor.recommendations()[0]
+        self.assertEqual(set(rec["memberships"]), {1})
+        self.assertEqual([event["action"] for event in rec["events"]], ["select", "retain", "remove", "restore"])
+
     def test_recommendation_response_uses_one_snapshot_and_rejects_stale_form(self):
         self.store.save(dict(DEMO, name="Topic A"), expected_version=0)
         self.monitor.save_profile(name="Version A", rules=RULES, expected_version=1,

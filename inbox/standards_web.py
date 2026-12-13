@@ -144,13 +144,18 @@ def direction_links(link=lambda path: path):
     return "".join(f'<li><a href="{link(path)}">{label}</a></li>' for path, label in STANDARD_DIRECTIONS)
 
 
-def directory_url(path, status="all", return_url=None):
+def directory_params(return_url):
     # Only the authorized, server-generated inbox URL is passed in here.
     params = parse_qsl(urlsplit(return_url).query) if return_url else []
     # inbox_url omits topic=1 in canonical inbox links. Keep it explicit
     # on standards routes so subsequent navigation retains the context.
     if return_url and not any(key == "topic" for key, _ in params):
         params.append(("topic", "1"))
+    return params
+
+
+def directory_url(path, status="all", return_url=None):
+    params = directory_params(return_url)
     if status != "all":
         params.append(("status", status))
     return escape(path + ("?" + urlencode(params) if params else ""))

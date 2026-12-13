@@ -10,7 +10,7 @@ from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 from .analysis_web import analysis_page
 from .classification import TYPES, validate_tags
@@ -19,7 +19,7 @@ from .monitor import Monitor
 from .monitor_web import journal_window_page, monitoring_page, recommendations_page, zotero_page
 from .pubmed import PubMed
 from .standards_review import review_status, source_id_for_detail
-from .standards_web import DEFAULT_CATALOG, FILTER_STATES, standards_page
+from .standards_web import DEFAULT_CATALOG, FILTER_STATES, directory_params, standards_page
 from .store import CitationRunUnavailable, Store, TRACKING_INTERVAL
 from .triage_model import LocalModel
 from .web import ARRIVALS, FILTERS, Navigation, catalog, catalog_url, inbox_url, page
@@ -54,6 +54,18 @@ def classification_filters(values):
     if len(kinds) != 1 or (kinds[0] != "all" and kinds[0] not in TYPES):
         raise ValueError("无效的文献一级类型。")
     return {"literature_type": kinds[0], "tags": validate_tags(values.get("tag", ()))}
+
+
+def inbox_context(params, topic_id, default_topic=1, standard_route=False):
+    if "topic" not in params:
+        return None
+    context = inbox_url(selected(params.get("filter", ["all"])[0]), topic_id=topic_id,
+                        history=params.get("scope") == ["history"],
+                        arrival=arrival_filter(params.get("arrival", ["all"])[0]),
+                        **classification_filters(params))
+    if standard_route or context != inbox_url(topic_id=default_topic):
+        return context
+    return None
 
 
 class InboxServer(ThreadingHTTPServer):
@@ -175,19 +187,11 @@ class Handler(BaseHTTPRequestHandler):
                 self.unavailable()
                 return
             target = self.server.store.for_topic(topic_values[topics[0]])
-            context = None
-            if "topic" in params:
-                try:
-                    classification = classification_filters(params)
-                except ValueError:
-                    self.send_error(400)
-                    return
-                context = inbox_url(selected(params.get("filter", ["all"])[0]), topic_id=target.topic_id,
-                                    history=params.get("scope") == ["history"],
-                                    arrival=arrival_filter(params.get("arrival", ["all"])[0]),
-                                    **classification)
-                if not standard_route and context == inbox_url(topic_id=scope or 1):
-                    context = None
+            try:
+                context = inbox_context(params, target.topic_id, scope or 1, standard_route)
+            except ValueError:
+                self.send_error(400)
+                return
             navigation = Navigation.for_store(target, context)
         if url.path == "/theme.js":
             self.send_content(THEME, "text/javascript; charset=utf-8")
@@ -338,7 +342,9 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < size <= 40000:
                 raise ValueError
             values = parse_qs(self.rfile.read(size).decode(), max_num_fields=24, errors="strict")
-            if values.get("topic", ["1"]) not in ([str(i)] for i in self.server.store.topic_ids()):
+            topic_ids = {str(i): i for i in self.server.store.topic_ids()}
+            destination, = values.get("topic", ["1"])
+            if destination not in topic_ids:
                 raise ValueError
             data = {key: items[0] for key, items in values.items()}
             classification = classification_filters(values)
@@ -352,11 +358,21 @@ class Handler(BaseHTTPRequestHandler):
         view = selected(data.get("filter", "all"))
         history = data.get("scope") == "history"
         arrival = arrival_filter(data.get("arrival"))
-        topic_id = int(data.get("topic", "1"))
+        topic_id = topic_ids[destination]
         store = self.server.store.for_topic(topic_id)
         zotero = self.server.zotero
-        path = urlsplit(self.path).path
+        url = urlsplit(self.path)
+        path = url.path
         if path == "/recommendation-action":
+            # The query describes the source inbox. Only the form selects a destination.
+            try:
+                params = parse_qs(url.query, keep_blank_values=True, errors="strict", max_num_fields=24)
+                source, = params.get("topic", ["1"])
+                origin = self.server.store.for_topic(topic_ids[source])
+                context = inbox_context(params, origin.topic_id)
+            except (KeyError, ValueError):
+                self.send_error(400)
+                return
             try:
                 required = ("recommendation", "action", "event", "profile", "assessment")
                 if any(len(values.get(key, ())) != 1 for key in required):
@@ -366,12 +382,13 @@ class Handler(BaseHTTPRequestHandler):
                                    expected_assessment=data["assessment"],
                                    topic_id=topic_id if "topic" in data else None)
             except ValueError as error:
-                body = recommendations_page(store, self.server.token, str(error), error=True,
-                                            navigation=Navigation.for_store(self.server.store))
+                body = recommendations_page(self.server.store, self.server.token, str(error), error=True,
+                                            navigation=Navigation.for_store(origin, context))
                 self.send_content(body.encode(), "text/html; charset=utf-8", 400)
                 return
             self.send_response(303)
-            self.send_header("Location", "/recommendations?notice=saved")
+            query = urlencode([("notice", "saved"), *directory_params(context)])
+            self.send_header("Location", "/recommendations?" + query)
             self.end_headers()
             return
         from_catalog = path == "/classification" and values.get("catalog") == ["1"]

@@ -28,7 +28,7 @@ PUBMED_URL = "https://pubmed.ncbi.nlm.nih.gov/{}/"
 TASK_STATES = ("queued", "running", "complete", "empty", "incomplete", "truncated", "failed")
 TRACKING_INTERVAL = 24 * 60 * 60
 CLASSIFICATION_RULE_SCHEMA = 17
-SCHEMA_VERSION = 33
+SCHEMA_VERSION = 34
 
 # Compare the exact topic membership, including intervening changes back to
 # the same decision and identity merges that keep the original work id.
@@ -330,6 +330,16 @@ SCHEMA = (
         PRIMARY KEY (topic_id, work_id)
     )""",
     """CREATE INDEX IF NOT EXISTS topic_work_by_work ON topic_work (work_id, decision)""",
+    """CREATE TABLE IF NOT EXISTS weekly_report (
+        topic_id INTEGER NOT NULL REFERENCES topic_identity,
+        monday TEXT NOT NULL,
+        reader INTEGER NOT NULL CHECK(reader IN (0,1)),
+        revision INTEGER NOT NULL,
+        cutoff TEXT NOT NULL,
+        input_id TEXT NOT NULL,
+        payload TEXT NOT NULL,
+        PRIMARY KEY(topic_id,monday,reader,revision)
+    )""",
     """CREATE TABLE IF NOT EXISTS analysis_input (
         id TEXT PRIMARY KEY, topic_id INTEGER NOT NULL, document TEXT NOT NULL
     )""",

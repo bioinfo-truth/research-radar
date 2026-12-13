@@ -8,6 +8,7 @@ import re
 import secrets
 import sqlite3
 from contextlib import ExitStack
+from datetime import date
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
@@ -25,6 +26,8 @@ from .store import CitationRunUnavailable, Store, TRACKING_INTERVAL
 from .today_web import page as today_page
 from .triage_model import LocalModel
 from .web import ARRIVALS, FILTERS, Navigation, catalog, catalog_url, inbox_url, page
+from .weekly import generate
+from .weekly_web import page as weekly_page
 from .worker import Worker
 from .zotero import FulltextUnavailable, IdentityReview, ZoteroSync, configure as configure_zotero, match
 from .zotero_api import ZoteroError, ZoteroRetryableError
@@ -34,7 +37,7 @@ TODAY_SCRIPT = Path(__file__).with_name("today.js").read_bytes()
 THEME = Path(__file__).with_name("theme.js").read_bytes()
 READING = Path(__file__).with_name("reading.js").read_bytes()
 VIEW_KEYS = {"topic", "scope", "filter", "arrival", "type", "tag"}
-READER_PAGES = frozenset(("/", "/catalog", "/today", "/today.js", "/analysis", "/style.css", "/theme.js", "/reading.js", "/search"))
+READER_PAGES = frozenset(("/", "/catalog", "/weekly", "/today", "/today.js", "/analysis", "/style.css", "/theme.js", "/reading.js", "/search"))
 RESOURCE_PATH = re.compile(r"/(zotero-item|fulltext)/([1-9][0-9]{0,18})")
 MESSAGES = {"noted": "已添加课题笔记。", "undone": "已撤销筛选决定。",
             "saved": "主题已保存。", "queued": "回溯已排队，请刷新采集记录查看结果。",
@@ -185,7 +188,7 @@ class Handler(BaseHTTPRequestHandler):
                 or params.get("topic", [str(scope)]) != [str(scope)]):
             self.unavailable()
             return
-        if standard_route or url.path in ("/today", "/analysis", "/recommendations", "/monitoring",
+        if standard_route or url.path in ("/weekly", "/today", "/analysis", "/recommendations", "/monitoring",
                                            "/monitoring/journal-window", "/monitoring/zotero"):
             topics = params.get("topic", [str(scope or 1)])
             if len(topics) != 1 or topics[0] not in topic_values:
@@ -198,7 +201,14 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_error(400)
                 return
             navigation = Navigation.for_store(target, context)
-        if url.path == "/today":
+        if url.path == "/weekly":
+            try:
+                body = weekly_page(target, navigation, params)
+            except (ValueError, OverflowError, PermissionError):
+                self.unavailable()
+                return
+            self.send_content(body.encode(), "text/html; charset=utf-8")
+        elif url.path == "/today":
             try:
                 body = today_page(target, navigation, params,
                                   bool(self.server.worker and self.server.worker.tracking_interval))
@@ -545,7 +555,12 @@ def main():
     parser.add_argument("--zotero", choices=("read", "write"), help="enable Zotero matching or matching and writes")
     parser.add_argument("--zotero-linked-root", type=Path, help="authorized directory for Zotero linked PDFs")
     parser.add_argument("--zotero-free-dir", type=Path, help="private scratch parent for free PDF acquisition")
+    parser.add_argument("--weekly", nargs=2, metavar=("TOPIC", "MONDAY"),
+                        help="generate one offline weekly report and exit")
     options = parser.parse_args()
+    if options.weekly and (not options.offline or options.read_only_topic is not None or options.demo
+                           or options.model_url or not options.db.expanduser().is_file()):
+        parser.error("--weekly requires --offline and an existing owner database")
     if min(options.interval_seconds, options.tracking_interval_seconds) < 0 or not 0 <= options.port <= 65535:
         parser.error("invalid interval or port")
     if options.offline and options.interval_seconds:
@@ -575,6 +590,11 @@ def main():
                 parser.error("another inbox process is using this database")
         try:
             store = Store(options.db, read_only=read_only)
+            if options.weekly:
+                key, day = options.weekly
+                versions = generate(store.for_topic(int(key)), date.fromisoformat(day))
+                print(json.dumps(dict(zip(("owner", "reader"), versions))))
+                return
             if read_only:
                 store.for_topic(options.read_only_topic)
         except (ValueError, sqlite3.OperationalError) as error:

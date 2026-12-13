@@ -113,7 +113,7 @@ def hidden(name, value):
     return f'<input type="hidden" name="{escape(name)}" value="{escape(str(value))}">'
 
 
-def overview(store, day, *, read_only=False):
+def overview(store, day, *, read_only=False, links=None):
     unique, topics = store.overview(day=day, topic_id=store.topic_id if read_only else None)
     catalog_label = "课题唯一书目" if read_only else "全局唯一书目"
     rows = []
@@ -126,6 +126,9 @@ def overview(store, day, *, read_only=False):
             name = f"{label} · {name}"
         link = escape(inbox_url(topic_id=topic_id))
         current = ' aria-current="true"' if topic_id == store.topic_id else ""
+        if links is not None:
+            links.append(f'<a href="{link}" data-topic="{topic_id}"{current}>{name}'
+                         f'<small>待筛 {entry["pending"]} · 累计 {entry["total"]}</small></a>')
         last_check = "尚未成功检查" if topic else "暂无"
         if last and last["finished_at"]:
             last_check = f'{escape(last["finished_at"])} UTC'
@@ -206,7 +209,7 @@ def classification_editor(paper, token, view_fields):
     if token is None:
         return f'<p class="metadata">{labels}（{source}）</p>'
     return f"""
-      <details class="classification-editor">
+      <details class="classification-editor" data-section="classification">
         <summary>{labels}（{source}） · 编辑分类</summary>
         <form action="/classification" method="post">
           {token}{hidden("work", paper["id"])}{view_fields}
@@ -588,7 +591,7 @@ def recommendation(paper, token, view_fields, version):
           </form>"""
     details = ""
     if alternatives or form:
-        details = f'<details><summary>修订建议</summary>{f"<ul>{alternatives}</ul>" if alternatives else ""}{form}</details>'
+        details = f'<details data-section="triage"><summary>修订建议</summary>{f"<ul>{alternatives}</ul>" if alternatives else ""}{form}</details>'
     return f"""
       <div class="recommendation" data-tier="{tier}">
         <p><strong>{TIERS[tier]}</strong> · {source} · {escape(reason)}</p>
@@ -741,7 +744,7 @@ def article(paper, paths, token, view_fields, version, zotero=None, *, standard_
     other = ""
     if len(trail) > 1:
         items = "".join(f"<li>{value}</li>" for value in trail[1:])
-        other = f'<details><summary>另有 {len(trail) - 1} 条发现路径</summary><ul>{items}</ul></details>'
+        other = f'<details data-section="paths"><summary>另有 {len(trail) - 1} 条发现路径</summary><ul>{items}</ul></details>'
     badges = []
     if paper["bucket"]:
         badges.append(f'<span class="badge {paper["bucket"]}">{BUCKETS[paper["bucket"]]}</span>')
@@ -779,11 +782,20 @@ def article(paper, paths, token, view_fields, version, zotero=None, *, standard_
         choices = "、".join(f'原条目 {row["origin_id"]} {LABELS[row["decision"]]}' for row in paper["reading_events"])
         hint = "请重新选择。" if token is not None else "请联系负责人核对。"
         reading_conflict = f'<p class="conflict">既有阅读决定有冲突，{hint}{choices}</p>'
+    fulltext = zotero_status(paper, token, view_fields, zotero)
+    if 'href="/fulltext/' not in fulltext:
+        fulltext += '<p class="metadata">暂无可打开的全文 · 未关联或尚无已核验的 PDF</p>'
+    notes = escape(paper.get("notes") or "暂无课题笔记")
     decision_form = ""
     if token is not None:
+        notes += f"""<form method="post" action="/note">
+          {token}{view_fields}{hidden("work", work_id)}
+          <label>追加课题笔记<textarea name="body" required maxlength="2000"></textarea></label>
+          <button class="quiet compact">添加笔记</button></form>"""
         decision_form = f"""
           <form action="/decision" method="post">
             {token}{hidden("work", work_id)}{view_fields}
+            {hidden("revision", paper["reading_revision"])}
             {"".join(buttons)}
           </form>"""
     return f"""
@@ -799,7 +811,9 @@ def article(paper, paths, token, view_fields, version, zotero=None, *, standard_
           {recommendation(paper, token, view_fields, version)}
           <p class="path">{trail[0] if trail else "发现路径待核（所选范围无记录）"}</p>
           {other}
-          {zotero_status(paper, token, view_fields, zotero)}
+          <p class="abstract"><strong>摘要</strong>　{escape(paper.get("abstract") or "当前可读题录未提供摘要。")}</p>
+          {fulltext}
+          <details class="notes" data-section="notes"><summary>课题笔记</summary>{notes}</details>
         </div>
         <div class="triage">
           <span class="decision {status}">{LABELS[status]}</span>
@@ -808,6 +822,41 @@ def article(paper, paths, token, view_fields, version, zotero=None, *, standard_
         </div>
       </li>
     """
+
+
+def reading_tools(store, visible, token, fields):
+    batch = log = ""
+    if token:
+        if visible:
+            batch = f"""<form id="batch" action="/batch" method="post">
+              {token}{fields}<output>勾选后批量处理</output>
+              <button class="quiet compact" name="decision" value="included">批量收录</button>
+              <button class="quiet compact" name="decision" value="skipped">批量略过</button></form>"""
+        entries = []
+        for action in store.reading_actions():
+            changes = "、".join(
+                f'#{item["work"]} {LABELS[item["before"]]} → {LABELS[item["after"]]}'
+                + ("（冲突待核）" if item["restored_conflict"] else "") for item in action["changes"])
+            undo = ""
+            if action["undo_of"]:
+                undo = f'撤销了 #{action["undo_of"]}'
+            elif action["undone"]:
+                undo = "已撤销"
+            else:
+                undo = f"""<form action="/undo" method="post">{token}{fields}{hidden("action", action["id"])}
+                  <button class="quiet compact">撤销 #{action["id"]}</button></form>"""
+            entries.append(f'<div>操作 #{action["id"]} · {action["created_at"]} UTC<br>{changes} {undo}</div>')
+        if entries:
+            log = entries[0] + '<details><summary>本课题最近操作（最多 20 条）</summary>' + "".join(entries[1:]) + '</details>'
+    candidates = []
+    for paper in visible:
+        work = paper["id"]
+        box = (f'<input type="checkbox" form="batch" name="revision" value="{paper["reading_revision"]}" '
+               f'aria-label="选择文献 #{work}">' if token else "")
+        candidates.append(f"""<div class="candidate">{box}
+          <a href="#work-{work}"><small>#{work} · {TIERS[effective_tier(paper)]} · {LABELS[paper["decision"]]}</small>
+          {escape(paper["title"] or "（来源未提供题名）")}</a></div>""")
+    return f'<div class="operations">{batch}{log}</div><div id="candidates">{"".join(candidates)}</div>'
 
 
 def page(store, selected, csrf, message="", error=False, interval=0, *, history=False,
@@ -963,6 +1012,8 @@ def page(store, selected, csrf, message="", error=False, interval=0, *, history=
     default = inbox_url(topic_id=store.topic_id if read_only else 1)
     navigation = Navigation(read_only, bool(topic), context if context != default else None)
     citation_hint = "" if read_only else f'<p class="muted">手动采集查询参考文献与前向引用。{tracking_schedule}</p>'
+    links = []
+    overview_html = overview(store, day, read_only=read_only, links=links)
     schedule_hint = "" if read_only else f'<p class="muted">{schedule}</p>'
     return f"""<!doctype html>
 <html lang="zh-Hans">
@@ -975,14 +1026,26 @@ def page(store, selected, csrf, message="", error=False, interval=0, *, history=
 <body>
   {navigation.header("收件箱")}
   <main class="shell">
-    {overview(store, day, read_only=read_only)}
+    <script defer src="/reading.js"></script>
+    <dialog id="commands" aria-label="全局搜索与命令">
+      <button class="quiet compact" type="button">关闭</button>
+      <label>搜索可读课题的历史文献<input type="search" placeholder="题名、PMID 或 DOI" autofocus></label>
+      <div class="commands"></div><div class="results" aria-live="polite"></div>
+    </dialog>
+    <dialog id="preview" aria-label="文献预览">
+      <button class="quiet compact" type="button">关闭预览</button><div></div>
+    </dialog>
     <header class="topic-heading">
       <div><h1>{name}</h1>{version}</div>
+      <button id="search" class="quiet" hidden>搜索与命令　⌘ / Ctrl K</button>
       {start}{citation}
     </header>
     {alert}
     <nav class="scope-nav" aria-label="文献范围">{"".join(scopes)}</nav>
-    <div class="workspace">
+    <div class="reader" data-topic="{store.topic_id}" data-context="{refresh}">
+      <nav class="topics panel" aria-label="切换课题"><h2>我的课题</h2>{"".join(links)}
+        <a href="#overview-title">主题总览</a><a href="#settings">配置与记录</a>
+      </nav>
       <section class="inbox" aria-labelledby="inbox-title">
         <header class="inbox-heading"><h2 id="inbox-title">{heading}</h2><nav aria-label="筛选状态">{"".join(filters)}</nav></header>
         <nav class="scope-nav" aria-label="新增入口">{"".join(entries)}</nav>
@@ -990,9 +1053,22 @@ def page(store, selected, csrf, message="", error=False, interval=0, *, history=
         <details class="classification-tools"{" open" if tags or literature_type != "all" else ""}>
           <summary>文献分类统计与筛选 · {len(visible)} 篇</summary>{stats}
         </details>
-        {screening}
+        {reading_tools(store, visible, token, view_fields)}
+      </section>
+      <section class="panel reading" aria-label="文献详情" tabindex="-1">
+        <a href="#candidates">返回列表</a>
+        <div class="controls" hidden>
+          <button class="quiet compact" data-key="k">上一篇 K</button>
+          <button class="quiet compact" data-key="j">下一篇 J</button>
+          <button class="quiet compact" data-key=" ">预览 空格</button>
+          <small>{"A 收录 · X 略过 · Z 撤销 · " if token else ""}P 全文</small>
+        </div>
         {inbox}
       </section>
+    </div>
+    {screening}
+    {overview_html}
+    <div class="workspace" id="settings">
       <aside aria-label="收件箱导航、配置及采集记录">
         <nav class="panel" aria-label="收件箱板块">
           <a href="#overview-title">我的研究课题</a><a href="{navigation.link(STANDARDS_PATH)}">标准</a>

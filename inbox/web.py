@@ -44,7 +44,7 @@ def classification_params(literature_type, tags):
 
 
 def inbox_url(decision="all", *, history=False, notice=None, arrival="all", topic_id=1,
-              literature_type="all", tags=(), citation_detail=None):
+              literature_type="all", tags=(), citation_detail=None, origin=""):
     params = {"filter": decision}
     if topic_id != 1:
         params["topic"] = topic_id
@@ -54,6 +54,8 @@ def inbox_url(decision="all", *, history=False, notice=None, arrival="all", topi
         params["arrival"] = arrival
     if notice:
         params["notice"] = notice
+    if origin:
+        params["origin"] = origin
     if citation_detail:
         params["citation_run"] = citation_detail
     return "/?" + urlencode([*params.items(), *classification_params(literature_type, tags)])
@@ -80,6 +82,7 @@ class Navigation:
             links.append(("相关推荐", self.link("/recommendations")))
         links.append(("标准", self.link(STANDARDS_PATH)))
         if self.configured:
+            links.append(("今日发现", self.link("/today")))
             links.append(("分析", self.link("/analysis")))
         if not self.read_only:
             links.append(("监测与配置", self.link("/monitoring")))
@@ -113,7 +116,7 @@ def hidden(name, value):
     return f'<input type="hidden" name="{escape(name)}" value="{escape(str(value))}">'
 
 
-def overview(store, day, *, read_only=False, links=None):
+def overview(store, day, *, read_only=False, links=None, origin=""):
     unique, topics = store.overview(day=day, topic_id=store.topic_id if read_only else None)
     catalog_label = "课题唯一书目" if read_only else "全局唯一书目"
     rows = []
@@ -124,7 +127,8 @@ def overview(store, day, *, read_only=False, links=None):
         name = escape(topic["name"]) if topic else "暂无主题配置" if read_only else "设置主题"
         if not read_only:
             name = f"{label} · {name}"
-        link = escape(inbox_url(topic_id=topic_id))
+        back = origin if topic_id == store.topic_id else ""
+        link = escape(inbox_url(topic_id=topic_id, origin=back))
         current = ' aria-current="true"' if topic_id == store.topic_id else ""
         if links is not None:
             links.append(f'<a href="{link}" data-topic="{topic_id}"{current}>{name}'
@@ -135,12 +139,12 @@ def overview(store, day, *, read_only=False, links=None):
             if last["id"] is None:
                 last_check += " · 轮次未知"
             else:
-                href = escape(inbox_url(history=True, topic_id=topic_id)) + f'#run-{last["id"]}'
+                href = escape(inbox_url(history=True, topic_id=topic_id, origin=back)) + f'#run-{last["id"]}'
                 last_check = f'<a href="{href}">{last_check}</a>'
         metrics = []
         for key, filter_name in (("new_count", "all"), ("pending", "pending"), ("included", "included"),
                                  ("skipped", "skipped"), ("total", "all")):
-            href = escape(inbox_url(filter_name, history=True, topic_id=topic_id,
+            href = escape(inbox_url(filter_name, history=True, topic_id=topic_id, origin=back,
                                     arrival="period" if key == "new_count" else "all"))
             metrics.append(f'<td><a href="{href}">{entry[key]}</a></td>')
         watermark = escape(entry["checkpoint"] or "未建立")
@@ -379,15 +383,15 @@ def citation_relation_text(relation):
     return f'{event} · 关系首次观察 {first_seen}'
 
 
-def citation_work_details(run, topic_id):
+def citation_work_details(run, topic_id, origin=""):
     if not run["observed_works"]:
         return ""
     if "works" not in run:
-        url = escape(inbox_url(topic_id=topic_id, history=True, citation_detail=run["id"]))
+        url = escape(inbox_url(topic_id=topic_id, origin=origin, history=True, citation_detail=run["id"]))
         return (f'<a href="{url}#citation-run-{run["id"]}">'
                 f'本轮候选明细（{run["observed_works"]} 篇）</a>')
     items = []
-    url = escape(inbox_url(topic_id=topic_id, history=True))
+    url = escape(inbox_url(topic_id=topic_id, origin=origin, history=True))
     labels = {"first": "本轮首次入题", "existing": "原已在课题", "unknown": "本轮是否首次入题未知"}
     for work in run["works"]:
         relations = []
@@ -407,7 +411,7 @@ def citation_work_details(run, topic_id):
             f'<ol>{"".join(items)}</ol></details>')
 
 
-def citation_history(runs, token, *, topic_id=1, offline=False):
+def citation_history(runs, token, *, topic_id=1, offline=False, origin=""):
     if not runs:
         return '<p class="muted">暂无引文采集记录。</p>'
     entries = []
@@ -452,7 +456,7 @@ def citation_history(runs, token, *, topic_id=1, offline=False):
                 baseline = "未知"
             elif task["baseline_run"] is not None:
                 prefix = "本组首次完整 · " if task["is_baseline"] else ""
-                history_url = escape(inbox_url(topic_id=topic_id, history=True))
+                history_url = escape(inbox_url(topic_id=topic_id, origin=origin, history=True))
                 baseline = (f'{prefix}<a href="{history_url}#citation-run-{task["baseline_run"]}">'
                             f'#{task["baseline_run"]}</a> · {task["baseline_at"]} UTC')
             rows.append(f"""
@@ -492,7 +496,7 @@ def citation_history(runs, token, *, topic_id=1, offline=False):
                 <tbody>{"".join(rows)}</tbody>
               </table></div>
             </details>
-            {citation_work_details(run, topic_id)}
+            {citation_work_details(run, topic_id, origin)}
             {retry}
           </li>
         """)
@@ -861,12 +865,12 @@ def reading_tools(store, visible, token, fields):
 
 def page(store, selected, csrf, message="", error=False, interval=0, *, history=False,
          model_version=None, offline=False, tracking_interval=0, arrival="all", zotero=None,
-         literature_type="all", tags=(), citation_detail=None):
+         literature_type="all", tags=(), citation_detail=None, origin=""):
     read_only = csrf is None
     day = datetime.now(UTC).date()
     topic, _, papers, runs, paths, collected, citation_runs = store.view(
         "all", history=history, model_version=model_version, zotero_library=zotero.library if zotero else None,
-        with_citations=True, citation_detail=citation_detail)
+        with_citations=True, citation_detail=citation_detail, refresh=not origin)
     required = set(tags)
     papers = [paper for paper in papers if required.issubset(paper["tags"])]
     selected_works = {paper["id"] for paper in papers if selected in ("all", paper["decision"], effective_tier(paper))}
@@ -883,6 +887,10 @@ def page(store, selected, csrf, message="", error=False, interval=0, *, history=
     token = hidden("csrf", csrf) + hidden("topic", store.topic_id) if not read_only else None
     base_fields = (hidden("filter", selected) + hidden("scope", "history" if history else "current")
                    + hidden("arrival", arrival))
+    back = ""
+    if origin:
+        back = f'<a href="/today?{escape(origin)}#results">返回今日发现</a>'
+        base_fields += hidden("origin", origin)
     view_fields = base_fields + "".join(hidden(*field) for field in classification_params(literature_type, tags))
     revision = f'v{topic["version"]}' if topic else ""
     version = f'<span class="version">{revision}</span>' if topic and not history else ""
@@ -926,19 +934,19 @@ def page(store, selected, csrf, message="", error=False, interval=0, *, history=
     for key, label in FILTERS.items():
         number = len(typed) if key == "all" else tier_counts.get(key, 0) if key in TIERS else counts.get(key, 0)
         current = 'aria-current="page"' if selected == key else ""
-        href = escape(inbox_url(key, history=history, arrival=arrival, topic_id=store.topic_id,
+        href = escape(inbox_url(key, history=history, arrival=arrival, topic_id=store.topic_id, origin=origin,
                                literature_type=literature_type, tags=tags))
         filters.append(f'<a href="{href}" {current}>{label} <span>{number}</span></a>')
     scopes = []
     for cumulative, label in ((False, f"当前版本 {revision}".strip()), (True, "历史累计")):
         current = 'aria-current="page"' if history == cumulative else ""
-        href = escape(inbox_url(history=cumulative, arrival=arrival, topic_id=store.topic_id,
+        href = escape(inbox_url(history=cumulative, arrival=arrival, topic_id=store.topic_id, origin=origin,
                                literature_type=literature_type, tags=tags))
         scopes.append(f'<a href="{href}" {current}>{label}</a>')
     entries = []
     for key, label in ARRIVALS.items():
         current = 'aria-current="page"' if key == arrival else ""
-        href = escape(inbox_url(selected, history=history, arrival=key, topic_id=store.topic_id,
+        href = escape(inbox_url(selected, history=history, arrival=key, topic_id=store.topic_id, origin=origin,
                                literature_type=literature_type, tags=tags))
         entries.append(f'<a href="{href}" {current}>{label} <span>{arrivals[key]}</span></a>')
     reporting = [paper for paper in papers if paper["id"] in selected_works]
@@ -948,7 +956,7 @@ def page(store, selected, csrf, message="", error=False, interval=0, *, history=
     stats = classification_panel(
         reporting, literature_type=literature_type, tags=tags, fields=hidden("topic", store.topic_id) + base_fields,
         scope=f"{scope_topic} · {scope_version} · {ARRIVALS[arrival]} · {FILTERS[selected]} · {scope_period}",
-        list_url=lambda key: inbox_url(selected, history=history, arrival=arrival, topic_id=store.topic_id,
+        list_url=lambda key: inbox_url(selected, history=history, arrival=arrival, topic_id=store.topic_id, origin=origin,
                                        literature_type=key, tags=tags))
     visible = [paper for paper in reporting if literature_type in ("all", paper["literature_type"])]
     rank = {tier: index for index, tier in enumerate(TIERS)}
@@ -983,7 +991,7 @@ def page(store, selected, csrf, message="", error=False, interval=0, *, history=
         inbox = f'<p class="empty">{action}</p>'
     hint = '<p class="scope-hint">汇总各版本命中。发现路径标明检索版本、来源、种子和方向，筛选决定按文献保留。</p>' if history else ""
     heading = "历次命中" if history else "当前版本命中"
-    context = inbox_url(selected, history=history, arrival=arrival, topic_id=store.topic_id,
+    context = inbox_url(selected, history=history, arrival=arrival, topic_id=store.topic_id, origin=origin,
                         literature_type=literature_type, tags=tags)
     refresh = escape(context)
     schedule = f"定时更新每 {interval:,} 秒检查一次，首次回溯完成后启用。" if interval else "定时更新未启用。"
@@ -1013,7 +1021,7 @@ def page(store, selected, csrf, message="", error=False, interval=0, *, history=
     navigation = Navigation(read_only, bool(topic), context if context != default else None)
     citation_hint = "" if read_only else f'<p class="muted">手动采集查询参考文献与前向引用。{tracking_schedule}</p>'
     links = []
-    overview_html = overview(store, day, read_only=read_only, links=links)
+    overview_html = overview(store, day, read_only=read_only, links=links, origin=origin)
     schedule_hint = "" if read_only else f'<p class="muted">{schedule}</p>'
     return f"""<!doctype html>
 <html lang="zh-Hans">
@@ -1025,6 +1033,7 @@ def page(store, selected, csrf, message="", error=False, interval=0, *, history=
 </head>
 <body>
   {navigation.header("收件箱")}
+  <div class="shell">{back}</div>
   <main class="shell">
     <script defer src="/reading.js"></script>
     <dialog id="commands" aria-label="全局搜索与命令">
@@ -1082,7 +1091,7 @@ def page(store, selected, csrf, message="", error=False, interval=0, *, history=
         <section class="panel">
           <div class="panel-heading"><h2>一层引文采集</h2><a href="{refresh}">刷新</a></div>
           {citation_hint}
-          {citation_history(citation_runs, token, topic_id=store.topic_id, offline=offline)}
+          {citation_history(citation_runs, token, topic_id=store.topic_id, offline=offline, origin=origin)}
         </section>
         <section class="panel">
           <div class="panel-heading"><h2>PubMed 采集记录</h2><a href="{refresh}">刷新</a></div>

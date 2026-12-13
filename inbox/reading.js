@@ -14,6 +14,7 @@
   const query = search.querySelector("input");
   const narrow = matchMedia("(max-width: 960px)");
   const {topic, context} = reader.dataset;
+  const origin = new URL(context, location.href).searchParams.get("origin");
   let index = -1;
 
   function load(id) {
@@ -41,6 +42,7 @@
   function resumeLinks() {
     const rows = document.querySelectorAll(".overview tbody th a");
     for (const [n, link] of reader.querySelectorAll(".topics [data-topic]").entries()) {
+      if (origin && link.dataset.topic === topic) continue;
       const {context} = load(link.dataset.topic);
       if (typeof context === "string" && context.startsWith("/?")) {
         link.href = context;
@@ -160,7 +162,9 @@
       output.textContent = matches.length ? "课题关联 " + matches.length : "未找到文献";
       for (const match of matches) {
         const link = document.createElement("a");
-        link.href = match.url;
+        const target = new URL(match.url, location.href);
+        if (origin && String(match.topic) === topic) target.searchParams.set("origin", origin);
+        link.href = target.href;
         const name = reader.querySelector('.topics [data-topic="' + match.topic + '"]')?.firstChild;
         link.textContent = (name?.textContent || "课题 " + match.topic) + " · " + match.title;
         output.append(link);

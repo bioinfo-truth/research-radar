@@ -249,3 +249,31 @@ dialog label, .results a { display: block; }
   .reader .topics { display: flex; align-items: center; }
   .reader .inbox, .reading { max-height: none; }
 }
+
+.today { padding-block: 24px; }
+.today .switches, .today form { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-block: 12px; }
+.today .panels, .today #results { display: grid; gap: 16px; margin-block: 18px; }
+.today .panels { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.today #results { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); }
+.today section { padding: 20px; background: var(--paper); border: 1px solid var(--line); border-radius: 14px; }
+.today h2 { margin-bottom: 10px; font-size: 1.2rem; }
+.today p { color: var(--muted); margin-top: 8px; }
+.today .metric, .today .choices a { display: block; padding: 6px 10px; border-radius: 6px; text-decoration: none; }
+.today .metric { display: grid; grid-template-columns: 1fr auto; align-items: center; }
+.today progress { grid-column: 1 / -1; width: 100%; height: 8px; }
+.today [aria-current], .today .metric:hover, .today .choices a:hover { background: var(--mint); }
+.today [aria-current] { box-shadow: inset 3px 0 var(--accent); }
+.today .radar { width: min(40%, 220px); float: right; font-size: 14px; }
+.today ul { padding-left: 20px; }
+.today li { margin-block: 10px; }
+.today b { color: var(--accent); }
+.today #runs b { margin-left: 10px; color: var(--amber); }
+.today .sweep { display: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .today .sweep.active { display: block; transform-origin: 109px 107px; animation: scan .8s ease-out; visibility: hidden; }
+  @keyframes scan { from { visibility: visible; transform: rotate(0deg); } to { visibility: visible; transform: rotate(360deg); } }
+}
+@media (max-width: 850px) {
+  .today .panels, .today #results { grid-template-columns: minmax(0, 1fr); }
+  .today .radar { float: none; display: block; width: 200px; max-width: 100%; margin: auto; }
+}

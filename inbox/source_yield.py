@@ -3,6 +3,7 @@
 import argparse
 import json
 from collections import defaultdict
+from contextlib import nullcontext
 
 from .monitor import DAY, REVIEW_ACTIONS, _review_state
 from .monitor_sources import utc_day
@@ -201,10 +202,10 @@ def _decisions(state, metrics):
             metrics.append("exclusive_included")
 
 
-def _report(store, start, end, profile):
+def _report(store, start, end, profile, *, connection=None):
     if utc_day(start) >= utc_day(end):
         raise ValueError("Expected a nonempty UTC window.")
-    with store.connection() as db:
+    with (store.connection() if connection is None else nullcontext(connection)) as db:
         topic = store.topic(db)
         if not topic or not db.execute("SELECT 1 FROM research_profile WHERE version=?", (profile,)).fetchone():
             raise ValueError("Unknown topic or profile.")

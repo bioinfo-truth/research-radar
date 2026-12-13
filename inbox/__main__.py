@@ -10,7 +10,7 @@ from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 from .analysis_web import analysis_page
 from .classification import TYPES, validate_tags
@@ -19,16 +19,18 @@ from .monitor import Monitor
 from .monitor_web import journal_window_page, monitoring_page, recommendations_page, zotero_page
 from .pubmed import PubMed
 from .standards_review import review_status, source_id_for_detail
-from .standards_web import DEFAULT_CATALOG, FILTER_STATES, standards_page
+from .standards_web import DEFAULT_CATALOG, FILTER_STATES, directory_params, standards_page
 from .store import CitationRunUnavailable, Store, TRACKING_INTERVAL
 from .triage_model import LocalModel
-from .web import ARRIVALS, FILTERS, catalog, catalog_url, inbox_url, page
+from .web import ARRIVALS, FILTERS, Navigation, catalog, catalog_url, inbox_url, page
 from .worker import Worker
 from .zotero import FulltextUnavailable, IdentityReview, ZoteroSync, configure as configure_zotero, match
 from .zotero_api import ZoteroError, ZoteroRetryableError
 
 CSS = Path(__file__).with_name("style.css").read_bytes()
-READER_PAGES = frozenset(("/", "/catalog", "/analysis", "/style.css"))
+THEME = Path(__file__).with_name("theme.js").read_bytes()
+VIEW_KEYS = {"topic", "scope", "filter", "arrival", "type", "tag"}
+READER_PAGES = frozenset(("/", "/catalog", "/analysis", "/style.css", "/theme.js"))
 RESOURCE_PATH = re.compile(r"/(zotero-item|fulltext)/([1-9][0-9]{0,18})")
 MESSAGES = {"saved": "主题已保存。", "queued": "回溯已排队，请刷新采集记录查看结果。",
             "incremental-queued": "增量检查已排队，请刷新采集记录查看结果。",
@@ -52,6 +54,18 @@ def classification_filters(values):
     if len(kinds) != 1 or (kinds[0] != "all" and kinds[0] not in TYPES):
         raise ValueError("无效的文献一级类型。")
     return {"literature_type": kinds[0], "tags": validate_tags(values.get("tag", ()))}
+
+
+def inbox_context(params, topic_id, default_topic=1, standard_route=False):
+    if "topic" not in params:
+        return None
+    context = inbox_url(selected(params.get("filter", ["all"])[0]), topic_id=topic_id,
+                        history=params.get("scope") == ["history"],
+                        arrival=arrival_filter(params.get("arrival", ["all"])[0]),
+                        **classification_filters(params))
+    if standard_route or context != inbox_url(topic_id=default_topic):
+        return context
+    return None
 
 
 class InboxServer(ThreadingHTTPServer):
@@ -91,7 +105,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Content-Security-Policy",
-                         "default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+                         "default-src 'none'; style-src 'self'; script-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
         self.end_headers()
         self.wfile.write(body)
 
@@ -166,69 +180,68 @@ class Handler(BaseHTTPRequestHandler):
                 or params.get("topic", [str(scope)]) != [str(scope)]):
             self.unavailable()
             return
-        if url.path == "/style.css":
-            self.send_content(CSS, "text/css; charset=utf-8")
-        elif url.path == "/analysis":
+        if standard_route or url.path in ("/analysis", "/recommendations", "/monitoring",
+                                           "/monitoring/journal-window", "/monitoring/zotero"):
             topics = params.get("topic", [str(scope or 1)])
-            if set(params) - {"topic"} or len(topics) != 1 or topics[0] not in topic_values:
+            if len(topics) != 1 or topics[0] not in topic_values:
                 self.unavailable()
                 return
-            store = self.server.store.for_topic(topic_values[topics[0]])
+            target = self.server.store.for_topic(topic_values[topics[0]])
             try:
-                body = analysis_page(store, self.server.zotero.library if self.server.zotero else None)
+                context = inbox_context(params, target.topic_id, scope or 1, standard_route)
+            except ValueError:
+                self.send_error(400)
+                return
+            navigation = Navigation.for_store(target, context)
+        if url.path == "/theme.js":
+            self.send_content(THEME, "text/javascript; charset=utf-8")
+        elif url.path == "/style.css":
+            self.send_content(CSS, "text/css; charset=utf-8")
+        elif url.path == "/analysis":
+            if set(params) - VIEW_KEYS:
+                self.unavailable()
+                return
+            try:
+                body = analysis_page(target, self.server.zotero.library if self.server.zotero else None, navigation)
             except LookupError:
                 self.unavailable()
                 return
             self.send_content(body.encode(), "text/html; charset=utf-8")
         elif url.path == "/recommendations":
             saved = params.get("notice") == ["saved"]
-            body = recommendations_page(self.server.store, self.server.token, "推荐操作已保存。" if saved else "")
+            body = recommendations_page(self.server.store, self.server.token, "推荐操作已保存。" if saved else "",
+                                        navigation=navigation)
             self.send_content(body.encode(), "text/html; charset=utf-8")
         elif url.path == "/monitoring":
-            self.send_content(monitoring_page(self.server.store).encode(), "text/html; charset=utf-8")
+            self.send_content(monitoring_page(self.server.store, navigation).encode(), "text/html; charset=utf-8")
         elif url.path == "/monitoring/journal-window":
             window_params = parse_qs(url.query, keep_blank_values=True)
-            if set(window_params) != {"day"} or len(window_params["day"]) != 1:
+            if set(window_params) - VIEW_KEYS != {"day"} or len(window_params["day"]) != 1:
                 self.unavailable()
                 return
             try:
-                body = journal_window_page(self.server.store, window_params["day"][0])
+                body = journal_window_page(self.server.store, window_params["day"][0], navigation)
             except (ValueError, OverflowError):
                 self.unavailable()
                 return
             self.send_content(body.encode(), "text/html; charset=utf-8")
         elif url.path == "/monitoring/zotero":
             zotero = self.server.zotero
-            body = zotero_page(self.server.store, zotero.library if zotero else None)
+            body = zotero_page(self.server.store, zotero.library if zotero else None, navigation)
             self.send_content(body.encode(), "text/html; charset=utf-8")
         elif standard_route:
             status = params.get("status", ["all"])
             if len(status) != 1 or status[0] not in FILTER_STATES:
                 self.send_error(400)
                 return
-            return_url = None
-            if "topic" in params:
-                topics = params["topic"]
-                if len(topics) != 1 or topics[0] not in topic_values:
-                    self.unavailable()
-                    return
-                try:
-                    classification = classification_filters(params)
-                except ValueError:
-                    self.send_error(400)
-                    return
-                return_url = inbox_url(selected(params.get("filter", ["all"])[0]),
-                                       topic_id=topic_values[topics[0]],
-                                       history=params.get("scope") == ["history"],
-                                       arrival=arrival_filter(params.get("arrival", ["all"])[0]),
-                                       **classification)
             review = None
             source_id = source_id_for_detail(url.path)
             if source_id is not None:
                 with self.server.store.connection() as db:
                     review = review_status(db, source_id)
             self.send_content(standards_page(url.path, catalog=self.server.standards_catalog,
-                                             status=status[0], return_url=return_url, review=review).encode(),
+                                             status=status[0], return_url=navigation.return_url,
+                                             header=navigation.header("标准"), review=review).encode(),
                               "text/html; charset=utf-8")
         elif url.path in ("/", "/catalog"):
             try:
@@ -329,7 +342,9 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < size <= 40000:
                 raise ValueError
             values = parse_qs(self.rfile.read(size).decode(), max_num_fields=24, errors="strict")
-            if values.get("topic", ["1"]) not in ([str(i)] for i in self.server.store.topic_ids()):
+            topic_ids = {str(i): i for i in self.server.store.topic_ids()}
+            destination, = values.get("topic", ["1"])
+            if destination not in topic_ids:
                 raise ValueError
             data = {key: items[0] for key, items in values.items()}
             classification = classification_filters(values)
@@ -343,11 +358,21 @@ class Handler(BaseHTTPRequestHandler):
         view = selected(data.get("filter", "all"))
         history = data.get("scope") == "history"
         arrival = arrival_filter(data.get("arrival"))
-        topic_id = int(data.get("topic", "1"))
+        topic_id = topic_ids[destination]
         store = self.server.store.for_topic(topic_id)
         zotero = self.server.zotero
-        path = urlsplit(self.path).path
+        url = urlsplit(self.path)
+        path = url.path
         if path == "/recommendation-action":
+            # The query describes the source inbox. Only the form selects a destination.
+            try:
+                params = parse_qs(url.query, keep_blank_values=True, errors="strict", max_num_fields=24)
+                source, = params.get("topic", ["1"])
+                origin = self.server.store.for_topic(topic_ids[source])
+                context = inbox_context(params, origin.topic_id)
+            except (KeyError, ValueError):
+                self.send_error(400)
+                return
             try:
                 required = ("recommendation", "action", "event", "profile", "assessment")
                 if any(len(values.get(key, ())) != 1 for key in required):
@@ -357,11 +382,13 @@ class Handler(BaseHTTPRequestHandler):
                                    expected_assessment=data["assessment"],
                                    topic_id=topic_id if "topic" in data else None)
             except ValueError as error:
-                body = recommendations_page(store, self.server.token, str(error), error=True)
+                body = recommendations_page(self.server.store, self.server.token, str(error), error=True,
+                                            navigation=Navigation.for_store(origin, context))
                 self.send_content(body.encode(), "text/html; charset=utf-8", 400)
                 return
             self.send_response(303)
-            self.send_header("Location", "/recommendations?notice=saved")
+            query = urlencode([("notice", "saved"), *directory_params(context)])
+            self.send_header("Location", "/recommendations?" + query)
             self.end_headers()
             return
         from_catalog = path == "/classification" and values.get("catalog") == ["1"]

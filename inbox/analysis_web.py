@@ -13,7 +13,7 @@ DIMENSIONS = {"type": "一级类型", "tag": "标签", "source": "来源"}
 LABELS = {"type": TYPES, "tag": TAGS, "source": {**SOURCES, "pubmed": "PubMed", "recommendation": "相关推荐"}}
 
 
-def analysis_page(store, library):
+def analysis_page(store, library, navigation):
     with store.connection() as db:
         document = freeze_input(db, store, library)
     input_id = digest(document)
@@ -67,8 +67,8 @@ def analysis_page(store, library):
                           f'<a href="{inbox}#work-{i}">查看课题内书目</a>{pdf}</li>')
     return f"""<!doctype html>
 <html lang="zh-Hans"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
-<title>已收录文献分析</title><link rel="stylesheet" href="/style.css"></head><body><main class="shell">
-<a href="{inbox}">返回课题收件箱</a><h1>{escape(document["topic_name"])} · 已收录文献分析</h1>
+<title>已收录文献分析</title><script src="/theme.js"></script><link rel="stylesheet" href="/style.css"></head><body>{navigation.header("分析")}<main class="shell">
+<a href="{escape(navigation.return_url or "/")}">返回课题收件箱</a><h1>{escape(document["topic_name"])} · 已收录文献分析</h1>
 <p>历次已收录文献共 {len(works)} 篇。输入标识 <code>{input_id}</code></p>
 <nav><a href="#type">按文献类型</a> · <a href="#source">按发现来源</a></nav>{"".join(sections)}
 <section><h2>引用与依据</h2><ul>{"".join(references)}</ul></section></main></body></html>"""

@@ -208,3 +208,44 @@ button.compact { padding: 3px 7px; }
 
 .standard-review code { overflow-wrap: anywhere; }
 .standard-review dd { overflow-wrap: anywhere; }
+
+/* Reading workspace */
+.reader {
+  display: grid;
+  grid-template-columns: minmax(165px, 1fr) minmax(330px, 2fr) minmax(0, 3fr);
+  gap: 16px;
+  align-items: start;
+}
+.reader [hidden], #search[hidden] { display: none; }
+.reader .topics { display: grid; padding: 12px; }
+.topics h2 { padding: 4px 8px; }
+.topics small, .candidate small { display: block; color: var(--muted); }
+.reader .inbox, .reading { max-height: max(530px, 78vh); overflow: auto; }
+.reader .inbox-heading { padding: 12px; }
+.reader .inbox nav { font-size: 13px; gap: 2px; }
+.reader .inbox nav a { padding: 4px 7px; }
+.operations { padding: 12px; font-size: 13px; color: var(--muted); }
+.operations form, .commands, .controls { display: flex; flex-wrap: wrap; gap: 6px; margin-block: 6px; }
+.operations output { flex: 1 0 100%; }
+.candidate { border-top: 1px solid var(--line); display: flex; align-items: start; }
+.candidate input { margin: 18px 6px 0 12px; width: 16px; height: 16px; flex-shrink: 0; }
+.candidate a { flex: 1; text-decoration: none; padding: 12px; color: var(--ink); }
+.candidate a:is(:hover,[aria-current]) { background: var(--mint); box-shadow: inset 3px 0 var(--accent); }
+.candidate a:focus-visible { outline-offset: -3px; }
+.reading .paper { padding: 12px 0; flex-direction: column-reverse; }
+.reading .triage { flex-direction: row; align-items: center; margin: 0; }
+.reading h3 { font-size: 20px; }
+.abstract, .notes, .results a, dialog p { margin-top: 12px; white-space: pre-wrap; }
+.controls { align-items: center; color: var(--muted); }
+.reader + .scope-hint, .reader ~ .overview { margin-block: 16px; }
+#settings { display: block; }
+#settings aside { grid-template-columns: repeat(auto-fit, minmax(min(365px, 100%), 1fr)); align-items: start; }
+#settings aside > * { min-width: 0; }
+dialog { width: min(580px, 92vw); color: var(--ink); background: var(--paper); border: 1px solid var(--edge); border-radius: 12px; }
+dialog::backdrop { background: #07183299; }
+dialog label, .results a { display: block; }
+@media (max-width: 960px) {
+  .reader { grid-template-columns: minmax(0, 1fr); }
+  .reader .topics { display: flex; align-items: center; }
+  .reader .inbox, .reading { max-height: none; }
+}

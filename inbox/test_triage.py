@@ -126,6 +126,9 @@ class TriageTest(unittest.TestCase):
         self.assertFalse(self.store.screen_one(model))
         self.assertEqual(effective_tier(self.read("2", model)), "background")
         self.assertEqual(self.read("2", model)["triage"]["error"], "bad fixture")
+        html = page(self.store, "all", "fixture", model_version=model.version)
+        for text in ("bad fixture", "重试失败的初筛", 'action="/decision"', "当前可读题录未提供摘要"):
+            self.assertIn(text, html)
         self.store = Store(self.path)
         self.store.retry_triage(1, model.version)
         model = Model(lambda _: {"r": "D", "c": "R", "h": "U"})

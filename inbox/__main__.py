@@ -2,6 +2,7 @@
 
 import argparse
 import fcntl
+import json
 import logging
 import re
 import secrets
@@ -29,10 +30,12 @@ from .zotero_api import ZoteroError, ZoteroRetryableError
 
 CSS = Path(__file__).with_name("style.css").read_bytes()
 THEME = Path(__file__).with_name("theme.js").read_bytes()
+READING = Path(__file__).with_name("reading.js").read_bytes()
 VIEW_KEYS = {"topic", "scope", "filter", "arrival", "type", "tag"}
-READER_PAGES = frozenset(("/", "/catalog", "/analysis", "/style.css", "/theme.js"))
+READER_PAGES = frozenset(("/", "/catalog", "/analysis", "/style.css", "/theme.js", "/reading.js", "/search"))
 RESOURCE_PATH = re.compile(r"/(zotero-item|fulltext)/([1-9][0-9]{0,18})")
-MESSAGES = {"saved": "主题已保存。", "queued": "回溯已排队，请刷新采集记录查看结果。",
+MESSAGES = {"noted": "已添加课题笔记。", "undone": "已撤销筛选决定。",
+            "saved": "主题已保存。", "queued": "回溯已排队，请刷新采集记录查看结果。",
             "incremental-queued": "增量检查已排队，请刷新采集记录查看结果。",
             "retried": "任务已重新排队。", "decided": "筛选决定已保存。", "demo": "已载入公开示例。",
             "seed": "课题种子已保存。", "citation": "一层引文采集已排队，请刷新查看逐组结果。",
@@ -105,7 +108,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Content-Security-Policy",
-                         "default-src 'none'; style-src 'self'; script-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+                         "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
         self.end_headers()
         self.wfile.write(body)
 
@@ -193,7 +196,18 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_error(400)
                 return
             navigation = Navigation.for_store(target, context)
-        if url.path == "/theme.js":
+        if url.path == "/search":
+            query = params.get("q", [""])[0].strip().casefold()
+            matches = []
+            for paper in self.server.store.catalog(topic_id=scope):
+                if query in " ".join(paper[key] or "" for key in ("title", "pmid", "doi")).casefold():
+                    for topic in paper["topics"]:
+                        matches.append(dict(title=paper["title"], topic=topic,
+                                            url=inbox_url(topic_id=topic, history=True) + f'#work-{paper["id"]}'))
+            self.send_content(json.dumps(matches).encode(), "application/json")
+        elif url.path == "/reading.js":
+            self.send_content(READING, "text/javascript; charset=utf-8")
+        elif url.path == "/theme.js":
             self.send_content(THEME, "text/javascript; charset=utf-8")
         elif url.path == "/style.css":
             self.send_content(CSS, "text/css; charset=utf-8")
@@ -341,7 +355,17 @@ class Handler(BaseHTTPRequestHandler):
             size = int(self.headers.get("Content-Length", "0"))
             if not 0 < size <= 40000:
                 raise ValueError
-            values = parse_qs(self.rfile.read(size).decode(), max_num_fields=24, errors="strict")
+            path = urlsplit(self.path).path
+            reading_fields = {"/decision": {"work", "revision", "decision"}, "/batch": {"revision", "decision"},
+                              "/undo": {"action"}, "/note": {"work", "body"}}
+            reading = path in reading_fields
+            values = parse_qs(self.rfile.read(size).decode(), max_num_fields=124 if path == "/batch" else 24,
+                              keep_blank_values=reading, errors="strict")
+            if reading and (set(values) - VIEW_KEYS - {"csrf"} - reading_fields[path]
+                            or "topic" not in values or any(
+                    len(v) != 1 for k, v in values.items()
+                    if k != "tag" and not (path == "/batch" and k == "revision"))):
+                raise ValueError
             topic_ids = {str(i): i for i in self.server.store.topic_ids()}
             destination, = values.get("topic", ["1"])
             if destination not in topic_ids:
@@ -428,11 +452,26 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/citation-retry":
                 store.retry_citation(int(data["run_id"]))
                 notice = "citation-retried"
-            elif path == "/decision":
-                store.decide(data["work"], data["decision"], zotero_library=zotero.library if zotero else None)
+            elif path in ("/decision", "/batch", "/undo"):
+                library = zotero.library if zotero else None
+                if path == "/undo":
+                    if not re.fullmatch("[1-9][0-9]{0,17}", data["action"]):
+                        raise ValueError("无效操作。")
+                    store.apply_reading(undo=int(data["action"]), zotero_library=library)
+                    notice = "undone"
+                else:
+                    if path == "/decision" and (not data["work"].isdecimal() or
+                            not data["revision"].startswith(f'{destination}.{data["work"]}.')):
+                        raise ValueError("文献与阅读记录不符。")
+                    store.apply_reading(values.get("revision", ()), data["decision"], zotero_library=library)
+                    notice = "decided"
                 if zotero:
                     zotero.wake.set()
-                notice = "decided"
+            elif path == "/note":
+                if not re.fullmatch("[1-9][0-9]{0,18}", data["work"]):
+                    raise ValueError("无效文献。")
+                store.add_note(int(data["work"]), data.get("body", ""))
+                notice = "noted"
             elif path in ("/zotero-sync", "/zotero-fetch"):
                 fetch_pdf = path == "/zotero-fetch"
                 if not zotero or (fetch_pdf and not zotero.free_pdf):
@@ -468,7 +507,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.render(view, str(error), error=True, history=history, arrival=arrival, topic_id=topic_id,
                             **classification)
             return
-        if path != "/classification":
+        if path != "/classification" and not reading:
             self.server.worker.wake.set()
         location = catalog_url(**classification, notice=notice) if from_catalog else inbox_url(
             view, history=history, notice=notice, arrival=arrival, topic_id=topic_id, **classification)

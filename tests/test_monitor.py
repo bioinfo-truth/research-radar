@@ -508,6 +508,18 @@ Monitor(Store(sys.argv[1])).run_source("journal", today=date(2026,5,5), fetch=la
             self.assertIn("在线发表 2025-11-26 · 卷期出版 2026-03 · 卷 75 · 期 3",
                           urlopen(base + "/recommendations").read().decode())
 
+    def test_inbox_abstract_uses_saved_recommendation_without_exposing_monitor_to_reader(self):
+        self.store.save(dict(DEMO, name="Topic A"), expected_version=0)
+        self.run_journal(record("10.5555/fixture", doi="10.5555/fixture", title="Microbiota donor study",
+                                summary="Synthetic <abstract>"))
+        rec, = self.monitor.recommendations()[0]
+        self.monitor.act(rec["id"], "select", expected_event=0, expected_profile=rec["profile_version"],
+                         expected_assessment=rec["assessment_token"], topic_id=1)
+        with offline_inbox(self.store.path) as base:
+            self.assertIn("Synthetic &lt;abstract&gt;", urlopen(base + "/").read().decode())
+        reader = Store(self.store.path, read_only=True)
+        self.assertIsNone(reader.view("all")[2][0]["abstract"])
+
     def test_topic_priority_groups_keep_order_and_reader_decisions(self):
         self.store.save(dict(DEMO, name="Topic A"), expected_version=0)
         self.store.for_topic(2).save(dict(DEMO, name="Topic B"), expected_version=0)

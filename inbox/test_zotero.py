@@ -24,6 +24,7 @@ from urllib.request import ProxyHandler, Request, build_opener
 
 from .__main__ import InboxServer
 from .demo import DEMO
+from .test_classification import decision_revision
 from .maintenance import copy_database, reconcile
 from .monitor import Monitor
 from .store import Store
@@ -817,6 +818,8 @@ class ZoteroTest(unittest.TestCase):
         before = self.state()
 
         def post(action, **fields):
+            if action == "/decision":
+                fields["revision"] = decision_revision(get("/?topic=2&scope=history"), 2, self.work_id)
             body = urlencode({"csrf": server.token, "work": self.work_id, "topic": 2,
                               "scope": "history", **fields}).encode()
             with self.browser.open(Request(base + action, data=body), timeout=3) as response:
@@ -866,7 +869,9 @@ class ZoteroTest(unittest.TestCase):
         before = self.library.counts()
         read = ZoteroSync(self.store, self.api)
         server, base = self.app(read)
-        body = urlencode({"csrf": server.token, "work": self.work_id, "decision": "included"}).encode()
+        revision = decision_revision(self.browser.open(base).read().decode(), 1, self.work_id)
+        body = urlencode({"csrf": server.token, "topic": 1, "revision": revision,
+                          "work": self.work_id, "decision": "included"}).encode()
         with self.browser.open(Request(base + "/decision", data=body), timeout=3) as response:
             self.assertEqual(response.status, 200)
         self.wait_state("ready")

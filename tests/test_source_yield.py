@@ -6,6 +6,7 @@ import json
 import subprocess
 import sys
 import unittest
+from datetime import date
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -16,6 +17,7 @@ from inbox.run_status import run_status
 from inbox.pubmed import BATCH_SIZE, Paper
 from inbox.source_yield import source_yield
 from inbox.store import Store
+from inbox.today import snapshot
 from tests.test_monitor import START, NEXT, AFTER, TODAY, RULES, record
 
 
@@ -75,6 +77,19 @@ class YieldTest(unittest.TestCase):
 
     def report(self):
         return source_yield(self.a, NEXT, AFTER, 1)
+
+    def test_today_exclusive_requires_identity_and_coverage(self):
+        def exclusive():
+            return snapshot(self.a, date.fromisoformat(NEXT))["groups"]["exclusive"]
+
+        self.assertEqual(exclusive(), {3})
+        with self.a.connection(write=True) as db:
+            db.execute("UPDATE work SET identity='review' WHERE id=3")
+        self.assertEqual(exclusive(), set())
+        with self.a.connection(write=True) as db:
+            db.execute("UPDATE work SET identity='resolved' WHERE id=3")
+            db.execute("UPDATE run SET state='failed' WHERE id=1")
+        self.assertEqual(exclusive(), set())
 
     def test_sets(self):
         report = self.report()

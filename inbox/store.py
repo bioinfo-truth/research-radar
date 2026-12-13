@@ -372,7 +372,7 @@ OBSERVATION_FROM_PATHS = """(
     )
 )"""
 
-TOPIC_OBSERVATION_ROWS = """
+TOPIC_EVENT_SQL = """
         SELECT topic.topic_id, discovery.work_id,
                CASE WHEN run.state='complete' AND length(run.finished_at)>=19
                     THEN datetime(run.finished_at) END AS observed,
@@ -382,12 +382,13 @@ TOPIC_OBSERVATION_ROWS = """
         SELECT topic.topic_id, path.work_id,
                CASE WHEN length(task.finished_at)>=19 THEN datetime(task.finished_at) END,
                'citation', path.run_id, path.seed_id, path.source, path.direction
-        FROM citation_path path JOIN citation_run ON citation_run.id=path.run_id JOIN topic USING(version)
+        FROM {paths} path JOIN citation_run ON citation_run.id=path.run_id JOIN topic USING(version)
         LEFT JOIN citation_task task ON (task.run_id, task.seed_id, task.source, task.direction)
                                      = (path.run_id, path.seed_id, path.source, path.direction)
         UNION ALL
         SELECT topic_id,work_id,selected_at,'selection',NULL,NULL,NULL,NULL FROM topic_selection
 """
+TOPIC_OBSERVATION_ROWS = TOPIC_EVENT_SQL.format(paths="citation_path")
 TOPIC_OBSERVATIONS = f"""
     SELECT topic_id,work_id,CASE WHEN count(*)=count(observed) THEN min(observed) END AS observed
     FROM ({TOPIC_OBSERVATION_ROWS}) GROUP BY topic_id,work_id
@@ -2175,8 +2176,8 @@ class Store:
             return list(papers.values())
 
     def view(self, decision, *, history=False, model_version=None, zotero_library=None, with_citations=False,
-             citation_detail=None):
-        if not self.read_only:
+             citation_detail=None, refresh=True):
+        if refresh and not self.read_only:
             self.refresh_triage(history=history)
         with self.connection() as db:
             if self.read_only and citation_detail is not None and not db.execute(

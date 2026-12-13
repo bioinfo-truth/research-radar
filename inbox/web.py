@@ -80,6 +80,7 @@ class Navigation:
             links.append(("相关推荐", self.link("/recommendations")))
         links.append(("标准", self.link(STANDARDS_PATH)))
         if self.configured:
+            links.append(("今日发现", self.link("/today")))
             links.append(("分析", self.link("/analysis")))
         if not self.read_only:
             links.append(("监测与配置", self.link("/monitoring")))
@@ -861,12 +862,12 @@ def reading_tools(store, visible, token, fields):
 
 def page(store, selected, csrf, message="", error=False, interval=0, *, history=False,
          model_version=None, offline=False, tracking_interval=0, arrival="all", zotero=None,
-         literature_type="all", tags=(), citation_detail=None):
+         literature_type="all", tags=(), citation_detail=None, origin=""):
     read_only = csrf is None
     day = datetime.now(UTC).date()
     topic, _, papers, runs, paths, collected, citation_runs = store.view(
         "all", history=history, model_version=model_version, zotero_library=zotero.library if zotero else None,
-        with_citations=True, citation_detail=citation_detail)
+        with_citations=True, citation_detail=citation_detail, refresh=not origin)
     required = set(tags)
     papers = [paper for paper in papers if required.issubset(paper["tags"])]
     selected_works = {paper["id"] for paper in papers if selected in ("all", paper["decision"], effective_tier(paper))}
@@ -884,6 +885,10 @@ def page(store, selected, csrf, message="", error=False, interval=0, *, history=
     base_fields = (hidden("filter", selected) + hidden("scope", "history" if history else "current")
                    + hidden("arrival", arrival))
     view_fields = base_fields + "".join(hidden(*field) for field in classification_params(literature_type, tags))
+    back = ""
+    if origin:
+        back = f'<a href="/today?{escape(origin)}#results">返回今日发现</a>'
+        view_fields += hidden("origin", origin)
     revision = f'v{topic["version"]}' if topic else ""
     version = f'<span class="version">{revision}</span>' if topic and not history else ""
     if history and topic:
@@ -1025,6 +1030,7 @@ def page(store, selected, csrf, message="", error=False, interval=0, *, history=
 </head>
 <body>
   {navigation.header("收件箱")}
+  <div class="shell">{back}</div>
   <main class="shell">
     <script defer src="/reading.js"></script>
     <dialog id="commands" aria-label="全局搜索与命令">

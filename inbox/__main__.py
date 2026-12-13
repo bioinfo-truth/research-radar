@@ -22,6 +22,7 @@ from .pubmed import PubMed
 from .standards_review import review_status, source_id_for_detail
 from .standards_web import DEFAULT_CATALOG, FILTER_STATES, directory_params, standards_page
 from .store import CitationRunUnavailable, Store, TRACKING_INTERVAL
+from .today_web import page as today_page
 from .triage_model import LocalModel
 from .web import ARRIVALS, FILTERS, Navigation, catalog, catalog_url, inbox_url, page
 from .worker import Worker
@@ -29,10 +30,11 @@ from .zotero import FulltextUnavailable, IdentityReview, ZoteroSync, configure a
 from .zotero_api import ZoteroError, ZoteroRetryableError
 
 CSS = Path(__file__).with_name("style.css").read_bytes()
+TODAY_SCRIPT = Path(__file__).with_name("today.js").read_bytes()
 THEME = Path(__file__).with_name("theme.js").read_bytes()
 READING = Path(__file__).with_name("reading.js").read_bytes()
 VIEW_KEYS = {"topic", "scope", "filter", "arrival", "type", "tag"}
-READER_PAGES = frozenset(("/", "/catalog", "/analysis", "/style.css", "/theme.js", "/reading.js", "/search"))
+READER_PAGES = frozenset(("/", "/catalog", "/today", "/today.js", "/analysis", "/style.css", "/theme.js", "/reading.js", "/search"))
 RESOURCE_PATH = re.compile(r"/(zotero-item|fulltext)/([1-9][0-9]{0,18})")
 MESSAGES = {"noted": "已添加课题笔记。", "undone": "已撤销筛选决定。",
             "saved": "主题已保存。", "queued": "回溯已排队，请刷新采集记录查看结果。",
@@ -116,7 +118,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_content("当前不可用。".encode(), "text/plain; charset=utf-8", 404)
 
     def render(self, view, message="", error=False, *, history=False, arrival="all", topic_id=1,
-               literature_type="all", tags=(), citation_detail=None):
+               literature_type="all", tags=(), citation_detail=None, origin=""):
         worker = self.server.worker
         body = page(self.server.store.for_topic(topic_id), view, self.server.token, message, error,
                     worker.interval if worker else 0,
@@ -124,7 +126,7 @@ class Handler(BaseHTTPRequestHandler):
                     offline=bool(worker and worker.offline), tracking_interval=worker.tracking_interval if worker else 0,
                     arrival=arrival,
                     zotero=self.server.zotero, literature_type=literature_type, tags=tags,
-                    citation_detail=citation_detail)
+                    citation_detail=citation_detail, origin=origin)
         self.send_content(body.encode(), "text/html; charset=utf-8", 400 if error else 200)
 
     def render_catalog(self, message="", error=False, **classification):
@@ -183,7 +185,7 @@ class Handler(BaseHTTPRequestHandler):
                 or params.get("topic", [str(scope)]) != [str(scope)]):
             self.unavailable()
             return
-        if standard_route or url.path in ("/analysis", "/recommendations", "/monitoring",
+        if standard_route or url.path in ("/today", "/analysis", "/recommendations", "/monitoring",
                                            "/monitoring/journal-window", "/monitoring/zotero"):
             topics = params.get("topic", [str(scope or 1)])
             if len(topics) != 1 or topics[0] not in topic_values:
@@ -196,7 +198,15 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_error(400)
                 return
             navigation = Navigation.for_store(target, context)
-        if url.path == "/search":
+        if url.path == "/today":
+            try:
+                body = today_page(target, navigation, params,
+                                  bool(self.server.worker and self.server.worker.tracking_interval))
+            except (ValueError, PermissionError):
+                self.unavailable()
+                return
+            self.send_content(body.encode(), "text/html; charset=utf-8")
+        elif url.path == "/search":
             query = params.get("q", [""])[0].strip().casefold()
             matches = []
             for paper in self.server.store.catalog(topic_id=scope):
@@ -205,6 +215,8 @@ class Handler(BaseHTTPRequestHandler):
                         matches.append(dict(title=paper["title"], topic=topic,
                                             url=inbox_url(topic_id=topic, history=True) + f'#work-{paper["id"]}'))
             self.send_content(json.dumps(matches).encode(), "application/json")
+        elif url.path == "/today.js":
+            self.send_content(TODAY_SCRIPT, "text/javascript; charset=utf-8")
         elif url.path == "/reading.js":
             self.send_content(READING, "text/javascript; charset=utf-8")
         elif url.path == "/theme.js":
@@ -283,7 +295,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.render(selected(params.get("filter", ["all"])[0]), message,
                             history=bool(detail) or params.get("scope") == ["history"],
                             arrival=arrival_filter(params.get("arrival", ["all"])[0]), topic_id=topic_values[topics[0]],
-                            citation_detail=int(detail[0]) if detail else None,
+                            origin=params.get("origin", [""])[0], citation_detail=int(detail[0]) if detail else None,
                             **classification)
             except CitationRunUnavailable:
                 self.unavailable()
@@ -361,7 +373,7 @@ class Handler(BaseHTTPRequestHandler):
             reading = path in reading_fields
             values = parse_qs(self.rfile.read(size).decode(), max_num_fields=124 if path == "/batch" else 24,
                               keep_blank_values=reading, errors="strict")
-            if reading and (set(values) - VIEW_KEYS - {"csrf"} - reading_fields[path]
+            if reading and (set(values) - VIEW_KEYS - {"csrf", "origin"} - reading_fields[path]
                             or "topic" not in values or any(
                     len(v) != 1 for k, v in values.items()
                     if k != "tag" and not (path == "/batch" and k == "revision"))):
@@ -505,12 +517,14 @@ class Handler(BaseHTTPRequestHandler):
                 self.render_catalog(str(error), error=True, **classification)
             else:
                 self.render(view, str(error), error=True, history=history, arrival=arrival, topic_id=topic_id,
-                            **classification)
+                            origin=data.get("origin", "") if reading else "", **classification)
             return
         if path != "/classification" and not reading:
             self.server.worker.wake.set()
         location = catalog_url(**classification, notice=notice) if from_catalog else inbox_url(
             view, history=history, notice=notice, arrival=arrival, topic_id=topic_id, **classification)
+        if reading and data.get("origin"):
+            location += "&" + urlencode({"origin": data["origin"]})
         self.send_response(303)
         self.send_header("Location", location)
         self.end_headers()

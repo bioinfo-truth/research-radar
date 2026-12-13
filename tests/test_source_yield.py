@@ -11,6 +11,8 @@ from tempfile import TemporaryDirectory
 
 from inbox.demo import DEMO
 from inbox.monitor import Monitor
+from inbox.monitor_windows import journal_window_receipt
+from inbox.run_status import run_status
 from inbox.pubmed import BATCH_SIZE, Paper
 from inbox.source_yield import source_yield
 from inbox.store import Store
@@ -209,10 +211,55 @@ class YieldTest(unittest.TestCase):
         self.assertEqual(self.report()["search"]["status"], "zero")
         self.assertEqual(self.report()["total"]["sets"]["exclusive"], [3])
 
+    def journal_health(self, run_id):
+        return next(row for row in run_status(self.path, topic=1)["tasks"]
+                    if row["task"] == "journal" and row["latest_attempt"]["id"] == run_id)
+
+    def test_daily_and_range_receipts_agree_with_health(self):
+        with self.a.connection() as db:
+            before = list(db.iterdump())
+        daily = journal_window_receipt(self.a, NEXT)
+        right = next(s for s in daily["sources"] if s["id"] == "right")
+        self.assertTrue(right["complete"])
+        self.assertEqual([r["id"] for r in right["attempts"]], [4])
+        span = source_yield(self.a, START, AFTER, 1)["sources"]["right"]
+        self.assertEqual(span["status"], "complete")
+        self.assertEqual([(r["id"], r["checked"], r["matched"], r["stored"], r["stored_hits"])
+                          for r in span["attempts"]], [(2, 0, 0, 0, 0), (4, 2, 2, 2, 2)])
+        self.assertEqual(self.report()["total"]["sets"]["exclusive_included"], [3])
+        health = self.journal_health(4)
+        self.assertEqual(health["status"], "success")
+        self.assertEqual(health, self.journal_health(4))
+        with self.a.connection() as db:
+            self.assertEqual(before, list(db.iterdump()))
+
+    def test_mismatched_hits_and_missing_details_in_both_reports(self):
+        with self.a.connection(write=True) as db:
+            db.execute("UPDATE monitor_run SET matched=1 WHERE id=4")
+        for fault in ("mismatched hits", "missing details"):
+            with self.subTest(fault=fault):
+                if fault == "missing details":
+                    with self.a.connection(write=True) as db:
+                        db.execute("DELETE FROM monitor_run_item WHERE run_id=4")
+                        db.execute("UPDATE monitor_run SET matched=0 WHERE id=4")
+                daily = journal_window_receipt(self.a, NEXT)
+                right = next(s for s in daily["sources"] if s["id"] == "right")
+                self.assertFalse(right["complete"])
+                span = source_yield(self.a, START, AFTER, 1)["sources"]["right"]
+                self.assertEqual((span["status"], span["gaps"]), ("partial", [(NEXT, AFTER)]))
+                self.assertEqual(self.report()["total"]["sets"]["exclusive"], [])
+                health = self.journal_health(4)
+                self.assertEqual((health["status"], health["reason"], health["last_success"]["id"]),
+                                 ("unknown", "window_mismatch", 2))
+                self.assertEqual(self.journal_health(3)["status"], "success")
+
     def test_history_and_conflict(self):
         with self.a.connection(write=True) as db:
             db.execute("DELETE FROM monitor_run_item WHERE run_id=1")
-        sets = self.report()["total"]["sets"]
+        report = self.report()
+        self.assertEqual(report["sources"]["left"]["gaps"], [(START, NEXT)])
+        self.assertEqual(self.journal_health(3)["status"], "success")
+        sets = report["total"]["sets"]
         self.assertEqual(sets["history_unknown"], [1, 2, 3])
         self.assertEqual(sets["overlap"], [2])
         self.assertEqual(sets["unattributed"], [1, 3])

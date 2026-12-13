@@ -186,6 +186,8 @@ python3 -m inbox --db .rr-inbox/trial.sqlite3                # 浏览器查看�
 
 首跑与重跑记录在[试用证据](evidence/trial-2026-12-09.md)，逐组列出采回数、去重候选数和入箱新增数。三篇种子在 [Europe PMC](https://europepmc.org/) 和 [OpenAlex](https://openalex.org/) 的一层查询与 [#14 归档](https://github.com/bioinfo-truth/research-radar/issues/13#issuecomment-7544251458)的来源覆盖对照见同一文件。
 
+维护者可通过[只读运行状态](evidence/issue128-run-status.md)核对各来源的最近尝试、成功回执、排期和快照时效。
+
 ## 校验
 
 ```bash

@@ -1,0 +1,22 @@
+{
+  "source": "synthetic-v1",
+  "basis": "Scripted topic labels and simulated reviews only. Real quality unmeasured.",
+  "window": ["2026-01-01T00:00:00Z", "2026-02-01T00:00:00Z"],
+  "versions": ["query1-rule1", "query2-model2"],
+  "samples": [
+    {"id":"shared","raw":["pmid:101","doi:10.9999/mock"],"at":"2026-01-01T00:00:00Z","summary":"Shared report, fits A only","topics":{"A":"include","B":"exclude:outside scope"}},
+    {"id":"private-a","raw":["pmid:102"],"at":"2026-01-02T00:00:00Z","summary":"A only, missed search","topics":{"A":"include"}},
+    {"id":"private-b","raw":["pmid:103"],"at":"2026-01-03T00:00:00Z","summary":"B only, fetch gap","topics":{"B":"include"}},
+    {"id":"split","raw":["pmid:104","source:openalex:w104"],"at":"2026-01-04T00:00:00Z","summary":"Two paths to one report","topics":{"A":"include"}},
+    {"id":"link","raw":["pmid:105"],"at":"2026-01-05T00:00:00Z","summary":"Missing topic association","topics":{"B":"include"}},
+    {"id":"thin","raw":["pmid:106"],"at":"2026-01-06T00:00:00Z","summary":"Title only","abstract":null,"topics":{"A":"unknown"}},
+    {"id":"pending","raw":["pmid:107"],"at":"2026-01-07T00:00:00Z","summary":"Independent label, queue review pending","topics":{"B":"include"}},
+    {"id":"known","raw":["pmid:108"],"at":"2026-01-08T00:00:00Z","summary":"Already in A before window","topics":{"A":"include"},"history":["A"]},
+    {"id":"end","raw":["pmid:109"],"at":"2026-02-01T00:00:00Z","summary":"Exclusive boundary","topics":{"A":"include"}}
+  ],
+  "excluded": {
+    "tuning":[{"id":"dev","raw":["doi:10.9999/dev"]}],
+    "seed":[{"id":"root","raw":["pmid:201"]}],
+    "regression":[{"id":"prior","raw":["pmid:202"]}]
+  }
+}

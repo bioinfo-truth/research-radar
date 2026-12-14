@@ -28,7 +28,7 @@ PUBMED_URL = "https://pubmed.ncbi.nlm.nih.gov/{}/"
 TASK_STATES = ("queued", "running", "complete", "empty", "incomplete", "truncated", "failed")
 TRACKING_INTERVAL = 24 * 60 * 60
 CLASSIFICATION_RULE_SCHEMA = 17
-SCHEMA_VERSION = 34
+SCHEMA_VERSION = 35
 
 # Compare the exact topic membership, including intervening changes back to
 # the same decision and identity merges that keep the original work id.
@@ -567,6 +567,7 @@ class Store:
                 db.execute(f"""UPDATE work SET first_observation_unknown=1
                                WHERE created_at='' OR {OBSERVATION_FROM_PATHS} IS NULL""")
             additions = {
+                "seed": {"tracking_revision": "INTEGER NOT NULL DEFAULT 0"},
                 "staging": {"doi": "TEXT", "publication_types": "TEXT NOT NULL DEFAULT '[]'"},
                 "topic": {"topic_id": "INTEGER NOT NULL DEFAULT 1 CHECK (topic_id IN (1, 2))"},
                 "work": {"first_topic_run": "INTEGER REFERENCES run",
@@ -819,7 +820,8 @@ class Store:
             topic = self.topic(db)
             version = topic["version"] if topic else None
             seeds = [dict(row, tracking=bool(row["tracking"])) for row in
-                     db.execute("SELECT * FROM seed WHERE version=? ORDER BY id", (version,))]
+                     db.execute("""SELECT id,version,pmid,doi,title,direction,reason,url,tracking,tracking_reason,created_at
+                                   FROM seed WHERE version=? ORDER BY id""", (version,))]
             return {"topic_id": self.topic_id, "version": version, "seeds": seeds}
 
     def _apply_seed_request(self, request_key, expected_version, operation, values, apply):
@@ -891,26 +893,28 @@ class Store:
                 return []
             return db.execute("SELECT * FROM seed WHERE version=? ORDER BY id", (version,)).fetchall()
 
-    def set_tracking(self, seed_id, version, enabled, reason=""):
+    def set_tracking(self, seed_id, version, enabled, reason="", *, expected_revision=None):
         reason = reason.strip()
         with self.connection(write=True) as db:
             topic = self.topic(db)
             if not topic or topic["version"] != version:
                 raise ValueError("主题版本已更新，请重新打开后设置跟踪。")
-            self._update_seed_tracking(db, seed_id, version, enabled, reason)
+            self._update_seed_tracking(db, seed_id, version, enabled, reason, expected_revision)
 
     @staticmethod
-    def _update_seed_tracking(db, seed_id, version, enabled, reason):
+    def _update_seed_tracking(db, seed_id, version, enabled, reason, expected_revision=None):
         seed = db.execute("SELECT * FROM seed WHERE id=? AND version=?", (seed_id, version)).fetchone()
         if seed is None:
             raise ValueError("找不到当前版本中的课题种子。")
+        if expected_revision is not None and seed["tracking_revision"] != expected_revision:
+            raise ValueError("跟踪设置已改变，请刷新后重试。")
         if enabled:
             reason = reason or seed["tracking_reason"]
             if not reason or len(reason.encode()) > 2000:
                 raise ValueError("长期跟踪需要 1 至 2000 字节的跟踪理由。")
         else:
             reason = seed["tracking_reason"]
-        db.execute("UPDATE seed SET tracking=?,tracking_reason=? WHERE id=?",
+        db.execute("UPDATE seed SET tracking=?,tracking_reason=?,tracking_revision=tracking_revision+1 WHERE id=?",
                    (int(enabled), reason, seed_id))
         return seed_id
 

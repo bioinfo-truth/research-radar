@@ -26,6 +26,8 @@ from .pubmed import PubMed
 from .standards_review import review_status, source_id_for_detail
 from .standards_web import DEFAULT_CATALOG, FILTER_STATES, directory_params, standards_page
 from .store import CitationRunUnavailable, Store, TRACKING_INTERVAL
+from .subscriptions import snapshot, update_journal
+from .subscriptions_web import page as subscriptions_page
 from .today_web import page as today_page
 from .triage_model import LocalModel
 from .web import ARRIVALS, FILTERS, Navigation, catalog, catalog_url, inbox_url, page
@@ -41,7 +43,8 @@ THEME = Path(__file__).with_name("theme.js").read_bytes()
 ASSISTANT = Path(__file__).with_name("assistant.js").read_bytes()
 READING = Path(__file__).with_name("reading.js").read_bytes()
 VIEW_KEYS = {"topic", "scope", "filter", "arrival", "type", "tag"}
-READER_PAGES = frozenset(("/", "/assistant", "/assistant.js", "/catalog", "/graph", "/weekly", "/today", "/today.js", "/analysis", "/style.css", "/theme.js", "/reading.js", "/search"))
+READER_PAGES = frozenset(("/", "/assistant", "/assistant.js", "/catalog", "/graph", "/weekly", "/subscriptions", "/today",
+                          "/today.js", "/analysis", "/style.css", "/theme.js", "/reading.js", "/search"))
 RESOURCE_PATH = re.compile(r"/(zotero-item|fulltext)/([1-9][0-9]{0,18})")
 MESSAGES = {"noted": "已添加课题笔记。", "undone": "已撤销筛选决定。",
             "saved": "主题已保存。", "queued": "回溯已排队，请刷新采集记录查看结果。",
@@ -186,6 +189,14 @@ class Handler(BaseHTTPRequestHandler):
         except (IdentityReview, ZoteroError, KeyError, TypeError, ValueError):
             return None
 
+    def subscriptions(self, target, navigation, error=""):
+        worker = self.server.worker
+        model = snapshot(target, interval=worker.interval if worker else 0,
+                         tracking_interval=worker.tracking_interval if worker else 0,
+                         offline=not worker or worker.offline)
+        body = subscriptions_page(model, navigation, csrf=self.server.token, message=error, error=bool(error))
+        self.send_content(body.encode(), "text/html; charset=utf-8", 400 if error else 200)
+
     def do_GET(self):
         if not self.allowed_host():
             return
@@ -202,8 +213,8 @@ class Handler(BaseHTTPRequestHandler):
                 or params.get("topic", [str(scope)]) != [str(scope)]):
             self.unavailable()
             return
-        if standard_route or url.path in ("/assistant", "/graph", "/weekly", "/today", "/analysis", "/recommendations", "/monitoring",
-                                           "/monitoring/journal-window", "/monitoring/zotero"):
+        if standard_route or url.path in ("/assistant", "/graph", "/weekly", "/subscriptions", "/today", "/analysis",
+                                           "/recommendations", "/monitoring", "/monitoring/journal-window", "/monitoring/zotero"):
             topics = params.get("topic", [str(scope or 1)])
             if len(topics) != 1 or topics[0] not in topic_values:
                 self.unavailable()
@@ -215,7 +226,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_error(400)
                 return
             navigation = Navigation.for_store(target, context)
-        if url.path in ("/weekly", "/graph"):
+        if url.path == "/subscriptions":
+            self.subscriptions(target, navigation)
+        elif url.path in ("/weekly", "/graph"):
             try:
                 render = graph_page if url.path == "/graph" else weekly_page
                 body = render(target, navigation, params)
@@ -408,7 +421,10 @@ class Handler(BaseHTTPRequestHandler):
                               "/undo": {"action"}, "/note": {"work", "body"}}
             reading = path in reading_fields
             values = parse_qs(self.rfile.read(size).decode(), max_num_fields=124 if path == "/batch" else 24,
-                              keep_blank_values=reading, errors="strict")
+                              keep_blank_values=reading or path == "/subscriptions/journal", errors="strict")
+            if path in ("/subscriptions/journal", "/topic", "/seed", "/seed-tracking") and any(
+                    len(v) != 1 for k, v in values.items() if k != "tag" or path == "/subscriptions/journal"):
+                raise ValueError
             if reading and (set(values) - VIEW_KEYS - {"csrf", "origin"} - reading_fields[path]
                             or "topic" not in values or any(
                     len(v) != 1 for k, v in values.items()
@@ -425,6 +441,17 @@ class Handler(BaseHTTPRequestHandler):
             return
         if not secrets.compare_digest(data.get("csrf", "").encode(), self.server.token.encode()):
             self.send_error(403)
+            return
+
+        if path == "/subscriptions/journal":
+            try:
+                update_journal(self.server.store, data)
+            except ValueError as error:
+                self.subscriptions(self.server.store, Navigation.for_store(self.server.store), str(error))
+                return
+            self.send_response(303)
+            self.send_header("Location", "/subscriptions")
+            self.end_headers()
             return
 
         view = selected(data.get("filter", "all"))
@@ -492,7 +519,8 @@ class Handler(BaseHTTPRequestHandler):
                 if data["tracking"] not in ("0", "1"):
                     raise ValueError("无效的跟踪设置。")
                 store.set_tracking(int(data["seed_id"]), int(data["version"]),
-                                   data["tracking"] == "1", data.get("tracking_reason", ""))
+                                   data["tracking"] == "1", data.get("tracking_reason", ""),
+                                   expected_revision=int(data["tracking_revision"]))
                 notice = "tracking"
             elif path == "/citations":
                 store.enqueue_citation(expected_version=int(data["version"]))
@@ -555,7 +583,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.render(view, str(error), error=True, history=history, arrival=arrival, topic_id=topic_id,
                             origin=data.get("origin", ""), **classification)
             return
-        if path != "/classification" and not reading:
+        if path not in ("/classification", "/topic", "/seed", "/seed-tracking") and not reading:
             self.server.worker.wake.set()
         location = catalog_url(**classification, notice=notice) if from_catalog else inbox_url(
             view, history=history, notice=notice, arrival=arrival, topic_id=topic_id,

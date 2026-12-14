@@ -38,6 +38,23 @@ BASES = {"pubmed:pubdate": "PubMed 发表日期", "subscription:online": "期刊
          "openalex:publication_date": "OpenAlex 发表日期"}
 
 
+def assistant_panel(topic, week=None, revision=None):
+    fields = dict(topic=topic)
+    if week:
+        fields.update(week=week, revision=revision)
+    hidden = "".join(f'<input type="hidden" name="{k}" value="{v}">' for k, v in fields.items())
+    return f"""<script defer src="/assistant.js"></script>
+    <button type="button" id="ask" hidden>研究助手</button>
+    <dialog id="assistant" aria-labelledby="assistant-title">
+    <header><h2 id="assistant-title">研究助手</h2><button type="button" class="quiet">关闭助手</button></header>
+    <p>课题 #{topic} · 比较当前可读的已收录论文，含历史收录，不限周报窗口或列表筛选。</p>
+    <form autocomplete="off">{hidden}
+    <label>因素<input required name="factor" maxlength="80" placeholder="Light"></label>
+    <label>指标<input required name="metric" maxlength="80" placeholder="yield"></label>
+    <button>比较论文</button></form>
+    <div aria-live="polite" tabindex="-1"></div></dialog>"""
+
+
 def classification_params(literature_type, tags):
     fields = [("type", literature_type)] if literature_type != "all" else []
     return fields + [("tag", tag) for tag in tags]
@@ -1050,7 +1067,7 @@ def page(store, selected, csrf, message="", error=False, interval=0, *, history=
     <header class="topic-heading">
       <div><h1>{name}</h1>{version}</div>
       <button id="search" class="quiet" hidden>搜索与命令　⌘ / Ctrl K</button>
-      {start}{citation}
+      {assistant_panel(store.topic_id)}{start}{citation}
     </header>
     {alert}
     <nav class="scope-nav" aria-label="文献范围">{"".join(scopes)}</nav>

@@ -285,3 +285,13 @@ dialog label, .results a { display: block; }
 .weekly summary { padding-block: 8px; cursor: pointer; }
 .weekly nav { align-items: center; }
 .weekly :focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+
+.graph section { margin-top: 16px; }
+.graph .fan { display: grid; grid-template-columns: 2fr 3fr; align-items: center; margin-top: 18px; }
+.graph .fan strong { background: var(--mint); color: var(--accent); padding: 16px; border-radius: 12px 0 0 12px; }
+.graph .fan > div { border-left: 2px solid var(--accent); }
+.graph .fan > div > div { display: flex; align-items: center; margin-block: 6px; }
+.graph .fan b { color: var(--accent); font-size: 22px; padding-inline: 4px; }
+.graph .fan span { background: var(--soft); border-radius: 8px; padding: 10px; flex: 1; }
+.graph a { display: inline-block; max-width: 100%; padding-block: 4px; }
+.graph label { max-width: 100%; }

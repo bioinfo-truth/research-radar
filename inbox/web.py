@@ -335,6 +335,7 @@ def seed_panel(topic, seeds, token, view_fields):
         items.append(f"""
           <li>
             <a href="{escape(seed["url"])}">{escape(seed["title"])}</a>
+            <a href="/graph?topic={topic["topic_id"]}&amp;seed={seed["id"]}">引文图谱</a>
             <p class="metadata">{escape(identifiers)} · {escape(seed["direction"])}</p>
             <p class="reason">入选理由：{escape(seed["reason"])}</p>
             {tracking}
@@ -708,7 +709,7 @@ def zotero_status(paper, token, view_fields, zotero):
             f'<div class="zotero-actions">{"".join(actions)}</div>')
 
 
-def article(paper, paths, token, view_fields, version, zotero=None, *, standard_url=None):
+def article(paper, paths, token, view_fields, version, zotero=None, *, standard_url=None, topic_id=1):
     work_id = paper["id"]
     identifiers = " · ".join(value for value in (
         f'PMID {escape(paper["pmid"])}' if paper["pmid"] else "",
@@ -745,6 +746,7 @@ def article(paper, paths, token, view_fields, version, zotero=None, *, standard_
             method = "定期跟踪 · " if row["scheduled"] else ""
             trail.append(f'{method}{SOURCES[row["source"]]} · {DIRECTIONS[row["direction"]]} · '
                          f'种子 {escape(str(seed))} · v{row["version"]} · {cited_window(row)} · 轮次 {run_ids}'
+                         + f' · <a href="/graph?topic={topic_id}&amp;seed={row["seed_id"]}">引文图谱</a>'
                          + (f' · {citation_relation_text(row["relation"])}' if row.get("relation") else ""))
     other = ""
     if len(trail) > 1:
@@ -969,7 +971,7 @@ def page(store, selected, csrf, message="", error=False, interval=0, *, history=
     ])
     rows = "".join(article(p, paths.get(p["id"], ()), token, view_fields,
                            topic["version"] if topic else None, zotero,
-                           standard_url=f"{DETAIL_PATH}?{standard_query}") for p in visible)
+                           topic_id=store.topic_id, standard_url=f"{DETAIL_PATH}?{standard_query}") for p in visible)
     if rows:
         inbox = f'<ul class="paper-list">{rows}</ul>'
     else:

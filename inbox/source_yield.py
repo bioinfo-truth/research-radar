@@ -79,14 +79,15 @@ def _journals(db, start, end, profile, *, cutoff=None):
     sources = {}
     gaps = []
     for source in _coverage(db, last, since=start, cutoff=cutoff):
-        attempts = [{k: row[k] for k in ("id", "start", "end", "profile_version", "state",
-                                          "checked", "matched", "stored", "stored_hits")}
+        fields = ("id", "start", "end", "profile_version", "state",
+                  "checked", "matched", "stored", "stored_hits", "unverified")
+        attempts = [{k: row[k] for k in fields if k in row}
                     for row in source["attempts"] if row["profile_version"] == profile]
         history = source["prior_gaps"]
         if not source["complete"]:
             history.append((last, end))
         gaps.extend(history)
-        successes = [a for a in attempts if a["state"] == "succeeded"]
+        successes = [a for a in attempts if a["state"] == "succeeded" and not a.get("unverified")]
         complete = (source["initial_start"] <= start
                     and len(successes) == (utc_day(end) - utc_day(start)).days
                     and not any(b > start for a, b in history))

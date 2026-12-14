@@ -113,7 +113,9 @@ def coverage(db, topic, start, end, reader, cutoff):
     if profile:
         sources, _, _, _, _, unresolved = _journals(db, start, end, profile, cutoff=cutoff)
         for source in sources.values():
-            detail = [f'#{a["id"]} [{a["start"]}, {a["end"]}) · {a["state"]}' for a in source["attempts"]]
+            detail = [f'#{a["id"]} [{a["start"]}, {a["end"]}) · {a["state"]}'
+                      + (" · 完成时间未核实" if a.get("unverified") else "")
+                      for a in source["attempts"]]
             detail += [f"漏窗 [{a}, {b})" for a, b in source["gaps"]]
             result.append([f'{source["name"]} · M9 v{profile} · {STATUS[source["status"]]}', detail])
         if unresolved:

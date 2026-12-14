@@ -8,7 +8,11 @@ from .monitor_schema import RECEIPT_IDENTITY_COMPATIBLE, RECEIPT_RECOMMENDATION
 from .monitor_sources import utc_day
 
 
-JOURNAL_RECEIPTS = """SELECT r.*, count(ri.item_id) AS stored,
+# Weekly snapshots require a full UTC completion timestamp for both
+# coverage and hits. Undated successes can only establish an attempt.
+FINISHED = "CASE WHEN length(r.finished_at)>=19 THEN datetime(r.finished_at) END"
+
+JOURNAL_RECEIPTS = f"""SELECT r.*, {FINISHED} AS completed, count(ri.item_id) AS stored,
             count(CASE WHEN ri.reason!='' AND ri.exclusion_reason='' THEN 1 END) AS stored_hits
         FROM monitor_source source JOIN monitor_run r ON r.source_id=source.id
         LEFT JOIN monitor_run_item ri ON ri.run_id=r.id
@@ -28,11 +32,15 @@ def _coverage(db, day, *, since=None, cutoff=None):
     for row in db.execute(f"""{JOURNAL_RECEIPTS}
           AND (r.start BETWEEN ? AND ? OR (r.start<? AND r.state='succeeded'))
           AND r.end=date(r.start,'+1 day')
-          AND (? IS NULL OR datetime(coalesce(r.finished_at,r.started_at)) < ?)
+          AND (? IS NULL OR coalesce({FINISHED},datetime(r.started_at)) < ?)
         GROUP BY r.id ORDER BY r.start,r.id""", (since, day, since, cutoff, cutoff)):
+        attempt = dict(row)
+        completed = attempt.pop("completed")
+        if cutoff is not None and not completed:
+            attempt["unverified"] = True
         if row["start"] >= since:
-            sources[row["source_id"]]["attempts"].append(dict(row))
-        if row["state"] == "succeeded":
+            sources[row["source_id"]]["attempts"].append(attempt)
+        if row["state"] == "succeeded" and not attempt.get("unverified"):
             archived[row["source_id"]].append(row)
 
     for source_id, source in sources.items():
@@ -72,7 +80,7 @@ def _hits(db, day, *, cutoff=None):
         {RECEIPT_RECOMMENDATION}
         WHERE source.kind='journal' AND r.state='succeeded' AND r.start BETWEEN source.initial_start AND ?
           AND r.end=date(r.start,'+1 day') AND ri.reason!='' AND ri.exclusion_reason=''
-          AND (? IS NULL OR datetime(r.finished_at) < ?)
+          AND (? IS NULL OR {FINISHED} < ?)
         ORDER BY r.start,r.source_id,r.id,i.id""", (day, cutoff, cutoff))
 
 

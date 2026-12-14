@@ -11,11 +11,12 @@ from unittest.mock import patch
 
 from .analysis import canonical, digest
 from .monitor import Monitor
+from .monitor_windows import _coverage, _hits
 from .store import SCHEMA, SCHEMA_VERSION, Store
 from .test_citations import record
 from .test_read_scope import publish_fixture
 from .test_standard_review import SOURCE_ID, replay_sequence
-from .test_today import fixture
+from .test_today import fixture, journal_record
 from .today import DAY, snapshot
 from .web import Navigation
 from .weekly import freeze, generate, history, monday
@@ -110,6 +111,61 @@ class WeeklyTest(unittest.TestCase):
         self.assertFalse(history(self.reader, self.week)[1])
         with self.assertRaises(ValueError):
             page(self.reader, nav, {"revision": ["1"]})
+
+    def test_journal_zero_needs_verified_completion(self):
+        self.check_journal_week(False)
+
+    def test_journal_hit_needs_verified_completion(self):
+        self.check_journal_week(True)
+
+    def check_journal_week(self, hit):
+        week = self.week - 7 * DAY
+        last = self.week - DAY
+        monitor = Monitor(self.store)
+        monitor.save_source(id="extra", name="Extra Journal", kind="journal", locator="2345-6789",
+                            start=str(week), expected_revision=0)
+        for n in range(1, 8):
+            end = week + n * DAY
+            items = [journal_record(pmid="900000003")] if n == 7 and hit else []
+            run = monitor.run_source("extra", until=str(end), today=end, fetch=lambda *_: items)
+            self.assertEqual(run["state"], "succeeded")
+        with self.store.connection(write=True) as db:
+            db.execute("UPDATE run SET finished_at=?", (f"{week} 02:00:00",))
+            db.execute("""UPDATE monitor_run SET started_at=start||' 00:01:00',
+                          finished_at=start||' 01:00:00' WHERE source_id='extra'""")
+            rid = db.execute("SELECT max(id) FROM monitor_run WHERE source_id='extra'").fetchone()[0]
+            now = datetime.fromisoformat(f"{self.week}T12:00:00+00:00")
+            for stamp in (None, "unknown", str(last), f"{self.week} 12:00:01"):
+                db.execute("UPDATE monitor_run SET finished_at=? WHERE id=?", (stamp, rid))
+                report = freeze(db, self.store, self.store.topic(db), week, now)
+                title, lines = next(c for c in report["coverage"] if "Extra Journal" in c[0])
+                self.assertIn("部分成功或漏窗", title)
+                self.assertIn(f"漏窗 [{last}, {self.week})", lines)
+                self.assertEqual(sum("未核实" in line for line in lines), int(stamp != f"{self.week} 12:00:01"))
+                self.assertFalse(any(p.get("source") == "Extra Journal"
+                                     for p in report["papers"][str(self.shared)]["paths"]))
+                # M9 without a snapshot cutoff retains its original window semantics.
+                self.assertTrue(next(s["complete"] for s in _coverage(db, str(last)) if s["id"] == "extra"))
+                self.assertEqual(sum(r["run_id"] == rid for r in _hits(db, str(last))), int(hit))
+            db.execute("UPDATE monitor_run SET finished_at=NULL WHERE id=?", (rid,))
+        params = {"week": [str(week)], "work": [str(self.shared)]}
+        nav = Navigation.for_store(self.store)
+        original = generate(self.store, week)
+        self.assertEqual(generate(self.store, week), original)
+        old = history(self.store, week)[1][0]
+        self.assertIn("完成时间未核实", page(self.store, nav, params))
+        with self.store.connection(write=True) as db:
+            db.execute("UPDATE monitor_run SET finished_at=? WHERE id=?", (f"{last} 01:00:00", rid))
+        corrected = generate(self.store, week)
+        self.assertEqual(generate(self.store, week), corrected)
+        self.assertEqual(corrected[1], original[1])
+        before, after = history(self.store, week)[1]
+        self.assertEqual(before, old)
+        self.assertIn("完成时间未核实", page(self.store, nav, dict(params, revision=["1"])))
+        html = page(self.store, nav, params)
+        self.assertIn("Extra Journal · M9 v1 · " + ("覆盖完整" if hit else "已核实零命中"), html)
+        self.assertEqual(html.count("Extra Journal v1 · 窗口"), int(hit))
+        self.assertNotIn("Extra Journal", page(self.reader, Navigation.for_store(self.reader), params))
 
     def test_running_standard_belongs_only_to_started_week_after_cutoff(self):
         past = self.week - 14 * DAY

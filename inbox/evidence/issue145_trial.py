@@ -19,6 +19,7 @@ from inbox.test_inbox import Provider
 from inbox.web import hidden
 from inbox.worker import collect, collect_citations
 
+HISTORY = Path(__file__).with_name("issue145_history.js").read_bytes()
 QUERIES = ("fixture", "fixture AND comparison", "fixture OR review")
 CENTER = "/subscriptions"
 JOURNAL = CENTER + "/journal"
@@ -112,8 +113,8 @@ def change(store, path, form):
         raise ValueError("请使用页面提供的合成选项。")
 
 
-def restricted_snapshot(store):
-    model = snapshot(store)
+def restricted_snapshot(server):
+    model = snapshot(server.store)
     # Both aggregate and per-row sources must stay inside this snapshot.
     links = {}
     details = {}
@@ -124,7 +125,7 @@ def restricted_snapshot(store):
             receipt = row[key]
             if not receipt:
                 continue
-            url = f'/receipt/{row["kind"]}/{row["id"]}/{receipt["id"]}'
+            url = f'/receipt/{server.generation}/{row["kind"]}/{row["id"]}/{receipt["id"]}'
             links[receipt["url"]] = url
             receipt["url"] = url
             details[url] = (row, receipt, key == "last_success")
@@ -138,6 +139,18 @@ def restricted_snapshot(store):
 class SubscriptionTrial(TrialHandler):
     # Reuse exact Host and referrer policy, never dispatch to inbox routes.
     def html(self, body, status=200):
+        # Only known GET routes or the center can be retry destinations.
+        target = self.path if self.command == "GET" and status == 200 else CENTER
+        guard = f"""<script defer src="/trial-history.js"></script>
+<p class="notice" role="status" id="trial-retry"><span>正在加载试用页面，请启用 JavaScript。</span>
+<a href="{target}">重试</a> · <a href="/subscriptions">订阅中心首页</a></p>
+<div id="trial-content"></div><template id="trial-snapshot">"""
+        start, main, rest = body.partition("<main ")
+        content, end, tail = rest.partition("</main>")
+        if not main or not end:
+            self.send_error(500)
+            return
+        body = start + guard + main + content + end + "</template>" + tail
         Handler.send_content(self, body.encode(), "text/html; charset=utf-8", status)
 
     def permitted(self):
@@ -155,6 +168,8 @@ class SubscriptionTrial(TrialHandler):
             return
         if self.path == "/style.css":
             self.send_content(CSS, "text/css")
+        elif self.path == "/trial-history.js":
+            self.send_content(HISTORY, "text/javascript")
         elif self.path == "/theme.js":
             self.send_content(THEME, "text/javascript")
         elif self.path == "/":
@@ -164,7 +179,7 @@ class SubscriptionTrial(TrialHandler):
         elif self.path in ("/settings/1", "/settings/2"):
             self.html(settings(self.server.store.for_topic(int(self.path[-1])), self.server.token))
         elif self.path == CENTER or self.path.startswith("/receipt/"):
-            model, details = restricted_snapshot(self.server.store)
+            model, details = restricted_snapshot(self.server)
             if self.path == CENTER:
                 self.html(page(model, TrialNavigation, csrf=self.server.token))
             elif self.path in details:
@@ -174,7 +189,7 @@ class SubscriptionTrial(TrialHandler):
 {_receipt(dict(receipt, url=None))}<br>{results}</section>
 <a href="/subscriptions">返回订阅中心</a>"""))
             else:
-                self.send_error(404)
+                self.html(document("回执已失效", '<a href="/subscriptions">返回订阅中心</a>'), 404)
         else:
             self.send_error(404)
 
@@ -211,7 +226,7 @@ class SubscriptionTrial(TrialHandler):
         try:
             change(self.server.store, self.path, form)
         except ValueError as error:
-            model, _ = restricted_snapshot(self.server.store)
+            model, _ = restricted_snapshot(self.server)
             self.html(page(model, TrialNavigation, csrf=self.server.token, message=str(error), error=True), 400)
             return
         self.send_response(303)
@@ -225,6 +240,8 @@ def trial(port=0):
         with ThreadingHTTPServer(("127.0.0.1", port), SubscriptionTrial) as server:
             server.daemon_threads = False
             server.authority = f"127.0.0.1:{server.server_port}"
+            # Public namespace prevents reused SQLite IDs reviving links after reset.
+            server.generation = secrets.token_hex(12)
             server.token = secrets.token_urlsafe(32)
             server.store = fixture(Path(tmp) / "trial.sqlite3")
             yield server

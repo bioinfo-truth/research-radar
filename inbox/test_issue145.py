@@ -36,13 +36,17 @@ class SubscriptionTrialTest(unittest.TestCase):
         with patch("socket.socket.connect", side_effect=AssertionError("outbound connection")):
             with trial() as old:
                 path = old.store.path
+                old_receipt = next(iter(restricted_snapshot(old)[1]))
                 old.store.set_tracking(1, 1, False)
         self.assertFalse(path.parent.exists())
         server = self.start()
         self.assertEqual(server.server_address[0], "127.0.0.1")
         self.assertNotEqual(server.token, old.token)
         before = dump(server)
-        model, details = restricted_snapshot(server.store)
+        self.assertEqual(request(server, old_receipt)[0], 404)
+        self.assertEqual(request(server, "/trial-history.js")[0], 200)
+        self.assertEqual(request(server, "/trial-history.js", Host="invalid.example")[0], 403)
+        model, details = restricted_snapshot(server)
         self.assertEqual(model["new_count"], 3)
         self.assertEqual([len(item["sources"]) for item in model["items"]], [1, 2, 1])
         first, seed, second = model["rows"]
@@ -57,6 +61,9 @@ class SubscriptionTrialTest(unittest.TestCase):
             code, body = request(server, url)
             self.assertEqual(code, 200)
             self.assertIn("离线合成试用".encode(), body)
+            self.assertIn(b'<script defer src="/trial-history.js">', body)
+            self.assertIn(b'<template id="trial-snapshot"><main ', body)
+            self.assertIn(b'</main></template>', body)
             self.assertNotIn(b"/monitoring", body)
             self.assertNotIn(b"/?topic", body)
         self.assertEqual(before, dump(server))

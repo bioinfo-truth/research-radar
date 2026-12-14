@@ -34,11 +34,14 @@ python3 -m inbox.evidence.issue145_trial
 
 按 Ctrl+C 停用并清除临时库。重启同一命令即可重置，重新打开新首页，旧表单令牌失效。回退时停止该独立进程，继续使用原阅读试用即可，无需迁移或恢复数据库。异常强停后销毁本次隔离环境。本阶段不提供远端访问。
 
-在同样隔离的环境复测，浏览器脚本另需安装 Playwright 并将 `CHROMIUM` 指向本机 Chromium 可执行文件。
+试用需要 JavaScript。离开时清除页面明细和表单，前进或后退恢复时重新读取当前临时库。重读失败可点「重试」或回订阅中心。失效的回执请从当前列表重新选择。重启后，即使端口相同，旧回执链接也不再可用。
+
+在同样隔离的环境复测，浏览器脚本另需安装 Playwright 并将 `CHROMIUM` 指向本机完整版 Chrome for Testing（已测 151，Playwright 1.66）。历史回归不拦截请求，分别启用和禁用前进后退缓存，检查实际的 `pageshow.persisted`、恢复瞬间的页面内容以及后续读取。
 
 ```sh
 python3 -m unittest -v inbox.test_issue145 inbox.test_issue139 inbox.test_subscriptions
 python3 -m inbox.evidence.issue145_browser
+python3 -m inbox.evidence.issue145_history
 ```
 
 ### 课题周报

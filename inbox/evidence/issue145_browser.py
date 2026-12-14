@@ -48,6 +48,7 @@ def exercise(browser, width, scheme):
             "form => Object.fromEntries(new FormData(form))")
         page.get_by_label("合成检索式").select_option(index=1)
         page.get_by_text("保存检索").click()
+        expect(page.get_by_text("管理跟踪")).to_be_visible()
         page.reload()
         for path, code in (("/query/1", 400), ("/topic", 403)):
             assert page.evaluate("""async ([path, data]) => (await fetch(path, {
@@ -57,6 +58,7 @@ def exercise(browser, width, scheme):
             seed.get_by_text("管理跟踪").click()
             expect(page.get_by_label("合成检索式")).to_have_value("fixture AND comparison")
             page.get_by_text(button).click()
+            expect(seed).to_contain_text(state)
             page.reload()
             expect(seed).to_contain_text(state)
 
@@ -80,6 +82,7 @@ def exercise(browser, width, scheme):
         expect(page.get_by_role("article", name="第二本期刊")).to_have_count(1)
         for action, state in (("暂停", "已暂停"), ("恢复", "已开启")):
             journal.get_by_role("button", name=action + " 演练期刊").click()
+            expect(journal).to_contain_text(state)
             page.reload()
             expect(journal).to_contain_text(state)
             expect(page.locator("#theme")).to_have_value(scheme)

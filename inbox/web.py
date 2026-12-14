@@ -97,6 +97,7 @@ class Navigation:
         links = [("收件箱", home)]
         if not self.read_only:
             links.append(("相关推荐", self.link("/recommendations")))
+        links.append(("订阅中心", self.link("/subscriptions")))
         links.append(("标准", self.link(STANDARDS_PATH)))
         if self.configured:
             links.append(("今日发现", self.link("/today")))
@@ -329,7 +330,8 @@ def seed_panel(topic, seeds, token, view_fields):
             f'PMID {seed["pmid"]}' if seed["pmid"] else "",
             f'DOI {seed["doi"]}' if seed["doi"] else "") if value)
         tracking_fields = ((token or "") + view_fields + hidden("seed_id", seed["id"])
-                           + hidden("version", seed["version"]))
+                           + hidden("version", seed["version"])
+                           + hidden("tracking_revision", seed["tracking_revision"]))
         if token is None:
             tracking = (f'<p class="tracking">长期跟踪：{escape(seed["tracking_reason"])}</p>'
                         if seed["tracking"] else "")

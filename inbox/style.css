@@ -310,3 +310,19 @@ dialog label, .results a { display: block; }
 #assistant div { scroll-margin-top: 80px; }
 :is(#assistant, .answer) section { margin-top: 12px; padding: 12px; background: var(--soft); border-radius: 8px; }
 :is(#assistant, .answer) blockquote { margin: 12px 0; padding: 12px; white-space: pre-wrap; border-left: 3px solid var(--accent); background: var(--mint); }
+
+.subscriptions article { padding-top: 14px; margin-top: 14px; border-top: 1px solid var(--line); }
+.subscriptions h3 { font-size: 16px; }
+.subscriptions dl, .subscriptions details form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: 12px;
+}
+.subscriptions dl { background: var(--soft); padding: 12px; border-radius: 8px; font-size: 14px; }
+.subscriptions dt { color: var(--muted); font-size: 13px; }
+.subscriptions dd { margin: 2px 0 0; font-variant-numeric: tabular-nums; }
+.subscriptions details { font-size: 14px; color: var(--ink); }
+.subscriptions summary { color: var(--accent); font-weight: 600; padding-block: 8px; }
+.subscriptions details form { margin-top: 12px; align-items: end; }
+.subscriptions :is(button, input) { min-height: 44px; font-size: 16px; }
+.subscriptions ol { padding-inline-start: 1.6em; }

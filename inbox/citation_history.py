@@ -18,7 +18,7 @@ def seed_direction(row):
 
 
 class CitationHistory:
-    def __init__(self, db, topic_id, *, read_only=False):
+    def __init__(self, db, topic_id, *, read_only=False, cutoff=None):
         self.tasks = {}
         self.first_complete = {}
         self.uncertain = set()
@@ -37,9 +37,13 @@ class CitationHistory:
                WHERE topic.topic_id=? ORDER BY task.run_id,task.seed_id,task.source,task.direction""",
             (topic_id,),
         )
+        excluded = set()
         legacy_runs = {}
         for row in tasks:
             task = dict(row)
+            if cutoff and task["observed"] and task["observed"] >= cutoff:
+                excluded.add(task_key(task))
+                continue
             order = None
             if task["observed"]:
                 order = ((0, task["observed"]) if task["finished_order"] is None
@@ -72,6 +76,8 @@ class CitationHistory:
             (topic_id,),
         ):
             key = task_key(row)
+            if key in excluded:
+                continue
             self.path_counts[key] += 1
             scope = seed_direction(row)
             if key not in self.tasks or self.tasks[key]["state"] not in FINISHED_TASKS:

@@ -21,15 +21,18 @@ def _status(attempts, complete, hits):
     return "partial"
 
 
-def _topic_windows(db, topic, start, end):
+def _topic_windows(db, topic, start, end, *, cutoff=None):
     # A rolling search can prove absence over a subwindow, but cannot
     # date an individual match inside it. Keep those matches separate.
     paths = defaultdict(list)
     attempts = []
     cursor = start
-    for run in db.execute("""SELECT r.* FROM run r JOIN topic USING(version)
-            WHERE topic_id=? AND r.start<? AND r.end>? ORDER BY r.start,r.id""",
-                          (topic["topic_id"], end, start)):
+    for run in db.execute("""SELECT r.*,
+                   CASE WHEN length(r.finished_at)>=19 THEN datetime(r.finished_at) END AS completed
+            FROM run r JOIN topic USING(version)
+            WHERE topic_id=? AND r.start<? AND r.end>?
+              AND (? IS NULL OR coalesce(datetime(r.finished_at),datetime(r.created_at),'') < ?)
+            ORDER BY r.start,r.id""", (topic["topic_id"], end, start, cutoff, cutoff)):
         receipt = {k: run[k] for k in ("id", "version", "kind", "start", "end", "state")}
         attempts.append(receipt)
         papers = dict(db.execute("""SELECT d.work_id,i.value FROM discovery d
@@ -41,7 +44,7 @@ def _topic_windows(db, topic, start, end):
             ids = None
         valid = (run["state"] == "complete" and isinstance(ids, list) and len(ids) == len(papers)
                  and all(isinstance(i, str) and i.isdigit() for i in ids)
-                 and set(ids) == set(papers.values()) and bool(run["finished_at"])
+                 and set(ids) == set(papers.values()) and run["completed"] is not None
                  and run["next_offset"] == len(ids))
         contained = start <= run["start"] and run["end"] <= end
         # A snapshot can survive a failed fetch or a lost discovery row.
@@ -71,19 +74,20 @@ def _topic_windows(db, topic, start, end):
                 status=_status(attempts, complete, hits)), paths
 
 
-def _journals(db, start, end, profile):
+def _journals(db, start, end, profile, *, cutoff=None):
     last = str(utc_day(end) - DAY)
     sources = {}
     gaps = []
-    for source in _coverage(db, last, since=start):
-        attempts = [{k: row[k] for k in ("id", "start", "end", "profile_version", "state",
-                                          "checked", "matched", "stored", "stored_hits")}
+    for source in _coverage(db, last, since=start, cutoff=cutoff):
+        fields = ("id", "start", "end", "profile_version", "state",
+                  "checked", "matched", "stored", "stored_hits", "unverified")
+        attempts = [{k: row[k] for k in fields if k in row}
                     for row in source["attempts"] if row["profile_version"] == profile]
         history = source["prior_gaps"]
         if not source["complete"]:
             history.append((last, end))
         gaps.extend(history)
-        successes = [a for a in attempts if a["state"] == "succeeded"]
+        successes = [a for a in attempts if a["state"] == "succeeded" and not a.get("unverified")]
         complete = (source["initial_start"] <= start
                     and len(successes) == (utc_day(end) - utc_day(start)).days
                     and not any(b > start for a, b in history))
@@ -93,7 +97,7 @@ def _journals(db, start, end, profile):
     unresolved = []
     earliest = {}
     unknown = []
-    for row in _hits(db, last):
+    for row in _hits(db, last, cutoff=cutoff):
         work = row["work_id"]
         hit = {k: row[k] for k in ("source_id", "start", "run_id", "item_id", "profile_version")}
         if work is None:

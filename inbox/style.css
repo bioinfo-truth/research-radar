@@ -277,3 +277,11 @@ dialog label, .results a { display: block; }
   .today .panels, .today #results { grid-template-columns: minmax(0, 1fr); }
   .today .radar { float: none; display: block; width: 200px; max-width: 100%; margin: auto; }
 }
+
+.weekly { overflow-wrap: anywhere; }
+.weekly select { max-width: 100%; }
+.weekly label { min-width: 0; }
+.weekly > h2, .weekly h3 { margin-top: 18px; }
+.weekly summary { padding-block: 8px; cursor: pointer; }
+.weekly nav { align-items: center; }
+.weekly :focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }

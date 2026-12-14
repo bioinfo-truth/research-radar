@@ -83,6 +83,7 @@ class Navigation:
         links.append(("标准", self.link(STANDARDS_PATH)))
         if self.configured:
             links.append(("今日发现", self.link("/today")))
+            links.append(("课题周报", self.link("/weekly")))
             links.append(("分析", self.link("/analysis")))
         if not self.read_only:
             links.append(("监测与配置", self.link("/monitoring")))

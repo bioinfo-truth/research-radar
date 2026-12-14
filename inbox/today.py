@@ -10,6 +10,20 @@ from .store import TOPIC_EVENT_SQL, topic_ids
 DAY = timedelta(days=1)
 
 
+def topic_entries(db, store, topic_id):
+    for row in db.execute(f"""
+            WITH intake AS ({store._observations})
+            SELECT tw.work_id, w.title, w.date, w.date_basis, w.identity, tw.decision, tw.reading_conflict,
+                   tw.observation_unknown, intake.observed
+            FROM {store._memberships} tw JOIN work w ON w.id=tw.work_id
+            LEFT JOIN intake USING(topic_id,work_id) WHERE tw.topic_id=?
+            ORDER BY tw.work_id""", (topic_id,)):
+        item = dict(row)
+        if not store.read_only and row["observation_unknown"]:
+            item["observed"] = None
+        yield item
+
+
 def snapshot(store, day, *, combined=False, tracking=False):
     if combined and store.read_only:
         raise PermissionError
@@ -29,17 +43,8 @@ def snapshot(store, day, *, combined=False, tracking=False):
         rows = defaultdict(dict)
         paths = defaultdict(list)
         for t in scope:
-            for row in db.execute(f"""
-                    WITH intake AS ({store._observations})
-                    SELECT tw.work_id, w.title, w.date, tw.decision, tw.reading_conflict,
-                           tw.observation_unknown, intake.observed
-                    FROM {store._memberships} tw JOIN work w ON w.id=tw.work_id
-                    LEFT JOIN intake USING(topic_id,work_id) WHERE tw.topic_id=?
-                    ORDER BY tw.work_id""", (t,)):
-                item = dict(row)
-                if not store.read_only and row["observation_unknown"]:
-                    item["observed"] = None
-                rows[row["work_id"]][t] = item
+            for item in topic_entries(db, store, t):
+                rows[item["work_id"]][t] = item
             events = TOPIC_EVENT_SQL.format(paths=store._citation_paths)
             for e in db.execute(f"SELECT * FROM ({events}) WHERE topic_id=? ORDER BY observed,run_id", (t,)):
                 if t not in rows.get(e["work_id"], {}):

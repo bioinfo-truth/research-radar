@@ -61,16 +61,15 @@ def inspect_work(work, notes, claims, terms):
     sources = [dict(level="题名原文", text=title, location="题名"), *notes]
     excerpts = []
     for source in sources:
-        for match in re.finditer(r"[^。！？!?\n]+(?:[。！？!?]|$|(?=\n))", source["text"]):
-            quote = match.group()
-            for sentence in re.finditer(r".+?(?:\.(?=\s|$)|$)", quote):
-                raw = sentence.group()
-                phrase = normalized(raw).rstrip(".。")
-                if not all(term in phrase for term in terms):
-                    continue
-                start = match.start() + sentence.start()
-                excerpts.append(dict(source, start=start, end=start + len(raw), quote=raw,
-                                     direction=claims.get(phrase)))
+        # A line wrap may separate a qualifier from its claim. Split only at
+        # punctuation, using the original text for both the quote and its span.
+        for sentence in re.finditer(r".*?(?:[。！？!?]|\.(?=\s|\Z)|\Z)", source["text"], re.DOTALL):
+            raw = sentence.group()
+            phrase = normalized(raw).rstrip(".。")
+            if not all(term in phrase for term in terms):
+                continue
+            excerpts.append(dict(source, start=sentence.start(), end=sentence.end(), quote=raw,
+                                 direction=claims.get(phrase)))
     if not excerpts:
         return None
     date = work["date"] or ""
@@ -118,7 +117,7 @@ class Comparisons:
 
     def run(self, store, library, terms, expected=None, timeout=1.0):
         document, notes = inputs(store, library)
-        key = digest(["comparison-v1", store.read_only, document, notes, terms])
+        key = digest(["comparison-v2", store.read_only, document, notes, terms])
         if expected is not None and expected != key:
             raise LookupError
         with self.lock:

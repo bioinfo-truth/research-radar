@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 from threading import Event
 import unittest
 from unittest.mock import patch
+from urllib.parse import urlencode
 
 from .__main__ import InboxServer
 from .comparison import Comparisons, inspect_work, question
@@ -149,3 +150,39 @@ class ComparisonTest(unittest.TestCase):
 
         with patch("inbox.comparison.inspect_work", revoke), self.assertRaises(LookupError):
             self.jobs.run(self.a, None, terms)
+
+    def test_wrapped_qualifiers_in_read_only_evidence(self):
+        reader = Store(self.path, read_only=True).for_topic(1)
+        server = InboxServer(0, reader, None, read_only_topic=1)
+        self.addCleanup(run_server(server))
+        with self.a.connection(write=True) as db:
+            db.execute("UPDATE work SET title='Synthetic paper'")
+        for factor, metric, prefix, space, claim in (
+            ("光照", "产量", "目前没有证据表明", "", "光照提高产量。"),
+            ("light", "yield", "There is no evidence that", " ", "light increases yield."),
+        ):
+            self.a.add_note(self.shared, "摘要摘录｜第1句｜" + claim)
+            terms = question(factor, metric)
+            path = "/analysis?" + urlencode(dict(topic=1, factor=factor, metric=metric))
+            for separator in (space, "\n", "\r\n"):
+                with self.subTest(factor=factor, separator=separator):
+                    quote = prefix + separator + claim
+                    text = "背景。" + quote + " End."
+                    self.a.add_note(self.private, "全文摘录｜第5页｜" + text)
+                    result = self.jobs.run(reader, None, terms)[2]
+                    self.assertEqual(result["verdict"], "证据不足")
+                    self.assertEqual(result["references"], {"提高": [self.shared]})
+                    rows = {row["work_id"]: row["excerpts"] for row in result["timeline"]}
+                    self.assertEqual(rows[self.shared][0]["direction"], "提高")
+                    part = rows[self.private][-1]
+                    self.assertIsNone(part["direction"])
+                    self.assertEqual(part["quote"], quote)
+                    self.assertEqual(text[part["start"]:part["end"]], quote)
+                    with closing(HTTPConnection("127.0.0.1", server.server_port, timeout=5)) as client:
+                        client.request("GET", path)
+                        response = client.getresponse()
+                        self.assertEqual(response.status, 200)
+                        body = response.read().decode()
+                    self.assertIn("证据不足", body)
+                    self.assertIn(f"<blockquote>{quote}</blockquote>", body)
+                    self.assertEqual(re.findall(r'#proof-(\d+)"', body), [str(self.shared)])

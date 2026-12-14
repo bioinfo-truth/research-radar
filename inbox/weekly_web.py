@@ -6,6 +6,7 @@ from urllib.parse import urlencode
 from .analysis import canonical
 from .today_web import CHANNELS, DECISIONS, STATUS
 from .triage import TIERS
+from .web import assistant_panel
 from .weekly import DAY, history, monday
 
 KINDS = {"baseline": "基线", "later": "新增引用", "unknown": "证据不足"}
@@ -167,7 +168,7 @@ def page(store, navigation, params):
             active = ""
             if str(report["revision"]) == selected:
                 active = ' aria-current="page"'
-                body = render(report, reports[index-1] if index else None, link, work)
+                body = assistant_panel(store.topic_id, week, report["revision"]) + render(report, reports[index-1] if index else None, link, work)
             links.append(f'<a href="{link(revision=report["revision"])}"{active}>v{report["revision"]}</a>')
         if body is None:
             raise ValueError

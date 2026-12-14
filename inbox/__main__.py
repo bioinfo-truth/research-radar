@@ -14,6 +14,7 @@ from pathlib import Path
 from threading import Thread
 from urllib.parse import parse_qs, urlencode, urlsplit
 
+from .assistant import Questions
 from .analysis_web import analysis_page
 from .comparison import Comparisons
 from .classification import TYPES, validate_tags
@@ -37,9 +38,10 @@ from .zotero_api import ZoteroError, ZoteroRetryableError
 CSS = Path(__file__).with_name("style.css").read_bytes()
 TODAY_SCRIPT = Path(__file__).with_name("today.js").read_bytes()
 THEME = Path(__file__).with_name("theme.js").read_bytes()
+ASSISTANT = Path(__file__).with_name("assistant.js").read_bytes()
 READING = Path(__file__).with_name("reading.js").read_bytes()
 VIEW_KEYS = {"topic", "scope", "filter", "arrival", "type", "tag"}
-READER_PAGES = frozenset(("/", "/catalog", "/graph", "/weekly", "/today", "/today.js", "/analysis", "/style.css", "/theme.js", "/reading.js", "/search"))
+READER_PAGES = frozenset(("/", "/assistant", "/assistant.js", "/catalog", "/graph", "/weekly", "/today", "/today.js", "/analysis", "/style.css", "/theme.js", "/reading.js", "/search"))
 RESOURCE_PATH = re.compile(r"/(zotero-item|fulltext)/([1-9][0-9]{0,18})")
 MESSAGES = {"noted": "已添加课题笔记。", "undone": "已撤销筛选决定。",
             "saved": "主题已保存。", "queued": "回溯已排队，请刷新采集记录查看结果。",
@@ -89,6 +91,7 @@ class InboxServer(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", port), Handler)
         self.hosts = {f"{host}:{self.server_port}" for host in ("127.0.0.1", "localhost")}
         self.comparisons = Comparisons()
+        self.questions = Questions()
         self.store = store
         self.worker = worker
         self.zotero = zotero
@@ -100,8 +103,9 @@ class InboxServer(ThreadingHTTPServer):
 class Handler(BaseHTTPRequestHandler):
     def log_request(self, code="-", size="-"):
         # Evidence questions and replay identifiers do not belong in access logs.
-        if getattr(self, "path", "").partition("?")[0] == "/analysis":
-            self.log_message('"%s /analysis" %s %s', self.command, code, size)
+        route = getattr(self, "path", "").partition("?")[0]
+        if route in ("/analysis", "/assistant"):
+            self.log_message('"%s %s" %s %s', self.command, route, code, size)
         else:
             super().log_request(code, size)
 
@@ -187,7 +191,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         url = urlsplit(self.path)
         scope = self.server.read_only_topic
-        params = parse_qs(url.query, keep_blank_values=scope is not None or url.path == "/analysis")
+        params = parse_qs(url.query, keep_blank_values=scope is not None or url.path in ("/analysis", "/assistant"))
         resource = RESOURCE_PATH.fullmatch(url.path)
         standard_route = url.path in self.server.standards_catalog.paths
         if standard_route:
@@ -198,7 +202,7 @@ class Handler(BaseHTTPRequestHandler):
                 or params.get("topic", [str(scope)]) != [str(scope)]):
             self.unavailable()
             return
-        if standard_route or url.path in ("/graph", "/weekly", "/today", "/analysis", "/recommendations", "/monitoring",
+        if standard_route or url.path in ("/assistant", "/graph", "/weekly", "/today", "/analysis", "/recommendations", "/monitoring",
                                            "/monitoring/journal-window", "/monitoring/zotero"):
             topics = params.get("topic", [str(scope or 1)])
             if len(topics) != 1 or topics[0] not in topic_values:
@@ -244,6 +248,16 @@ class Handler(BaseHTTPRequestHandler):
             self.send_content(THEME, "text/javascript; charset=utf-8")
         elif url.path == "/style.css":
             self.send_content(CSS, "text/css; charset=utf-8")
+        elif url.path == "/assistant.js":
+            self.send_content(ASSISTANT, "text/javascript; charset=utf-8")
+        elif url.path == "/assistant":
+            try:
+                library = self.server.zotero.library if self.server.zotero else None
+                body = self.server.questions.page(target, library, params, self.server.comparisons)
+            except (LookupError, ValueError, OverflowError, PermissionError):
+                self.unavailable()
+                return
+            self.send_content(body.encode(), "text/html; charset=utf-8")
         elif url.path == "/analysis":
             if set(params) - VIEW_KEYS - {"factor", "metric", "result"}:
                 self.unavailable()

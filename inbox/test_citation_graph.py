@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
+from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import ProxyHandler, build_opener
@@ -82,6 +83,28 @@ class GraphTest(unittest.TestCase):
         edges, _, gaps, _ = self.graph()
         self.assertEqual([e["paper"]["title"] for e in edges], ["Reference amber"])
         self.assertIn("部分路径不可核实", gaps)
+
+    def test_finalizing_run_cannot_confirm_zero(self):
+        client = FakeCitations()
+        source = "europepmc"
+        records = [record(source, f"fixture:{C}", pmid=C),
+                   record(source, "pending-a", pmid="91001005", doi="10.1000/test"),
+                   record(source, "pending-b", pmid="91001006", doi="10.1000/test")]
+        client.add(S, source, "forward", [dict(records=records, total=len(records))])
+        run = self.store.enqueue_citation()
+        with patch.object(self.store, "finish_citation"):
+            collect_citations(self.store, client, self.store.claim_citation(topic_id=1))
+        # Even the fully visible backward tasks still await run finalization.
+        self.assertIsNone(self.graph("backward")[3][-1].growth)
+        for finished in (False, True):
+            if finished:
+                self.store.finish_citation(run)
+            edges, _, gaps, rows = self.graph("forward")
+            self.assertEqual({e["paper"]["title"] for e in edges}, {TITLES[C], TITLES[D]})
+            self.assertIn("部分路径不可核实", gaps)
+            self.assertEqual(rows[-1].run, run)
+            self.assertIsNone(rows[-1].growth)
+        self.assertEqual(self.graph("backward")[3][-1].growth, 0)
 
     def serve(self, scope):
         target = Store(self.store.path, read_only=True) if scope else self.store
@@ -173,3 +196,49 @@ class GraphTest(unittest.TestCase):
         for gap in ("时间未知", "截断", "失败", "部分覆盖", "新增未知"):
             self.assertIn(gap, html)
         self.assertNotIn("新增 0 条", html)
+
+
+class GrowthTest(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.store = Store(Path(directory.name) / "growth.db")
+        self.store.save(DEMO)
+        self.store.add_seed(dict(title="Seed S", pmid=S, direction="Synthetic", reason="Growth test"))
+        self.client = FakeCitations()
+
+    def observe(self, records, *, degraded=False):
+        self.client.add(S, "europepmc", "forward",
+                        [dict(records=records, total=len(records), degraded=degraded)])
+        self.store.enqueue_citation()
+        collect_citations(self.store, self.client, self.store.claim_citation(topic_id=1))
+
+    def forward(self):
+        seed = self.store.seeds()[0]
+        with self.store.connection() as db:
+            return snapshot(db, 1, seed, "forward", "all", "latest")
+
+    def test_late_merge_keeps_verified_zero(self):
+        doi = "10.1000/test"
+        pair = [record("europepmc", "x", pmid=C), record("europepmc", "y", doi=doi)]
+        self.observe(pair)
+        self.observe(pair)
+        self.assertEqual(len(self.forward()[0]), 2)
+        bridge = record("openalex", "z", pmid=C, doi=doi)
+        self.client.add(S, "openalex", "forward", [dict(records=[bridge], total=1)])
+        self.observe(pair)
+        edges, _, gaps, rows = self.forward()
+        self.assertEqual(len(edges), 1)
+        self.assertEqual(len(edges[0]["paths"]), 4)
+        self.assertNotIn("部分路径不可核实", gaps)
+        self.assertEqual([row.growth for row in rows], [None, 0, 0])
+
+    def test_known_repeat_after_incomplete_first_observation(self):
+        hits = [record("europepmc", "x", pmid=C)]
+        self.observe(hits, degraded=True)
+        self.observe([])
+        self.observe(hits)
+        edges, _, gaps, rows = self.forward()
+        self.assertEqual(edges[0]["relation"]["kind"], "unknown")
+        self.assertIn("部分覆盖", gaps)
+        self.assertEqual([row.growth for row in rows], [None, None, 0])

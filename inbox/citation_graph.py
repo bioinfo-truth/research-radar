@@ -5,7 +5,8 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from .citation_history import CitationHistory, DIRECTIONS, FINISHED_TASKS, FULL, SOURCES, seed_direction, task_key
+from .citation_history import (CitationHistory, DIRECTIONS, FINISHED_TASKS, FULL, SOURCES,
+                               relation_status, seed_direction, task_key)
 
 
 def publication_year(value):
@@ -34,7 +35,7 @@ class Observation:
     terms: Counter
 
 
-def timeline(history, tasks, edges, gaps, directions, scheduled, withheld):
+def timeline(history, tasks, edges, gaps, directions, receipts, withheld):
     """Count an edge once, even when both sources publish it in one run."""
     runs = defaultdict(list)
     for task in tasks:
@@ -45,11 +46,13 @@ def timeline(history, tasks, edges, gaps, directions, scheduled, withheld):
     uncertain = set()
     for edge in edges:
         relation = edge["relation"]
-        if relation["kind"] == "unknown":
-            gaps.add("首见或基线证据不足")
-            uncertain.update(t["run_id"] for t in edge["paths"])
-        else:
-            events[relation["event_run"]][relation["kind"]] += 1
+        for run in {t["run_id"] for t in edge["paths"]}:
+            status = relation_status(relation, run)
+            if status == "unknown":
+                gaps.add("首见或基线证据不足")
+                uncertain.add(run)
+            else:
+                events[run][status] += 1
         if relation["first_seen"]:
             point = relation["first_seen"], relation["first_run"]
             work = edge["paper"]["id"]
@@ -65,9 +68,11 @@ def timeline(history, tasks, edges, gaps, directions, scheduled, withheld):
     rows = []
     for run, group in runs.items():
         stamp = max(t["observed"] for t in group) if all(t["observed"] for t in group) else ""
-        checked = ("forward",) if run in scheduled else directions
+        receipt = receipts[run]
+        checked = ("forward",) if receipt["scheduled_at"] else directions
         expected = {(d, source) for d in checked for source in SOURCES}
-        full = (expected == {(t["direction"], t["source"]) for t in group}
+        full = (receipt["state"] == "complete"
+                and expected == {(t["direction"], t["source"]) for t in group}
                 and all(t["state"] in FULL for t in group))
         if not full:
             gaps.add("部分覆盖")
@@ -104,9 +109,9 @@ def snapshot(db, topic, seed, direction, year, at):
     if any((*key, d) in history.uncertain for d in directions):
         gaps.add("时间或覆盖待核")
 
-    scheduled = {r[0] for r in db.execute(
-        """SELECT r.id FROM citation_run r JOIN topic USING(version)
-           WHERE topic_id=? AND scheduled_at IS NOT NULL""", (topic,))}
+    receipts = {r["id"]: r for r in db.execute(
+        """SELECT r.id,r.state,r.scheduled_at FROM citation_run r JOIN topic USING(version)
+           WHERE topic_id=?""", (topic,))}
     grouped = {}
     visible = Counter()
     for path in db.execute(
@@ -130,8 +135,18 @@ def snapshot(db, topic, seed, direction, year, at):
             paper.update(id=work, year=publication_year(path["date"]))
             grouped[d, work] = dict(paper=paper, relation=history.relations[*key, d, work], paths=[])
         grouped[d, work]["paths"].append(task)
-    withheld = {t["run_id"] for k, t in tasks.items()
-                if (t["has_observations"] and not visible[k]) or visible[k] < (t["unique_count"] or 0)}
+    # The saved unique_count is unset until finalization and can become stale
+    # after a merge. Compare current path counts in this snapshot, before the
+    # year filter. Never return raw paths or counts to the reader.
+    totals = db.execute(
+        """SELECT p.run_id,p.seed_id,p.source,p.direction,count(*) AS n
+           FROM citation_path p JOIN seed s ON s.id=p.seed_id
+           JOIN citation_run r ON r.id=p.run_id AND r.version=s.version
+           JOIN topic t ON t.version=r.version
+           WHERE t.topic_id=? AND s.pmid IS ? AND s.doi IS ?
+           GROUP BY p.run_id,p.seed_id,p.source,p.direction""", (topic, *key))
+    withheld = {row["run_id"] for row in totals
+                if task_key(row) in tasks and visible[task_key(row)] < row["n"]}
     if withheld:
         gaps.add("部分路径不可核实")
     years = sorted({e["paper"]["year"] for e in grouped.values()})
@@ -143,5 +158,5 @@ def snapshot(db, topic, seed, direction, year, at):
     if year not in ("all", "unknown"):
         withheld.update(t["run_id"] for e in grouped.values() if e["paper"]["year"] == "unknown"
                         for t in e["paths"])
-    rows = timeline(history, tasks.values(), edges, gaps, directions, scheduled, withheld)
+    rows = timeline(history, tasks.values(), edges, gaps, directions, receipts, withheld)
     return edges, years, gaps, rows

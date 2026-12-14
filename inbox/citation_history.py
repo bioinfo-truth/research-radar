@@ -17,6 +17,15 @@ def seed_direction(row):
     return row["seed_pmid"], row["seed_doi"], row["direction"]
 
 
+def relation_status(relation, run_id):
+    """An uncertain first observation can still be a known repeat later."""
+    if run_id == relation["event_run"]:
+        return relation["kind"]
+    if relation["first_run"] is not None and run_id != relation["first_run"]:
+        return "seen"
+    return "unknown"
+
+
 class CitationHistory:
     def __init__(self, db, topic_id, *, read_only=False, cutoff=None):
         self.tasks = {}
@@ -132,11 +141,7 @@ class CitationHistory:
         for path in sightings:
             by_run[path["run_id"]].append(path)
         for run_id, run_paths in by_run.items():
-            status = "unknown"
-            if event and run_id == event["run_id"]:
-                status = kind
-            elif relation["first_run"] is not None and run_id != relation["first_run"]:
-                status = "seen"
+            status = relation_status(relation, run_id)
             self.by_run[run_id][work_id].append(dict(
                 relation, status=status, sources=sorted({path["source"] for path in run_paths}),
                 recorded=all(self.tasks.get(task_key(path), {}).get("finished_order") is not None

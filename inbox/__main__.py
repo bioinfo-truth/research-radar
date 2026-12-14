@@ -17,6 +17,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 from .analysis_web import analysis_page
 from .classification import TYPES, validate_tags
 from .demo import DEMO
+from .graph_web import page as graph_page
 from .monitor import Monitor
 from .monitor_web import journal_window_page, monitoring_page, recommendations_page, zotero_page
 from .pubmed import PubMed
@@ -37,7 +38,7 @@ TODAY_SCRIPT = Path(__file__).with_name("today.js").read_bytes()
 THEME = Path(__file__).with_name("theme.js").read_bytes()
 READING = Path(__file__).with_name("reading.js").read_bytes()
 VIEW_KEYS = {"topic", "scope", "filter", "arrival", "type", "tag"}
-READER_PAGES = frozenset(("/", "/catalog", "/weekly", "/today", "/today.js", "/analysis", "/style.css", "/theme.js", "/reading.js", "/search"))
+READER_PAGES = frozenset(("/", "/catalog", "/graph", "/weekly", "/today", "/today.js", "/analysis", "/style.css", "/theme.js", "/reading.js", "/search"))
 RESOURCE_PATH = re.compile(r"/(zotero-item|fulltext)/([1-9][0-9]{0,18})")
 MESSAGES = {"noted": "已添加课题笔记。", "undone": "已撤销筛选决定。",
             "saved": "主题已保存。", "queued": "回溯已排队，请刷新采集记录查看结果。",
@@ -188,7 +189,7 @@ class Handler(BaseHTTPRequestHandler):
                 or params.get("topic", [str(scope)]) != [str(scope)]):
             self.unavailable()
             return
-        if standard_route or url.path in ("/weekly", "/today", "/analysis", "/recommendations", "/monitoring",
+        if standard_route or url.path in ("/graph", "/weekly", "/today", "/analysis", "/recommendations", "/monitoring",
                                            "/monitoring/journal-window", "/monitoring/zotero"):
             topics = params.get("topic", [str(scope or 1)])
             if len(topics) != 1 or topics[0] not in topic_values:
@@ -201,9 +202,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_error(400)
                 return
             navigation = Navigation.for_store(target, context)
-        if url.path == "/weekly":
+        if url.path in ("/weekly", "/graph"):
             try:
-                body = weekly_page(target, navigation, params)
+                render = graph_page if url.path == "/graph" else weekly_page
+                body = render(target, navigation, params)
             except (ValueError, OverflowError, PermissionError):
                 self.unavailable()
                 return

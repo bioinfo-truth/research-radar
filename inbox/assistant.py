@@ -11,6 +11,15 @@ from .comparison import question
 from .weekly import history
 
 
+def report_context(store, report):
+    if not report:
+        return ""
+    week, revision = report
+    if not any(str(r["revision"]) == revision for r in history(store, week)[1]):
+        raise LookupError
+    return f" · 周报 {week} 起一周 UTC · v{int(revision)}"
+
+
 class Questions:
     """A bounded handle to the original request and M12 fingerprint."""
     def __init__(self):
@@ -38,19 +47,11 @@ class Questions:
             view = args.pop("view")
         if args or (view not in ("compare", "differences", "trend", "resume") and not view.isdecimal()):
             raise ValueError
-        context = ""
-        if report:
-            week, revision = report
-            if not any(str(r["revision"]) == revision for r in history(store, week)[1]):
-                raise LookupError
-            context = f" · 周报 {week} 起一周 UTC · v{int(revision)}"
+        report_context(store, report)
         key, document, result = comparisons.run(store, library, terms, expected)
-        if token is None:
+        fresh = token is None
+        if fresh:
             token = token_urlsafe()
-            with self.lock:
-                self.items[token] = topic, terms, report, key
-                if len(self.items) > 128:
-                    self.items.popitem(last=False)
 
         def link(action, label):
             query = urlencode(dict(topic=topic, replay=token, view=action))
@@ -60,6 +61,14 @@ class Questions:
             body = link("resume" if view == "compare" else view, "继续分析")
         else:
             body = render(document, result, view, link)
+        # A report can lose a path on a skipped work without changing M12's
+        # included inputs. Check again even for paused runs before publishing.
+        context = report_context(store, report)
+        if fresh:
+            with self.lock:
+                self.items[token] = topic, terms, report, key
+                if len(self.items) > 128:
+                    self.items.popitem(last=False)
         return f"""<!doctype html><html lang="zh-Hans"><meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <title>研究助手</title><link rel="stylesheet" href="/style.css">
@@ -114,12 +123,20 @@ def render(document, result, view, link):
         if len(dated) < 2:
             parts.append('<p>可定位年份不足两个，无法跨年比较。</p>')
     else:
-        parts.append(f'<h3>推断 · {result["verdict"]}</h3><p>{result["answer"]}</p>')
+        pairs = [(left, right) for left, right in combinations(refs, 2)
+                 if "不提高" not in (left, right) or "提高" in (left, right)]
+        internal_only = pairs and all(len(set(refs[a] + refs[b])) == 1 for a, b in pairs)
+        verdict = "同篇内部差异，尚不能判定跨篇矛盾" if internal_only else result["verdict"]
+        parts.append(f'<h3>推断 · {verdict}</h3><p>{result["answer"]}</p>')
         if view == "differences":
             parts.append('<h3>哪些表述相互矛盾？</h3>')
-            if result["verdict"] == "分歧":
-                for left, right in combinations(refs, 2):
-                    if "不提高" in (left, right) and "提高" not in (left, right):
+            if pairs:
+                for left, right in pairs:
+                    same = set(refs[left]) & set(refs[right])
+                    if same:
+                        works = "、".join(link(i, f"#{i}") for i in sorted(same))
+                        parts.append(f'<p>同篇内部差异 · {works} 同时出现“{left}”和“{right}”。</p>')
+                    if len(set(refs[left] + refs[right])) == 1:
                         continue
                     sides = [label + " " + "、".join(link(i, f"#{i}") for i in refs[label])
                              for label in (left, right)]

@@ -1,4 +1,5 @@
 """Synthetic UI-5 sessions on two topics, with historical reader reports."""
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import UTC, datetime
 from html import unescape
@@ -6,6 +7,7 @@ from http.client import HTTPConnection
 from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
+from threading import Event
 import unittest
 from unittest.mock import patch
 
@@ -103,3 +105,57 @@ class AssistantTest(unittest.TestCase):
         self.assertIn("证据不足", self.get(url)[1])
         self.a.decide(self.private, "skipped")
         self.assertEqual(self.get(url)[0], 404)
+
+    def test_internal_difference_is_not_cross_paper_disagreement(self):
+        with self.a.connection(write=True) as db:
+            db.execute("UPDATE work SET title='Light decreased yield.' WHERE id=?", (self.shared,))
+        self.a.add_note(self.shared, "摘要摘录｜讨论｜Light did not change yield.")
+        self.a.add_note(self.private, "全文摘录｜p.6｜Light did not increase yield.")
+        body = self.get(ASK)[1]
+        follow = self.get(replay(body, "differences"))[1]
+        for page in (body, follow):
+            self.assertIn("同篇内部差异，尚不能判定跨篇矛盾", page)
+            self.assertNotIn("推断 · 分歧", page)
+        self.assertNotIn(" 对照 ", follow)
+        self.assertIn("同时出现", follow)
+
+    def test_revoke_weekly_path_during_analysis(self):
+        # This work authorizes a report path but never contributes to M12.
+        self.a.decide(self.shared, "skipped")
+        week = monday(datetime.now(UTC).date())
+        generate(self.a, week)
+        self.a.revise_triage(self.shared, 1, "priority", "synthetic")
+        generate(self.a, week)
+        context = f"&week={week}&revision=1"
+        report = "/weekly?topic=1" + context
+        body = self.get(ASK + context)[1]
+        urls = [replay(body, view) for view in (self.private, "differences", "trend")]
+        jobs = self.reader.comparisons
+        run = jobs.run
+        cases = [(url, False) for url in urls]
+        for url, paused in cases + [(ASK + context, False), (ASK + context, True)]:
+            with self.subTest(url=url, paused=paused):
+                started, resume = Event(), Event()
+
+                def pause(*args):
+                    started.set()
+                    self.assertTrue(resume.wait(4))
+                    result = run(*args)
+                    return (result[0], None, None) if paused else result
+
+                self.assertEqual(self.get(report)[0], 200)
+                self.assertEqual(self.get(report.replace("revision=1", "revision=2"))[0], 200)
+                with ThreadPoolExecutor(1) as pool, patch.object(jobs, "run", pause):
+                    request = pool.submit(self.get, url)
+                    try:
+                        self.assertTrue(started.wait(3))
+                        with self.a.connection(write=True) as db:
+                            db.execute("UPDATE citation_path SET confirmed=0 WHERE work_id=?", (self.shared,))
+                        self.assertEqual(self.get(report), (404, "当前不可用。"))
+                    finally:
+                        resume.set()
+                    self.assertEqual(request.result(), (404, "当前不可用。"))
+                self.assertEqual(len(self.reader.questions.items), 1)
+                with self.a.connection(write=True) as db:
+                    db.execute("UPDATE citation_path SET confirmed=1 WHERE work_id=?", (self.shared,))
+        self.assertEqual(self.get(ASK)[0], 200)

@@ -150,29 +150,52 @@ def _topic(db, store, row, interval, reader):
     _results(row, items, complete and (store.read_only or len(items) == run["new_count"]))
 
 
-def _tracking(db, store, row, interval, reader, history):
-    tid, version, seed = row["topic_id"], row["version"], row["id"]
+def _tracking_history(db, version):
+    rounds = runs.round_rows(db, version, "citation_run", "r.version=? AND r.scheduled_at IS NOT NULL")
+    history = {r["id"]: r for r in rounds}
+    roster = defaultdict(dict)
+    for task in db.execute("""SELECT c.* FROM citation_task c JOIN citation_run r ON r.id=c.run_id
+                              WHERE r.version=? AND r.scheduled_at IS NOT NULL""", (version,)):
+        seed = task["seed_id"]
+        tasks = roster[seed].setdefault(task["run_id"], {})
+        tasks[seed, task["direction"], task["source"]] = task
+    # Surviving evidence establishes participation, never success or access to a work.
+    for table in ("citation_path", "citation_staging"):
+        for seed, rid in db.execute(f"""SELECT DISTINCT c.seed_id,c.run_id FROM {table} c
+                JOIN citation_run r ON r.id=c.run_id
+                WHERE r.version=? AND r.scheduled_at IS NOT NULL AND c.direction='forward'""", (version,)):
+            roster[seed].setdefault(rid, {})
+    return history, roster
+
+
+def _tracking(db, store, row, interval, reader, history, roster):
+    tid, seed = row["topic_id"], row["id"]
     if interval and row["enabled"]:
         saved = db.execute("SELECT next_due FROM citation_schedule WHERE id=? AND interval_seconds=?",
                            (tid, interval)).fetchone()
         row["schedule"] = _schedule(interval, datetime.fromtimestamp(saved[0], UTC).isoformat() if saved else None)
-    grouped = defaultdict(dict)
-    for task in db.execute("""SELECT c.* FROM citation_task c JOIN citation_run r ON r.id=c.run_id
-                              WHERE r.version=? AND r.scheduled_at IS NOT NULL AND c.seed_id=?""",
-                           (version, seed)):
-        grouped[task["run_id"]][seed, task["direction"], task["source"]] = task
+    grouped = roster.get(seed, {})
     expected = {(seed, "forward", source) for source in SOURCES}
     entries = []
     for rid, tasks in grouped.items():
         run = history[rid]
         key, item = runs.source_receipt(run, tasks, expected)
+        # Task completion is recorded in seconds, while the round starts in milliseconds.
+        # Order missing receipts by their own round start, without inventing a finish.
+        if item.get("started_at"):
+            start = runs.utc(item["started_at"])
+            if not tasks:
+                key = (key[0], start, 0, rid)
+            item["started_at"] = start.isoformat(timespec="seconds")
         url = f'/?topic={tid}&scope=history&citation_run={run["id"]}#citation-run-{run["id"]}'
         entries.append((key, _attempt(item, url)))
     success = _history(row, [item for _, item in sorted(entries, reverse=True)])
     if not success:
         return
     items = {}
-    counts = defaultdict(int)
+    # Verify storage before applying reader visibility. Never publish raw counts.
+    counts = dict(db.execute("""SELECT source,count(*) FROM citation_path
+        WHERE run_id=? AND seed_id=? AND direction='forward' GROUP BY source""", (success["id"], seed)))
     complete = bool(success["finished_at"])
     for work in db.execute(f"""
             SELECT p.work_id,p.source,w.title,tw.first_tracking_run,tw.observation_unknown
@@ -180,14 +203,13 @@ def _tracking(db, store, row, interval, reader, history):
             JOIN {store._memberships} tw ON tw.work_id=w.id AND tw.topic_id=?
             WHERE p.run_id=? AND p.seed_id=? AND p.direction='forward' ORDER BY w.id,p.source""",
                            (tid, success["id"], seed)):
-        counts[work["source"]] += 1
         added = _intake(store, work, reader, "tracking", success["id"])
         if added is None:
             complete = False
         elif added:
             _add(items, work, f'{row["topic_name"]} · {row["name"]} · {work["source"]}', success["url"])
     for task in grouped[success["id"]].values():
-        if not task["finished_at"] or (not store.read_only and task["unique_count"] != counts[task["source"]]):
+        if not task["finished_at"] or task["unique_count"] != counts.get(task["source"], 0):
             complete = False
     _results(row, items, complete)
 
@@ -279,10 +301,8 @@ def snapshot(store, *, interval=0, tracking_interval=0, offline=True):
                 rows.append(row)
                 try:
                     if history is None:
-                        rounds = runs.round_rows(db, topic["version"], "citation_run",
-                                                 "r.version=? AND r.scheduled_at IS NOT NULL")
-                        history = {r["id"]: r for r in rounds}
-                    _tracking(db, store, row, tracking_interval, reader, history)
+                        history, roster = _tracking_history(db, topic["version"])
+                    _tracking(db, store, row, tracking_interval, reader, history, roster)
                 except runs.UNAVAILABLE:
                     row["status"] = "unknown"
         if not store.read_only:

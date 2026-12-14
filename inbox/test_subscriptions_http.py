@@ -9,10 +9,12 @@ from urllib.parse import urlencode
 
 from .__main__ import InboxServer
 from .store import Store
+from .subscriptions import snapshot
+from .test_citations import FakeCitations, record
 from .test_inbox import Provider
 from .test_subscriptions import FORM, TOPIC
 from .test_zotero import run_server
-from .worker import Worker, collect
+from .worker import Worker, collect, collect_citations
 
 
 class SubscriptionHTTP(unittest.TestCase):
@@ -96,3 +98,77 @@ class SubscriptionHTTP(unittest.TestCase):
         seed, = Store(self.store.path).for_topic(2).seeds()
         self.assertEqual((seed["tracking"], seed["tracking_revision"]), (0, 2))
         self.assertIn("已暂停", self.request(self.reader))
+
+    def tracking_fixture(self, *, include_stopped=False):
+        topic = self.store.for_topic(2)
+        for n in range(1, 3 if include_stopped else 2):
+            topic.add_seed(dict(pmid=f"91000000{n}", title=f"Seed {n}", direction="forward",
+                                reason="Synthetic", tracking=int(n == 1), tracking_reason="Fixture"))
+        topic.schedule_tracking(10, now=100)
+        self.check_seed(topic, 110)
+        return topic, self.reader.store.for_topic(2)
+
+    def check_seed(self, topic, tick):
+        topic.schedule_tracking(10, now=tick)
+        client = FakeCitations()
+        hit = record("europepmc", "MED:a", pmid="900000009", title="Restricted paper")
+        client.add("910000001", "europepmc", "forward", [dict(records=[hit], total=1)])
+        collect_citations(topic, client, topic.claim_citation())
+
+    def test_path_integrity_is_separate_from_reader_visibility(self):
+        owner, reader = self.tracking_fixture()
+        self.assertEqual(snapshot(reader)["new_count"], 3)
+        with owner.connection(write=True) as db:
+            db.execute("UPDATE work SET reader_merge_review=1 WHERE id IN (SELECT work_id FROM citation_path)")
+        self.assertNotIn("Restricted paper", self.request(self.reader))
+        self.assertEqual(snapshot(reader)["rows"][1]["items"], [])
+        self.assertEqual(snapshot(reader)["rows"][1]["new_count"], 0)
+        with owner.connection(write=True) as db:
+            db.execute("UPDATE work SET reader_merge_review=0")
+            db.execute("DELETE FROM citation_path WHERE run_id=1")
+        for store in (owner, reader):
+            model = snapshot(store)
+            seed = next(row for row in model["rows"] if row["kind"] == "seed")
+            self.assertEqual(seed["status"], "partial")
+            self.assertIsNone(seed["new_count"])
+            self.assertIsNone(model["new_count"])
+        self.assertNotIn("最近成功新增 0 篇", self.request(self.reader))
+
+    def test_missing_tasks_keep_previous_success_only_for_participants(self):
+        owner, reader = self.tracking_fixture(include_stopped=True)
+        self.check_seed(owner, 120)
+        with owner.connection(write=True) as db:
+            db.execute("DELETE FROM citation_task WHERE run_id=2")
+            db.execute("DELETE FROM citation_path WHERE run_id=2")
+            db.execute("UPDATE citation_run SET started_at='2026-01-01T00:00:00.476Z'")
+            db.execute("UPDATE citation_task SET finished_at='2026-01-01 00:00:00'")
+        for store in (owner, reader):
+            first, stopped = [r for r in snapshot(store)["rows"] if r["kind"] == "seed"]
+            self.assertEqual(first["status"], "unknown")
+            self.assertEqual(first["latest_attempt"]["id"], 2)
+            self.assertIsNone(first["latest_attempt"]["finished_at"])
+            self.assertEqual(first["last_success"]["id"], 1)
+            self.assertEqual(first["new_count"], 1)
+            self.assertEqual(stopped["status"], "never_run")
+
+    def test_path_alone_proves_participation(self):
+        owner, reader = self.tracking_fixture()
+        with owner.connection(write=True) as db:
+            db.execute("DELETE FROM citation_task")
+            db.execute("DELETE FROM citation_staging")
+        for store in (owner, reader):
+            first = next(r for r in snapshot(store)["rows"] if r["kind"] == "seed")
+            self.assertEqual(first["status"], "unknown")
+            self.assertIsNone(first["new_count"])
+
+    def test_seed_times_use_task_finish_and_common_precision(self):
+        owner, reader = self.tracking_fixture()
+        with owner.connection(write=True) as db:
+            db.execute("""UPDATE citation_run SET started_at='2026-01-01T00:00:00.476Z',
+                          finished_at='2026-01-01T00:01:00.492Z'""")
+            db.execute("UPDATE citation_task SET finished_at='2026-01-01 00:00:00'")
+        for store in (owner, reader):
+            first = next(r for r in snapshot(store)["rows"] if r["kind"] == "seed")
+            item = first["latest_attempt"]
+            self.assertEqual(item["started_at"], "2026-01-01T00:00:00+00:00")
+            self.assertEqual(item["finished_at"], item["started_at"])

@@ -3,7 +3,7 @@ import os
 from contextlib import ExitStack
 from urllib.parse import parse_qs, urlsplit
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 from inbox.evidence.issue125_browser import check
 from inbox.evidence.issue139_trial import trial
@@ -24,11 +24,14 @@ def exercise(browser, server, width, scheme):
     page.locator("#theme").select_option(scheme)
     check(page)
     page.locator('a.metric[href*="group=citation"]').click()
+    page.wait_for_url("**/today?*#results")
     page.locator(".choices a").click()
-    assert page.locator("#evidence li").count() == 6
+    # The citation group already previews the same six entries before selection.
+    page.wait_for_url("**/today?*#evidence")
+    expect(page.locator("#evidence li")).to_have_count(6)
     origin = parse_qs(urlsplit(page.url).query)
     page.locator("#evidence a").click()
-    page.wait_for_load_state()
+    page.wait_for_url(f"**/?*#work-{shared}")
     check(page)
     assert page.locator(".paper:visible .paper-copy").get_attribute("id") == f"work-{shared}"
     for key, expected in (("x", "skipped"), ("z", "included")):
@@ -41,7 +44,7 @@ def exercise(browser, server, width, scheme):
             assert dict(db.execute("SELECT topic_id,decision FROM topic_work WHERE work_id=?",
                                    (shared,))) == {1: expected, 2: "skipped"}
     page.get_by_text("返回今日发现", exact=True).click()
-    page.wait_for_load_state()
+    page.wait_for_url("**/today?*#results")
     params = parse_qs(urlsplit(page.url).query)
     assert all(params[k] == origin[k] for k in ("day", "group", "work"))
     assert page.locator(".choices a[aria-current]").inner_text().startswith(f"#{shared} ")

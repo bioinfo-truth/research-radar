@@ -48,6 +48,8 @@ python3 -m inbox --db synthetic.db --offline --read-only-topic 1
 
 新增课题由获授权的负责人智能体通过本地 MCP 登记，刷新总览即可打开新课题。登记、修订、回溯及隔离试用见 [#68 新课题登记](evidence/issue68-topic-registration.md)。A、B 的既有身份及空配置入口保留。
 
+[双课题离线评测、重置和私有入口验收](evidence/issue139.md) 使用独立临时库，仅供合成样例试用。
+
 ## 单课题只读入口
 
 由可信的运营人员为读者启动独立进程。沿用现有主题映射，`--read-only-topic 1` 对应主题 A，`--read-only-topic 2` 对应主题 B；新增课题使用登记返回的持久 ID，由运营人员单独授权。示例使用已初始化且升级到当前版本的试用库。

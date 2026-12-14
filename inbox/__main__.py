@@ -15,6 +15,7 @@ from threading import Thread
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from .analysis_web import analysis_page
+from .comparison import Comparisons
 from .classification import TYPES, validate_tags
 from .demo import DEMO
 from .graph_web import page as graph_page
@@ -87,6 +88,7 @@ class InboxServer(ThreadingHTTPServer):
             raise ValueError("只读收件箱需要有效的课题、只读数据库和只读资源配置。")
         super().__init__(("127.0.0.1", port), Handler)
         self.hosts = {f"{host}:{self.server_port}" for host in ("127.0.0.1", "localhost")}
+        self.comparisons = Comparisons()
         self.store = store
         self.worker = worker
         self.zotero = zotero
@@ -96,6 +98,13 @@ class InboxServer(ThreadingHTTPServer):
 
 
 class Handler(BaseHTTPRequestHandler):
+    def log_request(self, code="-", size="-"):
+        # Evidence questions and replay identifiers do not belong in access logs.
+        if getattr(self, "path", "").partition("?")[0] == "/analysis":
+            self.log_message('"%s /analysis" %s %s', self.command, code, size)
+        else:
+            super().log_request(code, size)
+
     def allowed_host(self):
         if self.headers.get("Host") in self.server.hosts:
             return True
@@ -178,7 +187,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         url = urlsplit(self.path)
         scope = self.server.read_only_topic
-        params = parse_qs(url.query, keep_blank_values=scope is not None)
+        params = parse_qs(url.query, keep_blank_values=scope is not None or url.path == "/analysis")
         resource = RESOURCE_PATH.fullmatch(url.path)
         standard_route = url.path in self.server.standards_catalog.paths
         if standard_route:
@@ -236,12 +245,13 @@ class Handler(BaseHTTPRequestHandler):
         elif url.path == "/style.css":
             self.send_content(CSS, "text/css; charset=utf-8")
         elif url.path == "/analysis":
-            if set(params) - VIEW_KEYS:
+            if set(params) - VIEW_KEYS - {"factor", "metric", "result"}:
                 self.unavailable()
                 return
             try:
-                body = analysis_page(target, self.server.zotero.library if self.server.zotero else None, navigation)
-            except LookupError:
+                body = analysis_page(target, self.server.zotero.library if self.server.zotero else None, navigation,
+                                     params, self.server.comparisons)
+            except (LookupError, ValueError):
                 self.unavailable()
                 return
             self.send_content(body.encode(), "text/html; charset=utf-8")

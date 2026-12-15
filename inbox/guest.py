@@ -133,13 +133,68 @@ def build(output):
 {cards}
 </main></body></html>
 """
+    _write(output, html, "guest_demo.js")
+
+
+def build_live(output):
+    """Build the four assets for the same-origin PubMed application."""
+    html = """<!doctype html>
+<html lang="zh-Hans"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self';
+ style-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PubMed 实查 · Research Radar</title>
+<link rel="stylesheet" href="style.css"><script src="theme.js"></script>
+<script defer src="guest.js"></script></head>
+<body class="guest-live"><header class="masthead"><div class="masthead-inner">
+<strong class="brand">Research Radar</strong>
+<label hidden>主题 <select id="theme"><option value="system">跟随系统</option>
+<option value="light">浅色</option><option value="dark">深色</option></select></label>
+</div></header>
+<main class="shell subscriptions">
+<div class="panel-heading"><h1>PubMed 公开题录实查</h1><button id="reset">重置本机课题</button></div>
+<aside role="note" class="notice"><strong>一次性检索 · 无需登录</strong>　
+检索式和日期将通过本站发往 PubMed，请勿输入私人或临床资料。每次最多取回 50 条，不开启订阅。
+课题和记录仅保存在当前浏览器，与离线合成样例分开。</aside>
+<noscript>请启用 JavaScript 以检索题录。</noscript>
+<p id="storage" class="error" role="alert"></p><p role="status"></p>
+<section id="guest-search">
+  <div class="panel-heading"><h2>课题回溯</h2>
+    <button class="primary" id="create-topic">新建课题</button></div>
+  <div id="saved-topics"></div>
+  <div id="editor" hidden>
+    <p class="muted" id="search-help">日期留空表示不限。限定区间请同时填写 PubMed 建档日（crdt，含首尾），发表年另列。</p>
+    <form autocomplete="off" novalidate aria-describedby="search-help">
+      <label>课题名称<input id="topic-name" required maxlength="120"></label>
+      <label>检索式（最多 300 字）<input id="topic-query" required spellcheck="false"></label>
+      <label>建档起日<input type="date" id="topic-start"></label>
+      <label>建档止日<input type="date" id="topic-end"></label>
+      <button class="primary">检索 PubMed</button>
+      <button type="button" id="save-topic">保存课题</button>
+    </form>
+    <p class="muted">可先查后存。保存后自动记录每轮检索。修改条件后请再点保存课题，刷新会清除未保存的草稿。</p>
+    <p id="search-state" aria-live="polite"></p>
+    <div id="round"></div>
+    <div id="collection"></div>
+  </div>
+</section>
+</main></body></html>
+"""
+    _write(output, html, "guest_live.js")
+
+
+def _write(output, html, adapter):
     output.mkdir(parents=True)
     (output / "index.html").write_text(html, encoding="utf-8")
-    for asset in ("style.css", "theme.js", "guest.js"):
+    for asset in ("style.css", "theme.js"):
         (output / asset).write_bytes((ROOT / asset).read_bytes())
+    (output / "guest.js").write_bytes((ROOT / adapter).read_bytes() + b"\n" + (ROOT / "guest.js").read_bytes())
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path, help="New directory for public assets only")
-    build(parser.parse_args().output)
+    parser.add_argument("--live", action="store_true", help="Build the same-origin PubMed page")
+    args = parser.parse_args()
+    (build_live if args.live else build)(args.output)

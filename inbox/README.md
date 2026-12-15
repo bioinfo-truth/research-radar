@@ -1,5 +1,25 @@
 # 多主题文献收件箱
 
+## 免登录订阅中心（合成体验）
+
+访客在启用 JavaScript 和本地存储的浏览器打开静态站点的 `index.html` 即可操作。展开去重明细，点击课题来源回查模拟回执。两课题各有两篇，共享一篇。课题 A 最近尝试失败，仍能查看上次成功的两篇。关键论文跟踪成功但零新增。更改检索式后，新版本未经检查，修改回原式也不会找回旧记录。
+
+可暂停或开启跟踪，登记虚构期刊（例如 ISSN `1234-5679`），暂停或恢复订阅。不会采集、推送或写入真实文库。请勿输入真实信息。同源同浏览器配置的标签页共享演示数据，独立浏览器上下文互不影响。刷新保留修改，点击“重置样例”清除期刊并恢复初始查询和跟踪，主题偏好保留。每次修改都会使旧明细链接失效。浏览器禁止存储时，仅当前页面有效。
+
+### 构建与隔离验证
+
+在仓库根目录执行，输出目录必须尚不存在。构建只使用 Python 标准库、临时 SQLite 合成库和仓库资源。浏览器检查需 Node.js、可由 `require` 加载的 Playwright 和配套 Chromium，使用拦截请求的模拟站点，无须启动服务。
+
+```bash
+python3 -B -m inbox.guest ../guest-site
+python3 -B -m unittest inbox.test_guest inbox.test_subscriptions inbox.test_subscriptions_web
+node inbox/evidence/guest_browser.cjs ../guest-site
+```
+
+仅 `index.html`、`guest.js`、`style.css`、`theme.js` 四个文件组成静态站点。发布另行审批，使用独立来源，保留相对路径和正确的文件类型。此验证不涉及部署、外网可达性或现有入口的认证。
+
+## 本机收件箱
+
 收件箱可供负责人处理多个持久登记的课题，也可启动单课题只读入口。需要 Linux 或 macOS、Python 3.11+ 和 SQLite 3.30+。在线采集需要访问 PubMed、Europe PMC、OpenAlex。
 
 ```bash

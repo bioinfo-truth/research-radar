@@ -23,6 +23,8 @@ class GuestExport(unittest.TestCase):
             html = (a / "index.html").read_text(encoding="utf-8")
             self.assertIn("default-src 'none'", html)
             self.assertIn("form-action 'none'", html)
+            for field in ("create-topic", "topic-name", "topic-query", "topic-start", "topic-end", "save-topic"):
+                self.assertEqual(html.count(f'id="{field}"'), 1)
             for url in re.findall(r'(?:href|src)="([^"]+)"', html):
                 if not url.startswith("#"):
                     self.assertIn(url, ("style.css", "theme.js", "guest.js"))

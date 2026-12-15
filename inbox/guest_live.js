@@ -54,7 +54,28 @@ find("#reset").onclick = () => {
   find("#create-topic").focus();
 };
 window.addEventListener("storage", event => {
-  if (!event.key || event.key === storageKey) refreshLive();
+  if (event.storageArea !== localStorage || (event.key && event.key !== storageKey)) return;
+  if (event.newValue === null) return refreshLive();
+
+  // Ordinary saves in another tab must not cancel drafts or unrelated requests.
+  state = load();
+  for (const saved of state.searches) {
+    const local = drafts.get(saved.id);
+    if (!local) {
+      drafts.set(saved.id, {...saved, input: saved.saved});
+      continue;
+    }
+    if (pending.has(local)) continue;
+    const editing = !same(local.input, local.saved);
+    Object.assign(local, saved);
+    if (editing) continue;
+    local.input = saved.saved;
+    if (local === current) {
+      for (const key of fields) find("#topic-" + key).value = local.input[key];
+      displaySearch();
+    }
+  }
+  listTopics();
 });
 window.addEventListener("pageshow", event => { if (event.persisted) refreshLive(); });
 

@@ -16,6 +16,8 @@ def respond(request, timeout):
     args = parse_qs(request.data.decode())
     if request.full_url == guest_pubmed.BASE + "esummary.fcgi":
         ids = args["id"][0].split(",")
+        if ids == [C, A]:
+            time.sleep(timeout + 0.2)
         return summaries(ids, **{A: dict(uid=A, title="=甲<img>", source="虚构期刊",
                                          pubdate="2025 Jan", authors=[dict(name="练习作者")],
                                          articleids=[dict(idtype="doi", value="10.1234/test")])})
@@ -24,6 +26,10 @@ def respond(request, timeout):
     if term == '=甲,"一"':
         assert "datetype" not in args
         return page([A, B])
+    if term == "甲" * 299 + "𠮷":
+        return page([A, B])
+    if term == "摘要超时":
+        return page([C, A])
     if term == "二":
         assert args["datetype"] == ["crdt"]
         assert args["mindate"] == ["2025/01/01"] and args["maxdate"] == ["2025/01/03"]

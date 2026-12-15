@@ -165,6 +165,27 @@ class GuestPubMedTest(unittest.TestCase):
             self.open.assert_called_once()
             self.open.reset_mock()
 
+    def test_summary_deadline_preserves_count_and_ignores_late_items(self):
+        release = threading.Event()
+
+        def respond(request, timeout):
+            if request.full_url.endswith("esearch.fcgi"):
+                return page([A, B])
+            release.wait(2)
+            return summaries([A, B])
+
+        self.open.side_effect = respond
+        try:
+            with patch.object(guest, "TIMEOUT", 0.1):
+                status, result = guest.handle_search(body())
+            self.assertEqual((status, result["state"], result["reason"]), (504, "failed", "timeout"))
+            self.assertEqual(guest.handle_search(body())[0], 429)
+        finally:
+            release.set()
+            self.assertTrue(guest._slot.acquire(timeout=2))
+            guest._slot.release()
+        self.assertEqual((result["hit_count"], result["fetched_count"], result["items"]), (2, 0, []))
+
     def test_deadline_and_concurrent_rejection(self):
         release = threading.Event()
 
@@ -174,7 +195,9 @@ class GuestPubMedTest(unittest.TestCase):
         self.open.side_effect = stalled
         try:
             with patch.object(guest, "TIMEOUT", 0.05):
-                self.assertEqual(guest.handle_search(body())[0], 504)
+                status, result = guest.handle_search(body())
+                self.assertEqual(status, 504)
+                self.assertIsNone(result["hit_count"])
             self.assertEqual(guest.handle_search(body())[0], 429)
         finally:
             release.set()

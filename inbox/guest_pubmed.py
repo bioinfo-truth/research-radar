@@ -142,10 +142,11 @@ def _response(status, reason, total=None, items=None, state="failed"):
                         fetched_count=len(items or []), limit=LIMIT, items=items or [])
 
 
-def _search(params, deadline):
+def _search(params, deadline, confirm_hits):
     total = None
     try:
         total, ids = _page(_request("esearch.fcgi", params, deadline))
+        confirm_hits(total)
         if not total:
             return _response(200, "", 0, state="complete")
         if not ids:
@@ -189,10 +190,18 @@ def handle_search(body):
     deadline = time.monotonic() + TIMEOUT
     result = _response(502, "upstream_error")
 
+    # Publish only the validated count. A late worker cannot mutate the response.
+    confirmed = None
+
+    def confirm_hits(total):
+        nonlocal confirmed
+        if time.monotonic() < deadline:
+            confirmed = total
+
     def run():
         nonlocal result
         try:
-            result = _search(params, deadline)
+            result = _search(params, deadline, confirm_hits)
         except Exception:
             # Never expose provider text or request details to stderr or a visitor.
             pass
@@ -207,5 +216,5 @@ def handle_search(body):
         return _response(429, "rate_limited")
     worker.join(max(0, deadline - time.monotonic()))
     if worker.is_alive() or time.monotonic() >= deadline:
-        return _response(504, "timeout")
+        return _response(504, "timeout", confirmed)
     return result

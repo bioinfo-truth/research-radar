@@ -116,7 +116,8 @@ function same(a, b) {
 
 function validation({name, query, start, end}) {
   if (live) {
-    if (!name || !query || query.length > 300) return "未完成，请填写课题名称和 1–300 字检索式";
+    if ([...query].length > 300) return "检索式超过 300 字，请缩短后再保存或检索";
+    if (!name || !query) return "未完成，请填写课题名称和 1–300 字检索式";
     if (searchForm.querySelector("input:invalid")) return "失败，请检查建档日期";
     if (!start && !end) return "";
     if (!start || !end) return "未完成，请同时填写起止日期或全部留空";

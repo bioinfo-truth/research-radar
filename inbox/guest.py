@@ -167,7 +167,7 @@ def build_live(output):
     <p class="muted" id="search-help">日期留空表示不限。限定区间请同时填写 PubMed 建档日（crdt，含首尾），发表年另列。</p>
     <form autocomplete="off" novalidate aria-describedby="search-help">
       <label>课题名称<input id="topic-name" required maxlength="120"></label>
-      <label>检索式（最多 300 字）<input id="topic-query" required maxlength="300" spellcheck="false"></label>
+      <label>检索式（最多 300 字）<input id="topic-query" required spellcheck="false"></label>
       <label>建档起日<input type="date" id="topic-start"></label>
       <label>建档止日<input type="date" id="topic-end"></label>
       <button class="primary">检索 PubMed</button>

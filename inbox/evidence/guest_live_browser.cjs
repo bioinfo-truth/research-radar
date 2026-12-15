@@ -28,8 +28,9 @@ const responses = new Map([
 ]);
 
 async function open(browser, width, colorScheme) {
-  const page = await browser.newPage({viewport: {width, height: 800}, colorScheme,
+  const context = await browser.newContext({viewport: {width, height: 800}, colorScheme,
     acceptDownloads: true, serviceWorkers: "block"});
+  const page = await context.newPage();
   page.setDefaultTimeout(4000);
   page.on("pageerror", error => errors.push(error.message));
   page.on("console", m => {
@@ -160,10 +161,71 @@ async function exercise({page, requests}) {
   assert.deepEqual(errors, []);
 }
 
+async function checkBoundaries(browser) {
+  const {page, requests} = await open(browser, 360, "light");
+  const sibling = await page.context().newPage();
+  await sibling.goto(root);
+  await page.click("#create-topic");
+  await page.fill("#topic-name", "保留草稿");
+  const query = page.locator("#topic-query");
+  const submit = page.locator("#editor .primary");
+  const state = page.locator("#search-state");
+  const exact = "甲".repeat(299) + "𠮷";
+  for (const text of ["abc OR ".repeat(42) + "abcdef NOT xyz", exact + "乙"]) {
+    await query.fill("");
+    await query.focus();
+    await page.keyboard.insertText(text);
+    assert.equal(await query.inputValue(), text);
+    await page.click("#save-topic");
+    assert.match(await state.innerText(), /超过 300 字/);
+    await submit.click();
+    assert.match(await state.innerText(), /超过 300 字/);
+    assert.equal(await page.locator("#collection details").count(), 0);
+    assert.equal(await page.evaluate(() => localStorage.getItem(storageKey)), null);
+    assert.deepEqual(requests, []);
+  }
+
+  await sibling.click("#create-topic");
+  await sibling.fill("#topic-name", "另一课题");
+  await sibling.fill("#topic-query", "二");
+  await sibling.click("#save-topic");
+  await page.locator("#saved-topics button").filter({hasText: "另一课题"}).waitFor();
+  assert.equal(await page.inputValue("#topic-name"), "保留草稿");
+  assert.equal(await query.inputValue(), exact + "乙");
+  await query.fill(exact);
+  await page.click("#save-topic");
+  await submit.click();
+  await state.filter({hasText: /命中 2 · 实取 2/}).waitFor();
+  assert.deepEqual(requests, [{query: exact, start: "", end: ""}]);
+
+  await query.fill("摘要超时");
+  await submit.click();
+  await state.filter({hasText: /超时.*命中 2 · 实取 0/}).waitFor({timeout: 20000});
+  await page.waitForTimeout(500); // Allow the late summary to return before checking storage.
+  await page.reload();
+  await page.locator("#saved-topics button").filter({hasText: "保留草稿"}).click();
+  const all = page.locator("#collection > .exports");
+  const log = await csv(all, "检索记录");
+  assert.equal(log.length, 2);
+  assert.equal(log[0].query, exact);
+  assert.deepEqual([log[1].state, log[1].reason, log[1].hit_count, log[1].fetched_count],
+    ["failed", "timeout", "2", "0"]);
+  assert.deepEqual((await csv(all, "待筛题录")).map(row => row.pmid), ["900111001", "900111002"]);
+  await page.click("#create-topic");
+  await page.fill("#topic-name", "重置草稿");
+  sibling.on("dialog", dialog => dialog.accept());
+  await sibling.click("#reset");
+  await page.locator("#editor").waitFor({state: "hidden"});
+  assert.equal(await page.locator("#saved-topics button").count(), 0);
+  await page.context().close();
+  console.log("query length, summary deadline and cross-tab drafts passed");
+}
+
 (async () => {
   const browser = await chromium.launch();
   try {
     console.log("Chromium", browser.version());
+    if (integrated) await checkBoundaries(browser);
     for (const scheme of ["light", "dark"]) {
       const a = await open(browser, 1280, scheme);
       await exercise(a);
@@ -186,7 +248,7 @@ async function exercise({page, requests}) {
           await b.page.click("#saved-topics button");
           assert.equal(await b.page.locator("#collection details").count(), integrated ? 10 : 11);
         }
-        await page.close();
+        await page.context().close();
       }
       assert.deepEqual(errors, []);
       console.log(scheme, "1280 + 360 passed");

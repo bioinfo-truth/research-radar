@@ -93,6 +93,27 @@ def build(output):
 <noscript>请启用 JavaScript 以操作合成样例。</noscript>
 <p id="storage" class="error" role="alert"></p><p role="status"></p>
 <section id="detail" hidden tabindex="-1"></section>
+<section id="guest-search">
+  <div class="panel-heading"><h2>课题回溯 · 合成题录</h2>
+    <button class="primary" id="create-topic">新建课题</button></div>
+  <div id="saved-topics"></div>
+  <div id="editor" hidden>
+    <p class="muted" id="search-help">只查本地虚构题名，忽略大小写，空格分隔的词须全部匹配。试试 FMT 或 随访。
+      按模拟 PubMed 建档日（crdt，含首尾）筛选，发表年另列。请勿填写真实资料。</p>
+    <form autocomplete="off" novalidate aria-describedby="search-help">
+      <label>课题名称<input id="topic-name" required maxlength="120" placeholder="菌群移植文献练习"></label>
+      <label>检索词<input id="topic-query" required maxlength="300" placeholder="FMT"></label>
+      <label>建档起日<input type="date" required id="topic-start" value="2025-01-01"></label>
+      <label>建档止日<input type="date" required id="topic-end" value="2025-01-03"></label>
+      <button class="primary">立即搜索</button>
+      <button type="button" id="save-topic">保存课题</button>
+    </form>
+    <p class="muted">一次性回溯，不开启订阅。保存后自动记录每轮搜索，修改条件后请再点保存课题。未保存的草稿在刷新后清除。</p>
+    <p id="search-state" aria-live="polite"></p>
+    <div id="round"></div>
+    <div id="collection"></div>
+  </div>
+</section>
 <section><h2>各订阅最近成功的结果</h2><div id="total"></div>
 <p class="muted">展开明细，点击来源查看模拟回执。存在未检查的订阅时，总数未知，仅列出已知结果。</p></section>
 <section><h2>主题检索 · 2</h2><div id="topics"></div></section>

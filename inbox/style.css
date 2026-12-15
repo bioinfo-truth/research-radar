@@ -326,3 +326,27 @@ dialog label, .results a { display: block; }
 .subscriptions details form { margin-top: 12px; align-items: end; }
 .subscriptions :is(button, input) { min-height: 44px; font-size: 16px; }
 .subscriptions ol { padding-inline-start: 1.6em; }
+
+#guest-search form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
+  align-items: end;
+  gap: 12px;
+  margin-block: 12px;
+}
+#guest-search :is(#saved-topics, .exports) {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+#guest-search button { overflow-wrap: anywhere; }
+#guest-search button[aria-pressed=true], #guest-search #search-state {
+  background: var(--mint);
+  color: var(--accent);
+}
+#guest-search :is(#saved-topics:not(:empty), #editor, #collection) { margin-top: 16px; }
+#guest-search #search-state { margin-block: 12px; padding: 10px; border-radius: 8px; }
+#guest-search summary { cursor: pointer; border-top: 1px solid var(--line); }
+#guest-search ol { line-height: 1.5; }
+#guest-search small { color: var(--muted); }
+#guest-search .exports { margin-block: 12px; }

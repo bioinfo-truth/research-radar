@@ -12,7 +12,7 @@ const errors = [];
 
 async function open(browser, width, colorScheme) {
   const page = await browser.newPage({viewport: {width, height: 800}, colorScheme,
-                                      serviceWorkers: "block"});
+                                      acceptDownloads: true, serviceWorkers: "block"});
   page.setDefaultTimeout(3000);
   const seen = new Set();
   page.on("pageerror", e => errors.push(e.message));
@@ -184,6 +184,120 @@ async function exercise(page, name) {
   return old;
 }
 
+async function csv(page, label, controls = page.locator("#collection > .exports")) {
+  const [download] = await Promise.all([
+    page.waitForEvent("download"),
+    controls.getByText(label).click()
+  ]);
+  assert.match(download.suggestedFilename(), /^合成-.*\.csv$/);
+  const data = fs.readFileSync(await download.path(), "utf8");
+  assert.equal(data[0], "\uFEFF");
+  return data.slice(1).split("\r\n");
+}
+
+async function backfill(page) {
+  const create = () => page.getByRole("button", {name: "新建课题"}).click();
+  const run = () => page.getByRole("button", {name: "立即搜索"}).click();
+  const query = value => page.fill("#topic-query", value);
+  const saved = page.locator("#saved-topics button");
+  const status = () => page.innerText("#search-state");
+  const papers = page.locator("#round li");
+  await create();
+  assert(await page.locator("#topic-name").evaluate(el => el === document.activeElement));
+  await page.fill("#topic-name", "菌群移植文献练习");
+  await query("FMT");
+  await run();
+  assert.match(await status(), /未保存.*已执行.*命中 2/);
+  assert.deepEqual(await papers.locator("strong").allTextContents(), ["FMT 练习甲", "FMT 随访练习乙"]);
+  await page.click("#save-topic");
+  assert.match(await status(), /已保存 v1/);
+  await page.reload();
+  await saved.first().click();
+  assert.equal(await page.inputValue("#topic-query"), "FMT");
+  await query("随访");
+  assert.match(await status(), /未执行/);
+  assert.equal(await papers.count(), 0);
+  await run();
+  assert.equal(await papers.count(), 2);
+  assert.match(await page.innerText("#collection"), /4 条命中 · 3 篇唯一论文/);
+  const log = await csv(page, "下载检索记录 CSV");
+  assert.equal(log.length, 3);
+  assert.equal(log[0], "topic_id,version,batch_id,source,query,date_basis,start,end,executed_at,state,hit_count,unique_count");
+  const ids = log.slice(1).map((line, i) => {
+    const row = line.slice(1, -1).split('","');
+    assert.deepEqual(row.slice(3, 8), ["合成 PubMed", i ? "随访" : "FMT", "crdt", "2025-01-01", "2025-01-03"]);
+    assert.equal(row[1], String(i + 1));
+    assert.match(row[8], /Z$/);
+    assert.deepEqual(row.slice(9), ["complete", "2", "2"]);
+    return row[2];
+  });
+  assert.notEqual(ids[0], ids[1]);
+  const works = await csv(page, "下载待筛题录 CSV");
+  assert.equal(works[0], "title,authors,year,journal,pmid,doi,source,batch_ids");
+  assert.equal(works.length, 4);
+  require("node:child_process").execFileSync("python3", ["-B", "-m", "inbox.evidence.compare_backfills"], {
+    input: JSON.stringify([works.join("\r\n"), log.join("\r\n")])
+  });
+  assert.match(works[1], /"2024".*"900111001"/);
+  assert(works[2].endsWith('"900111002","","合成 PubMed","' + ids.join("|") + '"'));
+  assert.match(works[3], /丙","","2025","虚构期刊","900111003"/);
+  await run();
+  assert.match(await page.innerText("#collection"), /6 条命中 · 3 篇唯一论文/);
+  await query("fmt");
+  for (const key of ["start", "end"]) await page.fill("#topic-" + key, "2025-01-02");
+  await run();
+  assert.equal(await papers.count(), 1);
+  assert.match(await papers.innerText(), /900111002/);
+  await page.click("#save-topic");
+  await query('=1,"x"');
+  await run();
+  assert.match(await status(), /无结果/);
+  await page.fill("#topic-start", "2025-01-03");
+  await run();
+  assert.match(await status(), /失败/);
+  await query("");
+  await run();
+  assert.match(await status(), /未完成/);
+  const history = await csv(page, "下载检索记录 CSV");
+  assert(history.at(-3).includes(`"'=1,""x"""`));
+  assert.match(history.at(-3), /"complete","0","0"$/);
+  assert.match(history.at(-2), /"failed","",""$/);
+  assert.match(history.at(-1), /"incomplete","",""$/);
+  await page.reload();
+  await saved.first().click();
+  assert.equal(await page.inputValue("#topic-start"), "2025-01-02");
+  assert.equal(await page.inputValue("#topic-query"), "fmt");
+  const first = page.locator("#collection details").last();
+  await first.locator("summary").click();
+  assert.equal(await first.locator("li").count(), 2);
+  const one = await csv(page, "下载待筛题录 CSV", first);
+  assert.equal(one.length, 3);
+  assert(one[2].endsWith('"' + ids[0] + '"'));
+  await layout(page);
+  await create();
+  await page.fill("#topic-name", "<b>独立</b>");
+  await query("FMT 随访");
+  await page.click("#save-topic");
+  assert.match(await status(), /已保存.*未执行/);
+  await page.getByLabel("检索词", {exact: true}).press("Enter");
+  assert(await page.locator("#search-state").evaluate(el => el === document.activeElement));
+  assert.equal(await papers.count(), 1);
+  assert.equal(await page.locator("#collection details").count(), 1);
+  await page.evaluate(() => {
+    catalog.push({...catalog[0], doi: "DOI: 10.1234/TEST"});
+  });
+  await query("练习甲");
+  await run();
+  assert.match(await status(), /命中 2 条 · 去重 1 篇/);
+  await page.evaluate(() => { catalog.at(-1).pmid = "900111004"; });
+  await run();
+  assert.match(await status(), /失败.*冲突.*待核/);
+  assert.match(await page.innerText("#collection"), /3 条命中 · 2 篇唯一论文/);
+  assert.equal(await saved.count(), 2);
+  assert.equal(await page.locator("#saved-topics b").count(), 0);
+  await initial(page);
+}
+
 (async () => {
   const browser = await chromium.launch();
   try {
@@ -191,6 +305,16 @@ async function exercise(page, name) {
     for (const scheme of ["light", "dark"]) {
       const pages = await Promise.all([1280, 360].map(width => open(browser, width, scheme)));
       const [a, b] = pages;
+      await backfill(a);
+      await b.reload();
+      assert.equal(await b.locator("#saved-topics button").count(), 0);
+      await backfill(b);
+      await a.click("#reset");
+      await a.reload();
+      assert.equal(await a.locator("#saved-topics button").count(), 0);
+      await b.reload();
+      assert.equal(await b.locator("#saved-topics button").count(), 2);
+      await b.click("#reset");
       const [old] = await Promise.all([exercise(a, "合成甲"), exercise(b, "<b>合成乙</b>")]);
       await a.click("#reset");
       await a.reload();

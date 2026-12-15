@@ -11,7 +11,7 @@ assert.deepEqual(fs.readdirSync(directory).sort(), files);
 const errors = [];
 
 async function open(browser, width, colorScheme) {
-  const page = await browser.newPage({viewport: {width, height: 900}, colorScheme,
+  const page = await browser.newPage({viewport: {width, height: 800}, colorScheme,
                                       serviceWorkers: "block"});
   page.setDefaultTimeout(3000);
   const seen = new Set();
@@ -48,7 +48,78 @@ async function initial(page) {
   assert.equal(await page.locator("#total li a").count(), 4);
 }
 
+async function sources(page) {
+  await page.click("#total summary");
+  for (const [paper, topic, row] of [["900000003", "A", 1], ["900000003", "B", 0],
+                                     ["900000001", "A", 0]]) {
+    const item = page.locator("#total li").filter({hasText: paper});
+    await item.locator("a").filter({hasText: "课题 " + topic}).click();
+    await page.waitForSelector("#detail h2");
+    assert.equal(await page.innerText("#detail h2"), "合成课题 " + topic);
+    const rows = page.locator("#detail li");
+    assert.equal(await rows.count(), 2);
+    assert.equal(await rows.filter({hasText: "本次查看"}).count(), 1);
+    assert.match(await rows.nth(row).innerText(), new RegExp("本次查看.*" + paper));
+    await layout(page);
+    await page.click("#detail a");
+  }
+}
+
+async function queries(page) {
+  const topics = page.locator("#topics article");
+  const values = ["fixture AND comparison", "fixture OR review"];
+  const choose = i => topics.nth(i).locator("select").selectOption(values[i]);
+  const save = i => topics.nth(i).locator("button").click();
+  const tracking = page.locator("#tracking");
+  assert.match(await topics.first().locator("form").innerText(),
+               /清空课题 A 和关联关键论文 A 的检查记录，课题 B 不受影响/);
+  assert.match(await topics.last().locator("form").innerText(), /仅清空课题 B 的检查记录/);
+  for (const first of [0, 1]) {
+    const other = 1 - first;
+    await choose(0);
+    await choose(1);
+    await layout(page);
+    await save(first);
+    const pending = topics.nth(other);
+    assert.equal(await pending.locator("select").inputValue(), values[other]);
+    assert.match(await pending.innerText(), new RegExp("v" + (other + 1) + "[\\s\\S]*未保存"));
+    assert.equal(await page.getByText("未保存", {exact: true}).count(), 1);
+    for (const card of first ? [topics.last()] : [topics.first(), tracking]) {
+      assert.match(await card.innerText(), /未检查[\s\S]*无记录/);
+      assert.equal(await card.locator("a").count(), 0);
+    }
+    if (first) assert.match(await tracking.innerText(), /成功/);
+    await pending.locator("dl a").last().click();
+    await page.waitForSelector("#detail h2");
+    assert.match(await page.innerText("#detail"), /成功/);
+    assert.doesNotMatch(await page.innerText("#detail"), /本次查看/);
+    await page.click("#detail a");
+    await save(other);
+    assert.match(await page.innerText("[role=status]"), /已保存/);
+    await page.reload();
+    for (const i of [0, 1]) {
+      assert.equal(await topics.nth(i).locator("select").inputValue(), values[i]);
+      assert.match(await topics.nth(i).innerText(), i === first ? /v3/ : /v4/);
+    }
+    assert.doesNotMatch(await page.innerText("#topics"), /未保存/);
+    await page.click("#reset");
+  }
+  await choose(1);
+  await page.click("#tracking button");
+  assert.match(await topics.last().innerText(), /未保存/);
+  await page.reload();
+  assert.equal(await topics.last().locator("select").inputValue(), "fixture");
+  await choose(0);
+  await choose(1);
+  await page.click("#reset");
+  assert.doesNotMatch(await page.innerText("#topics"), /未保存/);
+  for (const i of [0, 1]) assert.equal(await topics.nth(i).locator("select").inputValue(), "fixture");
+}
+
 async function exercise(page, name) {
+  await initial(page);
+  await sources(page);
+  await queries(page);
   await initial(page);
   await page.click("#total summary");
   await layout(page);
@@ -98,6 +169,11 @@ async function exercise(page, name) {
   await page.goForward();
   await page.waitForSelector("#detail", {state: "hidden"});
   await page.goto(old);
+  await page.getByText(/此明细已失效/).waitFor();
+  await page.goBack();
+  await page.waitForSelector("#detail", {state: "hidden"});
+  await page.goForward();
+  await page.getByText(/此明细已失效/).waitFor();
   await page.reload();
   assert.match(await page.innerText("#detail"), /已失效/);
   assert.equal(await page.locator("#topics select").last().inputValue(), "fixture AND comparison");

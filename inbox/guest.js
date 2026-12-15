@@ -36,6 +36,8 @@ function load() {
 }
 
 let state = load();
+// Pending choices stay in this page only. Versions and receipts use saved state.
+let choices = [...state.queries];
 
 function save(message) {
   store(state);
@@ -65,8 +67,21 @@ function render() {
     article.querySelector(".muted").append(" · v" + state.versions[i]);
     article.append(clone("query"));
     const select = article.querySelector("select");
-    select.selectedIndex = index;
-    article.querySelector("form").onsubmit = event => {
+    const form = article.querySelector("form");
+    const impact = form.querySelector(".muted");
+    impact.id = "impact-" + i;
+    impact.textContent = i === 0
+      ? "更改后创建新版本，清空课题 A 和关联关键论文 A 的检查记录，课题 B 不受影响。"
+      : "更改后创建新版本，仅清空课题 B 的检查记录。";
+    form.querySelector("button").setAttribute("aria-describedby", impact.id);
+    select.selectedIndex = choices[i];
+    function updateChoice() {
+      choices[i] = select.selectedIndex;
+      form.querySelector("strong").textContent = choices[i] === index ? "" : "未保存";
+    }
+    select.onchange = updateChoice;
+    updateChoice();
+    form.onsubmit = event => {
       event.preventDefault();
       if (select.selectedIndex === index) {
         statusLine.textContent = "检索式未改变。";
@@ -104,18 +119,34 @@ function render() {
   // A receipt link is valid only in the snapshot from which it was opened.
   for (const link of document.querySelectorAll("article a, #total a")) {
     link.hash += "/" + state.generation;
+    const item = link.closest("li");
+    if (item) link.hash += "/" + workId(item);
   }
   showReceipt();
+}
+
+// The shared results renderer prints the canonical work number as #N.
+function workId(item) {
+  return item.querySelector("span.muted").textContent.slice(1);
 }
 
 function showReceipt() {
   detail.replaceChildren();
   detail.hidden = !location.hash;
   if (detail.hidden) return;
-  const current = Array.from(document.querySelectorAll("article a"))
+  const current = Array.from(document.querySelectorAll("article a, #total a"))
     .some(link => link.hash === location.hash);
   if (current) {
-    detail.append(clone(location.hash.slice(1).split("/")[0]));
+    const [receipt, , work] = location.hash.slice(1).split("/");
+    detail.append(clone(receipt));
+    if (work) {
+      const item = Array.from(detail.querySelectorAll("li")).find(row => workId(row) === work);
+      if (item) {
+        const marker = document.createElement("strong");
+        marker.textContent = "本次查看 · ";
+        item.prepend(marker);
+      }
+    }
     const results = detail.querySelector("details");
     if (results) results.open = true;
   } else {
@@ -161,6 +192,7 @@ register.onsubmit = event => {
 
 find("#reset").onclick = () => {
   state = initial();
+  choices = [...state.queries];
   error.textContent = "";
   register.reset();
   find("#register").open = false;
@@ -169,7 +201,12 @@ find("#reset").onclick = () => {
 };
 
 function refresh() {
-  if (persistent) state = load();
+  if (persistent) {
+    const next = load();
+    choices = choices.map((choice, i) =>
+      next.versions[i] === state.versions[i] ? choice : next.queries[i]);
+    state = next;
+  }
   render();
 }
 

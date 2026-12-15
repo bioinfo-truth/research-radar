@@ -106,8 +106,8 @@ def build(output):
 <button class="primary">登记期刊</button></form><p class="error" role="alert"></p></details>
 <div id="journals"></div></section>
 <template id="query"><form class="panel-heading">
-<label>合成检索式<select>{options}</select></label>
-<span class="muted">更改后创建新版本，相关检查记录清空。</span>
+<label>合成检索式 <strong aria-live="polite"></strong><select>{options}</select></label>
+<span class="muted"></span>
 <button>保存检索</button></form></template>
 {cards}
 </main></body></html>

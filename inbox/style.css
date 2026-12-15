@@ -350,3 +350,18 @@ dialog label, .results a { display: block; }
 #guest-search ol { line-height: 1.5; }
 #guest-search small { color: var(--muted); }
 #guest-search .exports { margin-block: 12px; }
+
+.guest-live .masthead-inner { justify-content: space-between; }
+.guest-live #guest-search form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.guest-live #guest-search input { display: block; min-width: 0; }
+.guest-live #guest-search li { padding-block: 10px; border-bottom: 1px solid var(--line); }
+.guest-live #guest-search li a { display: inline-block; padding-block: 8px; }
+.guest-live #guest-search h3 { margin-block: 16px 6px; }
+.guest-live #guest-search #search-state[data-state=failed] { background: var(--rose); color: var(--danger); }
+.guest-live #guest-search #search-state:is([data-state=partial], [data-state=truncated]) {
+  background: var(--sand);
+  color: var(--amber);
+}
+@media (max-width: 600px) {
+  .guest-live #guest-search form { grid-template-columns: minmax(0, 1fr); }
+}

@@ -19,7 +19,7 @@ async function csv(container, label) {
 
 // Corrupt only the response to the browser, after the real application
 // has handled the confirmation. Each case has its own session and library.
-async function responseCase(page, scenario) {
+async function responseCase(page, scenario, once) {
   const failed = scenario === "upstream";
   const uncertain = !failed && scenario !== "control";
   const confirmations = [], checks = [], retries = [];
@@ -44,20 +44,26 @@ async function responseCase(page, scenario) {
   const history = page.locator("#collection details");
   const exports = page.locator("#collection > .exports");
   const receipt = page.locator("#z-receipt");
-  const saved = () => page.evaluate(() =>
-    JSON.parse(localStorage.getItem("research-radar-guest-pubmed-v1")).searches[0].batches);
+  async function batches() {
+    const stored = await page.evaluate(() => localStorage.getItem("research-radar-guest-pubmed-v1"));
+    if (!once) return JSON.parse(stored).searches[0].batches;
+    assert.equal(stored, null);
+    assert.equal(await page.evaluate(() => sessionStorage.length), 0);
+    return page.evaluate(() => current.batches);
+  }
   async function reopen() {
     await page.reload();
     await page.click("#saved-topics button");
     await page.locator("#z-target").filter({hasText: "待筛11"}).waitFor();
   }
+  assert.equal((await page.innerText("#editor .primary")).includes("只查一次"), once);
   await page.click("#editor .primary");
   await page.waitForSelector("#editor .primary:enabled");
-  const [initial] = await saved();
+  const [initial] = await batches();
   assert.equal(initial.request_id, confirmations[0].request_id);
   const id = initial.batch_id;
   async function inspect(pending) {
-    const rows = await saved();
+    const rows = await batches();
     assert.equal(rows.length, 1);
     const [batch] = rows;
     assert.equal(batch.batch_id, id);
@@ -89,8 +95,10 @@ async function responseCase(page, scenario) {
     }
   }
   await inspect(uncertain);
-  await reopen();
-  await inspect(uncertain);
+  if (!once) {
+    await reopen();
+    await inspect(uncertain);
+  }
   if (scenario === "aborted") {
     // Exercise the poll after recovery, even when the synthetic worker
     // has already finished by the time the browser reopens the topic.
@@ -102,15 +110,21 @@ async function responseCase(page, scenario) {
   }
   for (const recover of [uncertain, false]) {
     const start = checks.length;
-    await receipt.getByText("核验批次状态").click();
+    await Promise.all([page.waitForResponse("**/api/zotero/status"),
+      receipt.getByText("核验批次状态").click()]);
     const expected = failed ? /实取 0.*新建 0/ : /实取 2.*新建 2/;
     await receipt.filter({hasText: expected}).waitFor();
     assert.match(await history.locator(".sync-result").textContent(), expected);
     assert.deepEqual(checks[start], {request_id: initial.request_id, ...(recover ? {recover: true} : {})});
     await inspect(false);
-    await reopen();
+    if (!once) await reopen();
   }
-  await inspect(false);
+  if (once) {
+    await page.reload();
+    assert.equal(await page.locator("#saved-topics button").count(), 0);
+    assert.equal(await history.count(), 0);
+    assert.equal(await page.evaluate(() => localStorage.getItem("research-radar-guest-pubmed-v1")), null);
+  } else await inspect(false);
   assert.equal(confirmations.length, 1);
   assert.equal(retries.length, 0);
 }
@@ -202,6 +216,7 @@ async function recovery(page, searches) {
 
 async function visitor(browser, width, user) {
   const recovering = !!process.argv[3];
+  const once = process.argv[5] === "--once";
   const context = await browser.newContext({viewport: {width, height: 850},
     timezoneId: "Asia/Hong_Kong", serviceWorkers: "block"});
   let consent, searches = [];
@@ -227,7 +242,7 @@ async function visitor(browser, width, user) {
   await page.click("#manual");
   await page.fill("#topic-name", "private-local");
   await page.fill("#topic-query", "seventeen");
-  await page.click("#save-topic");
+  if (!once) await page.click("#save-topic");
   await page.click("#z-settings summary");
   const status = text => page.locator("#z-status").filter({hasText: text}).waitFor();
   await status("未连接");
@@ -244,7 +259,7 @@ async function visitor(browser, width, user) {
   await status("已开启");
   assert.match(await page.innerText("#z-target"), new RegExp("待筛" + user));
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-  if (process.argv[4]) return responseCase(page, process.argv[4]);
+  if (process.argv[4]) return responseCase(page, process.argv[4], once);
   if (recovering) return recovery(page, searches);
   await page.check("#z-only");
   await page.click("#editor .primary");

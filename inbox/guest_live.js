@@ -75,13 +75,16 @@ function storeTopic(topic, appendOnly) {
   listTopics();
 }
 
-function persistBatch(topic, batch) {
-  if (!topic.saved) return;
-  return withStorageLock(() => {
+function recordBatch(topic, batch) {
+  // Both confirmation and read-only recovery update the same batch ID.
+  // Only explicitly saved topics participate in cross-tab storage.
+  function update() {
     if (drafts.get(topic.id) !== topic) return;
     topic.batches = mergeBatches(topic.batches, [batch]);
-    storeTopic(topic, true);
-  });
+    if (topic.saved) storeTopic(topic, true);
+    else listTopics();
+  }
+  return topic.saved ? withStorageLock(update) : update();
 }
 
 function refreshLive() {
@@ -224,7 +227,7 @@ async function searchLive(topic, batch) {
     if (response.status !== 200) {
       // The gateway may have lost a successful response. Only explicit
       // validation/authorization rejections or a PubMed failure are final.
-      if (plan && topic.saved && ![400, 403].includes(response.status) && !confirmedFailure(data)) {
+      if (plan && ![400, 403].includes(response.status) && !confirmedFailure(data)) {
         batch = unconfirmed(batch);
       } else failure(batch, response.status, reason || "http_" + response.status, data);
     } else {
@@ -232,12 +235,12 @@ async function searchLive(topic, batch) {
         Object.assign(batch, decodeResult(data), {reason});
         if (plan) receipts.set(batch.request_id, decodeSync(data.sync));
       } catch {
-        if (plan && topic.saved) batch = unconfirmed(batch);
+        if (plan) batch = unconfirmed(batch);
         else failure(batch, 502, "missing_response");
       }
     }
   } catch {
-    if (plan && topic.saved) batch = unconfirmed(batch);
+    if (plan) batch = unconfirmed(batch);
     else if (controller.signal.aborted) failure(batch, 504, "timeout");
     else failure(batch, 0, "network");
   } finally {
@@ -246,11 +249,7 @@ async function searchLive(topic, batch) {
 
   try {
     if (drafts.get(topic.id) !== topic) return;
-    if (topic.saved) await persistBatch(topic, batch);
-    else {
-      topic.batches.push(batch);
-      listTopics();
-    }
+    await recordBatch(topic, batch);
     // The response and request ID are durable for saved topics before
     // refreshing the consumed preview, even if that request never returns.
     if (plan && current === topic && destination === plan) {
@@ -932,12 +931,12 @@ function renderReceipt(container, batch) {
         for (const control of copy.querySelectorAll("button")) control.disabled = true;
       }
       const topic = current;
-      const recover = op === "status" && topic.saved && needsRecovery(batch);
+      const recover = op === "status" && needsRecovery(batch);
       try {
         const data = await zoteroPost(op, {request_id: id, ...(recover ? {recover: true} : {})});
         if (epoch !== connectionEpoch) return;
         if (recover) {
-          await persistBatch(topic, restoreResponse(batch, data));
+          await recordBatch(topic, restoreResponse(batch, data));
           if (epoch !== connectionEpoch) return;
         }
         receipts.set(id, decodeSync(data.sync));

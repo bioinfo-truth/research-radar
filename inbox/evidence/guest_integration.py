@@ -1,4 +1,5 @@
 """Browser → loopback application → synthetic E-utilities transport."""
+import argparse
 import subprocess
 import threading
 import time
@@ -37,6 +38,10 @@ def respond(request, timeout):
     if term == '"sleep quality"':
         assert "datetype" not in args
         return page([A, B])
+    if term.endswith(' AND "headache"[tiab]'):
+        assert "night shift work" in term.lower() and "migraine" in term.lower()
+        assert args["mindate"] == ["2025/01/01"] and args["maxdate"] == ["2025/01/03"]
+        return page([A, B])
     if term == "二":
         assert args["datetype"] == ["crdt"]
         assert args["mindate"] == ["2025/01/01"] and args["maxdate"] == ["2025/01/03"]
@@ -67,16 +72,21 @@ def respond(request, timeout):
 
 
 if __name__ == "__main__":
-    with GuestServer() as server, patch.object(guest_pubmed, "build_opener") as opener:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--model-port", type=int)
+    port = parser.parse_args().model_port
+    with GuestServer(model_port=port) as server, patch.object(guest_pubmed, "build_opener") as opener:
         opener.return_value.open.side_effect = respond
         thread = threading.Thread(target=server.serve_forever)
         thread.start()
         try:
             subprocess.run(["node", Path(__file__).with_name("guest_live_browser.cjs"),
-                            "--server", f"http://{server.host}/"], check=True, timeout=180)
+                            "--server", f"http://{server.host}/",
+                            *(["--inference"] if port else [])], check=True, timeout=300)
             terms = [parse_qs(call.args[0].data.decode())["term"][0]
                      for call in opener.return_value.open.call_args_list
                      if call.args[0].full_url == guest_pubmed.BASE + "esearch.fcgi"]
+            assert sum(t.endswith(' AND "headache"[tiab]') for t in terms) == (2 if port else 0)
             # One confirmed edit per viewport and theme, despite double clicks.
             assert terms.count('"sleep duration" AND "working memory"') == 4
             assert terms.count('"sleep quality"') == 4

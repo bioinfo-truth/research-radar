@@ -6,7 +6,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from . import guest_pubmed
+from . import guest_agent, guest_pubmed
 from .guest import build_live
 
 ASSETS = {"index.html": "text/html", "theme.js": "text/javascript",
@@ -14,7 +14,8 @@ ASSETS = {"index.html": "text/html", "theme.js": "text/javascript",
 
 
 class GuestServer(ThreadingHTTPServer):
-    def __init__(self, port=0):
+    def __init__(self, port=0, *, model_port=None):
+        self.model_port = model_port
         with TemporaryDirectory() as directory:
             site = Path(directory) / "live"
             build_live(site)
@@ -78,7 +79,7 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(200, *asset)
 
     def do_POST(self):
-        if self.path != "/api/pubmed/search":
+        if self.path not in ("/api/pubmed/search", "/api/pubmed/suggest"):
             return self.reply(404)
         if not self.allowed() or self.headers.get_all("Origin") != ["http://" + self.server.host]:
             return self.reply(403)
@@ -93,13 +94,18 @@ class Handler(BaseHTTPRequestHandler):
         body = self.rfile.read(size)
         if len(body) != size:
             return self.reply(400)
-        status, result = guest_pubmed.handle_search(body)
+        if self.path == "/api/pubmed/suggest":
+            status, result = guest_agent.handle_suggest(body, self.server.model_port)
+        else:
+            status, result = guest_pubmed.handle_search(body)
         self.reply(status, "application/json", json.dumps(result, ensure_ascii=False).encode())
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=0)
-    with GuestServer(parser.parse_args().port) as server:
+    parser.add_argument("--model-port", type=int, help="isolated loopback llama-server port")
+    args = parser.parse_args()
+    with GuestServer(args.port, model_port=args.model_port) as server:
         print(f"http://{server.host}/", flush=True)
         server.serve_forever()

@@ -196,7 +196,20 @@ function liveInput(input) {
   return input;
 }
 
+let generation;
+function stopGeneration(message = "") {
+  if (generation) {
+    generation.controller.abort();
+    clearTimeout(generation.timer);
+    generation = null;
+  }
+  find("#generate").disabled = false;
+  find("#cancel-generation").hidden = true;
+  find("#generation-status").textContent = message;
+}
+
 function clearDraft() {
+  stopGeneration();
   for (const id of ["#suggestions", "#draft-note", "#query-preview", "#query-count"]) {
     find(id).replaceChildren();
   }
@@ -204,6 +217,7 @@ function clearDraft() {
 }
 
 function showDraft() {
+  stopGeneration();
   if (!draftViews.has(current)) {
     const {query, name, basis} = current.input;
     draftViews.set(current, {query, name, basis: basis ?? (query ? name : null), open: !!query});
@@ -218,6 +232,9 @@ function showDraft() {
 
 function editDraft(target) {
   const view = draftViews.get(current);
+  if (target.id === "topic-name") {
+    stopGeneration(generation ? "课题已变更，已取消生成。" : "");
+  }
   view.name = find("#topic-name").value;
   view.query = find("#topic-query").value;
   if (target.id === "topic-query") {
@@ -243,7 +260,7 @@ function previewDraft() {
   find("#undo-query").hidden = !view.undo;
   const outdated = view.topic !== undefined && view.topic !== view.name.trim();
   find("#suggestions").hidden = !view.result || outdated;
-  find("#generate").textContent = view.result ? "重新生成检索式" : "生成检索式";
+  find("#generate").textContent = view.result?.state ? "重新生成检索式" : "智能体生成检索式";
   find("#draft-note").textContent = [view.error,
     staleDraft(current.input) || outdated ? "课题已变更，请复核旧稿或重新生成。" : ""
   ].filter(Boolean).join(" ");
@@ -271,14 +288,26 @@ function renderSuggestions(view) {
   panel.replaceChildren();
   if (!view.result) return;
   const {concepts, candidates, unresolved} = view.result;
-  panel.append(element("h3", "核对建议"), element("p", "OR 匹配任一同义词，AND 要求各组同时出现，可能漏掉未提及某组的文献。"));
-  for (const {source, terms, reason} of concepts) {
+  const agent = !!view.result.state;
+  const roles = {core: "核心", optional: "可选", excluded: "排除", uncertain: "待确认"};
+  panel.append(element("h3", agent ? "智能体建议 · 请核对" : "本机规则辅助 · 未使用智能体"),
+    element("p", "请核对原意、否定和遗漏。未验证 MeSH、语法或命中数。"), element("p", "OR 匹配任一同义词，AND 要求各组同时出现，可能漏掉未提及某组的文献。"));
+  for (const {source, terms, reason, role} of concepts) {
     const row = element("p", "");
-    row.append(element("strong", source), " → " + terms.join(" OR ") + " · " + reason);
+    row.append(element("strong", agent ? roles[role] + " · " + source : source), " → " + (terms.join(" OR ") || "未列对应词") + " · " + reason);
     panel.append(row);
   }
+  if (agent) {
+    const check = element("details", "");
+    check.append(element("summary", "对照本机规则词表（仅供参考）"));
+    const local = suggestPubMed(view.topic);
+    for (const c of local.concepts) check.append(element("p", c.source + " → " + c.terms.join(" OR ")));
+    if (!local.concepts.length) check.append(element("p", "词表暂无匹配。"));
+    if (local.unresolved.length) check.append(element("p", "规则待确认：" + local.unresolved.join("、")));
+    panel.append(check);
+  }
   if (unresolved.length || !candidates.length) {
-    const warning = element("p", (unresolved.length ? "待确认：" + unresolved.map(word =>
+    const warning = element("p", (unresolved.length ? "待确认：" + unresolved.map(word => agent ? word :
       word + (concepts.some(c => c.source === word) ? "（已纳入）" : "（未纳入）")).join("、") : "") +
       (!candidates.length ? " 暂无可靠建议，原稿保留。" : "") + " 请在课题中补词后重新生成，或直接修改检索式。");
     warning.className = "uncertain";
@@ -300,6 +329,7 @@ function renderSuggestions(view) {
 }
 
 find("#manual").onclick = () => {
+  stopGeneration();
   const view = draftViews.get(current);
   view.open = true;
   view.error = "";
@@ -308,7 +338,8 @@ find("#manual").onclick = () => {
   find("#topic-query").focus();
 };
 
-find("#generate").onclick = () => {
+find("#rules").onclick = () => {
+  stopGeneration();
   const view = draftViews.get(current);
   const topic = view.name.trim();
   if (!topic) {
@@ -342,4 +373,82 @@ find("#undo-query").onclick = () => {
   current.input = readInput();
   displaySearch("", false);
   find("#topic-query").focus();
+};
+
+find("#cancel-generation").onclick = () => {
+  stopGeneration("已取消生成，原稿保留。");
+  find("#generate").focus();
+};
+
+async function readSuggestion(response) {
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder("utf-8", {fatal: true});
+  let bytes = 0, json = "";
+  while (true) {
+    const {done, value} = await reader.read();
+    if (done) break;
+    bytes += value.byteLength;
+    if (bytes > 65536) throw new Error("oversized response");
+    json += decoder.decode(value, {stream: true});
+  }
+  return decodeSuggestion(JSON.parse(json + decoder.decode()));
+}
+
+find("#generate").onclick = async () => {
+  if (generation) return;
+  const view = draftViews.get(current);
+  const topic = view.name.trim();
+  const body = JSON.stringify({topic});
+  if (!topic || [...topic].length > 300 || new TextEncoder().encode(body).length > 4096) {
+    view.error = topic ? "课题过长，请缩短至 300 字以内再生成。" : "请先填写课题，或选择手动编写。";
+    previewDraft();
+    find("#topic-name").focus();
+    return;
+  }
+  const controller = new AbortController();
+  const request = {controller};
+  generation = request;
+  const messages = {400: "请检查课题输入", 403: "请求来源未获允许", 429: "智能体繁忙",
+    502: "智能体返回的建议无效", 503: "智能体未配置或暂不可用", 504: "生成超时"};
+  function fail(reason) {
+    if (generation !== request) return;
+    const focus = document.activeElement === find("#cancel-generation");
+    stopGeneration();
+    if (focus) find("#generate").focus();
+    view.error = reason + "，生成未成功，原稿保留。请重试、使用本机规则辅助或手动编写。";
+    previewDraft();
+  }
+  request.timer = setTimeout(() => fail(messages[504]), 120000);
+  view.error = "";
+  view.result = view.topic = undefined;
+  previewDraft();
+  find("#generate").disabled = true;
+  find("#cancel-generation").hidden = false;
+  find("#generation-status").textContent = "智能体正在生成并校核建议…";
+  find("#cancel-generation").focus();
+  let response, result;
+  try {
+    response = await fetch("/api/pubmed/suggest", {
+      method: "POST", mode: "same-origin", credentials: "omit", redirect: "error",
+      cache: "no-store", headers: {"Content-Type": "application/json"},
+      body, signal: controller.signal
+    });
+    if (response.status !== 200) return fail(messages[response.status] || "智能体不可用");
+    result = await readSuggestion(response);
+  } catch {
+    return fail(response ? messages[502] : "连接中断");
+  }
+  if (generation !== request) return;
+  const focus = document.activeElement === find("#cancel-generation");
+  const first = result.candidates.find(c => c.kind === "recommended");
+  // Never replace even an intentionally cleared edit on asynchronous completion.
+  const fill = first && !view.query && !view.edited;
+  if (fill) replaceQuery(view, first.query);
+  Object.assign(view, {topic, result, open: true});
+  current.input = readInput();
+  showDraft();
+  displaySearch("", false);
+  find("#generation-status").textContent = !first ? "请补充课题，原稿保留。" :
+    fill ? "推荐式已填入，请核对后再确认检索。" : "建议已更新，原稿保留。可选择下方检索式替换。";
+  if (focus) find("#suggestions").focus();
 };

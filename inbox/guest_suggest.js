@@ -144,4 +144,27 @@ function suggestPubMed(topic) {
   return result;
 }
 
-if (typeof module !== "undefined" && module.exports) module.exports = {suggestPubMed};
+// Validate both paths before exposing any server text in the editor.
+const decodeSuggestion = data => {
+  const {state, concepts, candidates, unresolved} = data;
+  const text = value => typeof value === "string" && value.trim().length > 0;
+  const strings = values => Array.isArray(values) && values.every(text);
+  const invalid = () => { throw new Error("invalid suggestion"); };
+  if (!strings(unresolved) || !Array.isArray(candidates) || !Array.isArray(concepts) ||
+      !concepts.every(c => text(c.source) && strings(c.terms) && text(c.reason) &&
+        ["core", "optional", "excluded", "uncertain"].includes(c.role))) invalid();
+  if (state === "clarify") {
+    if (candidates.length || !unresolved.length) invalid();
+    return {state, concepts, candidates, unresolved};
+  }
+  if (state !== "ready" || !concepts.length || candidates.length < 2 || candidates.length > 3 ||
+      !candidates.every(c => ["recommended", "broader", "narrower"].includes(c.kind) &&
+        text(c.reason) && text(c.query) && [...c.query].length <= 300 &&
+        !/[\x00-\x1f\x7f]/.test(c.query)) ||
+      !candidates.some(c => c.kind === "recommended") ||
+      new Set(candidates.map(c => c.kind)).size !== candidates.length ||
+      new Set(candidates.map(c => c.query.trim().toLowerCase())).size !== candidates.length) invalid();
+  return {state, concepts, candidates, unresolved};
+};
+
+if (typeof module !== "undefined" && module.exports) module.exports = {suggestPubMed, decodeSuggestion};

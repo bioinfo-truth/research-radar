@@ -374,7 +374,7 @@ dialog label, .results a { display: block; }
   margin-top: 14px;
 }
 .guest-live #review > :is(label:first-child, p, strong, div, #undo-query),
-.guest-live #suggestions > :is(h3, p) { grid-column: 1 / -1; }
+.guest-live #suggestions > :is(h3, p, details) { grid-column: 1 / -1; }
 .guest-live #suggestions:not([hidden]) { grid-template-columns: minmax(0, 1fr); }
 @media (min-width: 840px) {
   .guest-live #suggestions:not([hidden]):has(article + article) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -384,6 +384,8 @@ dialog label, .results a { display: block; }
   padding: 12px;
   border-radius: 8px;
 }
+.guest-live #suggestions { overflow-wrap: anywhere; }
+.guest-live #suggestions summary { cursor: pointer; }
 .guest-live #query-preview { white-space: pre-wrap; }
 .guest-live #draft-note:not(:empty), .guest-live #suggestions .uncertain {
   padding: 8px;

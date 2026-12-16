@@ -164,14 +164,29 @@ def build_live(output):
     <button class="primary" id="create-topic">新建课题</button></div>
   <div id="saved-topics"></div>
   <div id="editor" hidden>
-    <p class="muted" id="search-help">日期留空表示不限。限定区间请同时填写 PubMed 建档日（crdt，含首尾），发表年另列。</p>
-    <form autocomplete="off" novalidate aria-describedby="search-help">
-      <label>课题名称<input id="topic-name" required maxlength="120"></label>
-      <label>检索式（最多 300 字）<input id="topic-query" required spellcheck="false"></label>
-      <label>建档起日<input type="date" id="topic-start"></label>
-      <label>建档止日<input type="date" id="topic-end"></label>
-      <button class="primary">检索 PubMed</button>
-      <button type="button" id="save-topic">保存课题</button>
+    <form autocomplete="off" novalidate>
+      <label for="topic-name">你想研究什么？（用作课题名称，可改）</label>
+      <input id="topic-name" spellcheck="false" aria-describedby="topic-help" placeholder="输入课题或研究问题">
+      <p class="muted" id="topic-help">建议仅在本机生成。可补充关键词再生成，或直接手写，留空名称时用检索式命名。</p>
+      <div class="draft-actions">
+        <button type="button" id="generate">生成检索式</button>
+        <button type="button" id="manual">手动编写</button>
+      </div>
+      <p id="draft-note" role="alert"></p>
+      <div id="suggestions" tabindex="-1" role="region" aria-label="核对建议" hidden></div>
+      <div id="review" hidden>
+        <label>检索式（可编辑）<textarea id="topic-query" rows="4" required spellcheck="false"
+          aria-describedby="query-help query-count"></textarea></label>
+        <button type="button" id="undo-query" hidden>撤销替换</button>
+        <p id="query-help">保存和检索时去掉首尾空白，换行转为空格。请核对实际检索式。</p>
+        <strong id="query-count" aria-live="polite"></strong>
+        <div id="query-preview"></div>
+        <p class="muted" id="search-help">日期留空表示不限。限定区间请同时填写 PubMed 建档日（crdt，含首尾），发表年另列。</p>
+        <label>建档起日<input type="date" id="topic-start"></label>
+        <label>建档止日<input type="date" id="topic-end"></label>
+        <button type="button" id="save-topic">保存课题</button>
+        <button type="button" class="primary">确认检索 PubMed</button>
+      </div>
     </form>
     <p class="muted">可先查后存。保存后自动记录每轮检索。修改条件后请再点保存课题，刷新会清除未保存的草稿。</p>
     <p id="search-state" aria-live="polite"></p>
@@ -189,7 +204,11 @@ def _write(output, html, adapter):
     (output / "index.html").write_text(html, encoding="utf-8")
     for asset in ("style.css", "theme.js"):
         (output / asset).write_bytes((ROOT / asset).read_bytes())
-    (output / "guest.js").write_bytes((ROOT / adapter).read_bytes() + b"\n" + (ROOT / "guest.js").read_bytes())
+    scripts = [adapter]
+    if adapter == "guest_live.js":
+        scripts.append("guest_suggest.js")
+    scripts.append("guest.js")
+    (output / "guest.js").write_bytes(b"\n".join((ROOT / name).read_bytes() for name in scripts))
 
 
 if __name__ == "__main__":

@@ -66,12 +66,16 @@ window.addEventListener("storage", event => {
       continue;
     }
     if (pending.has(local)) continue;
-    const editing = !same(local.input, local.saved);
+    const view = draftViews.get(local);
+    const editing = !same(local.input, local.saved) ||
+      (view?.edited && view.query !== local.saved?.query);
     Object.assign(local, saved);
     if (editing) continue;
     local.input = saved.saved;
+    draftViews.delete(local);
     if (local === current) {
       for (const key of fields) find("#topic-" + key).value = local.input[key];
+      showDraft();
       displaySearch();
     }
   }
@@ -177,3 +181,165 @@ function csvObject(csv) {
   setTimeout(() => URL.revokeObjectURL(url), 30000);
   return url;
 }
+
+// Keep unsaved formatting, suggestions and undo local to this tab and topic.
+const draftViews = new WeakMap();
+function liveInput(input) {
+  input.query = input.query.replace(/\r?\n/g, " ");
+  input.name ||= input.query;
+  const view = draftViews.get(current);
+  // An unnamed manual draft uses the same normalized name before and after reload.
+  if (view && input.query) {
+    view.basis ??= input.name;
+    input.basis = view.basis;
+  }
+  return input;
+}
+
+function clearDraft() {
+  for (const id of ["#suggestions", "#draft-note", "#query-preview", "#query-count"]) {
+    find(id).replaceChildren();
+  }
+  find("#review").hidden = find("#suggestions").hidden = true;
+}
+
+function showDraft() {
+  if (!draftViews.has(current)) {
+    const {query, name, basis} = current.input;
+    draftViews.set(current, {query, name, basis: basis ?? (query ? name : null), open: !!query});
+  }
+  const view = draftViews.get(current);
+  find("#topic-query").value = view.query;
+  find("#topic-name").value = view.name;
+  find("#review").hidden = !view.open;
+  renderSuggestions(view);
+  previewDraft();
+}
+
+function editDraft(target) {
+  const view = draftViews.get(current);
+  view.name = find("#topic-name").value;
+  view.query = find("#topic-query").value;
+  if (target.id === "topic-query") {
+    view.basis = view.query ? view.name.trim() || null : null;
+    view.edited = true;
+  }
+  view.error = "";
+}
+
+function staleDraft(input) {
+  return input.basis != null && input.basis !== input.name;
+}
+
+function previewDraft() {
+  const view = draftViews.get(current);
+  if (!view) return;
+  const {query} = current.input;
+  const length = [...query].length;
+  const count = find("#query-count");
+  count.classList.toggle("over", length > 300);
+  count.textContent = length + " / 300 字" + (length > 300 ? " · 超限，请缩短" : "");
+  find("#query-preview").textContent = query || "尚未填写检索式";
+  find("#undo-query").hidden = !view.undo;
+  const outdated = view.topic !== undefined && view.topic !== view.name.trim();
+  find("#suggestions").hidden = !view.result || outdated;
+  find("#generate").textContent = view.result ? "重新生成检索式" : "生成检索式";
+  find("#draft-note").textContent = [view.error,
+    staleDraft(current.input) || outdated ? "课题已变更，请复核旧稿或重新生成。" : ""
+  ].filter(Boolean).join(" ");
+}
+
+function confirmDraft() {
+  return !staleDraft(current.input) || confirm("课题已变更。已核对旧稿，仍按当前检索式检索？");
+}
+
+function replaceQuery(view, query) {
+  if (view.query && view.query !== query) {
+    if (!confirm("替换当前检索式？可撤销本次替换。")) return false;
+    view.undo = {query: view.query, basis: view.basis};
+  }
+  view.error = "";
+  view.query = query;
+  view.basis = view.name.trim();
+  view.edited = false;
+  find("#topic-query").value = query;
+  return true;
+}
+
+function renderSuggestions(view) {
+  const panel = find("#suggestions");
+  panel.replaceChildren();
+  if (!view.result) return;
+  const {concepts, candidates, unresolved} = view.result;
+  panel.append(element("h3", "核对建议"), element("p", "OR 匹配任一同义词，AND 要求各组同时出现，可能漏掉未提及某组的文献。"));
+  for (const {source, terms, reason} of concepts) {
+    const row = element("p", "");
+    row.append(element("strong", source), " → " + terms.join(" OR ") + " · " + reason);
+    panel.append(row);
+  }
+  if (unresolved.length || !candidates.length) {
+    const warning = element("p", (unresolved.length ? "待确认：" + unresolved.map(word =>
+      word + (concepts.some(c => c.source === word) ? "（已纳入）" : "（未纳入）")).join("、") : "") +
+      (!candidates.length ? " 暂无可靠建议，原稿保留。" : "") + " 请在课题中补词后重新生成，或直接修改检索式。");
+    warning.className = "uncertain";
+    panel.append(warning);
+  }
+  const labels = {recommended: "推荐", broader: "拓宽", narrower: "收窄"};
+  for (const {kind, query, reason} of candidates) {
+    const card = element("article", "");
+    const button = action("采用" + labels[kind] + "式", () => {
+      if (!replaceQuery(view, query)) return;
+      current.input = readInput();
+      displaySearch("", false);
+      find("#topic-query").focus();
+    });
+    button.type = "button";
+    card.append(element("strong", labels[kind]), element("p", query), element("p", reason), button);
+    panel.append(card);
+  }
+}
+
+find("#manual").onclick = () => {
+  const view = draftViews.get(current);
+  view.open = true;
+  view.error = "";
+  view.result = view.topic = undefined;
+  showDraft();
+  find("#topic-query").focus();
+};
+
+find("#generate").onclick = () => {
+  const view = draftViews.get(current);
+  const topic = view.name.trim();
+  if (!topic) {
+    view.error = "请先填写课题，或选择手动编写。";
+    previewDraft();
+    find("#topic-name").focus();
+    return;
+  }
+  let result;
+  try {
+    result = suggestPubMed(topic);
+  } catch {
+    view.error = "生成失败，原稿保留。请重试或手动编写。";
+    previewDraft();
+    return;
+  }
+  const first = result.candidates[0];
+  if (first && !replaceQuery(view, first.query)) return;
+  Object.assign(view, {topic, result, open: true, error: ""});
+  current.input = readInput();
+  showDraft();
+  displaySearch("", false);
+  find("#suggestions").focus();
+};
+
+find("#undo-query").onclick = () => {
+  const view = draftViews.get(current);
+  if (view.edited && !confirm("撤销替换会丢弃后续手改，继续？")) return;
+  Object.assign(view, view.undo, {undo: null, edited: true});
+  find("#topic-query").value = view.query;
+  current.input = readInput();
+  displaySearch("", false);
+  find("#topic-query").focus();
+};

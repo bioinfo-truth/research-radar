@@ -352,7 +352,6 @@ dialog label, .results a { display: block; }
 #guest-search .exports { margin-block: 12px; }
 
 .guest-live .masthead-inner { justify-content: space-between; }
-.guest-live #guest-search form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .guest-live #guest-search input { display: block; min-width: 0; }
 .guest-live #guest-search li { padding-block: 10px; border-bottom: 1px solid var(--line); }
 .guest-live #guest-search li a { display: inline-block; padding-block: 8px; }
@@ -362,6 +361,37 @@ dialog label, .results a { display: block; }
   background: var(--sand);
   color: var(--amber);
 }
+
+.guest-live #guest-search form { display: block; }
+.guest-live #editor p { margin-block: 6px; }
+.guest-live #editor :is(input, textarea) { font-size: 16px; }
+.guest-live #editor textarea { font-weight: normal; line-height: 1.5; }
+.guest-live .draft-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.guest-live #generate { background: var(--mint); color: var(--accent); }
+.guest-live #review:not([hidden]), .guest-live #suggestions:not([hidden]) {
+  display: grid;
+  gap: 10px;
+  margin-top: 14px;
+}
+.guest-live #review > :is(label:first-child, p, strong, div, #undo-query),
+.guest-live #suggestions > :is(h3, p) { grid-column: 1 / -1; }
+.guest-live #suggestions:not([hidden]) { grid-template-columns: minmax(0, 1fr); }
+@media (min-width: 840px) {
+  .guest-live #suggestions:not([hidden]):has(article + article) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.guest-live #suggestions article, .guest-live #query-preview {
+  background: var(--soft);
+  padding: 12px;
+  border-radius: 8px;
+}
+.guest-live #query-preview { white-space: pre-wrap; }
+.guest-live #draft-note:not(:empty), .guest-live #suggestions .uncertain {
+  padding: 8px;
+  color: var(--amber);
+  background: var(--sand);
+}
+.guest-live #query-count.over { color: var(--danger); }
+.guest-live #review:not([hidden]) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 @media (max-width: 600px) {
-  .guest-live #guest-search form { grid-template-columns: minmax(0, 1fr); }
+  .guest-live #review:not([hidden]) { grid-template-columns: minmax(0, 1fr); }
 }

@@ -30,10 +30,20 @@ def respond(request, timeout):
         return page([A, B])
     if term == "摘要超时":
         return page([C, A])
+    if term == '"sleep duration" AND "working memory"':
+        assert args["datetype"] == ["crdt"]
+        assert args["mindate"] == ["2025/01/01"] and args["maxdate"] == ["2025/01/03"]
+        return page([A, B])
+    if term == '"sleep quality"':
+        assert "datetype" not in args
+        return page([A, B])
     if term == "二":
         assert args["datetype"] == ["crdt"]
         assert args["mindate"] == ["2025/01/01"] and args["maxdate"] == ["2025/01/03"]
         return page([B, C])
+    if term == "diabetes AND hypertension":
+        assert args["mindate"] == ["2025/01/01"] and args["maxdate"] == ["2025/01/03"]
+        return page([])
     if term == "空":
         return page([])
     if term == "截断":
@@ -64,6 +74,14 @@ if __name__ == "__main__":
         try:
             subprocess.run(["node", Path(__file__).with_name("guest_live_browser.cjs"),
                             "--server", f"http://{server.host}/"], check=True, timeout=180)
+            terms = [parse_qs(call.args[0].data.decode())["term"][0]
+                     for call in opener.return_value.open.call_args_list
+                     if call.args[0].full_url == guest_pubmed.BASE + "esearch.fcgi"]
+            # One confirmed edit per viewport and theme, despite double clicks.
+            assert terms.count('"sleep duration" AND "working memory"') == 4
+            assert terms.count('"sleep quality"') == 4
+            # A fast double click and an intentional repeat in each of four contexts.
+            assert terms.count("diabetes AND hypertension") == 8
         finally:
             server.shutdown()
             thread.join()

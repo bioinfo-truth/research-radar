@@ -167,11 +167,14 @@ def build_live(output):
     <form autocomplete="off" novalidate>
       <label for="topic-name">你想研究什么？（用作课题名称，可改）</label>
       <input id="topic-name" spellcheck="false" aria-describedby="topic-help" placeholder="输入课题或研究问题">
-      <p class="muted" id="topic-help">建议仅在本机生成。可补充关键词再生成，或直接手写，留空名称时用检索式命名。</p>
+      <p class="muted" id="topic-help">点击生成或重新生成时，仅将当前研究问题发送给本站服务器上的检索智能体。请勿填写私密或患者信息。规则辅助和手写仅在本机处理。只有点击“确认检索 PubMed”才发送检索式和日期。</p>
       <div class="draft-actions">
-        <button type="button" id="generate">生成检索式</button>
+        <button type="button" id="generate" aria-describedby="topic-help">智能体生成检索式</button>
+        <button type="button" id="cancel-generation" hidden>取消生成</button>
+        <button type="button" id="rules">本机规则辅助</button>
         <button type="button" id="manual">手动编写</button>
       </div>
+      <p id="generation-status" aria-live="polite"></p>
       <p id="draft-note" role="alert"></p>
       <div id="suggestions" tabindex="-1" role="region" aria-label="核对建议" hidden></div>
       <div id="review" hidden>

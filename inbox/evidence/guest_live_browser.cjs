@@ -27,7 +27,7 @@ const responses = new Map([
   ["超时", {status: 504}], ["缺失", {}], ["坏标识", result([{...records[0], pmid: "../"}])]
 ]);
 
-async function open(browser, width, colorScheme) {
+async function open(browser, width, colorScheme, generations) {
   const context = await browser.newContext({viewport: {width, height: 800}, colorScheme,
     acceptDownloads: true, serviceWorkers: "block"});
   const page = await context.newPage();
@@ -44,6 +44,10 @@ async function open(browser, width, colorScheme) {
     page.on("request", req => {
       if (!req.url().startsWith(root)) errors.push("unexpected destination");
       if (req.method() === "POST") {
+        if (generations && req.url() === root + "api/pubmed/suggest") {
+          generations.push(req.postDataJSON());
+          return;
+        }
         assert.equal(req.url(), root + "api/pubmed/search");
         requests.push(req.postDataJSON());
       }
@@ -88,6 +92,200 @@ async function csv(container, label) {
   });
 }
 
+// No response interception here. Only the Python bibliography transport is synthetic.
+async function checkTermScope(browser) {
+  const generations = [];
+  const {page, requests} = await open(browser, 360, "dark", generations);
+  for (const [topic, terms] of [
+    ["空气污染与非小细胞肺癌", [/air pollution/i, /non[- ]small cell lung cancer/i]],
+    ["air pollution and non-small cell lung cancer", [/air pollution/i, /non[- ]small cell lung cancer/i]],
+    ["运动与不孕症", [/exercise/i, /infertility/i]],
+    ["运动与高血压，儿童不纳入", []]
+  ]) {
+    await page.click("#create-topic");
+    await page.fill("#topic-name", topic);
+    const started = Date.now();
+    await page.click("#generate");
+    await page.locator("#suggestions").waitFor({timeout: 30000});
+    const draft = await page.inputValue("#topic-query");
+    console.log("Term scope", Date.now() - started, "ms", draft || "clarify");
+    const choices = await page.locator("#suggestions article p:first-of-type").allTextContents();
+    if (terms.length) {
+      assert(choices.length >= 2);
+      for (const value of [draft, ...choices]) {
+        assert.match(value, / AND /);
+        for (const term of terms) assert.match(value, term);
+      }
+    } else {
+      assert.equal(draft, "");
+      assert.deepEqual(choices, []);
+      assert.match(await page.innerText("#suggestions"), /否定范围/);
+    }
+  }
+  assert.equal(generations.length, 4);
+  assert.deepEqual(requests, []);
+  await page.context().close();
+}
+
+async function checkInference(browser, width, scheme) {
+  const generations = [];
+  const {page, requests} = await open(browser, width, scheme, generations);
+  const topic = "夜班工作与偏头痛";
+  await page.click("#create-topic");
+  await page.fill("#topic-name", topic);
+  const started = Date.now();
+  await page.click("#generate");
+  await page.locator("#suggestions article").first().waitFor({timeout: 30000});
+  const query = page.locator("#topic-query");
+  const draft = await query.inputValue();
+  console.log("Inference", width, Date.now() - started, "ms", draft);
+  assert.match(draft, /night shift work/i);
+  assert.match(draft, /migraine/i);
+  assert.match(draft, / AND /);
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  const edited = draft + ' AND "headache"[tiab]';
+  await query.fill(edited);
+  await page.fill("#topic-start", "2025-01-01");
+  await page.fill("#topic-end", "2025-01-03");
+  await page.click("#save-topic");
+  assert.deepEqual(generations, [{topic}]);
+  assert.deepEqual(requests, []);
+  for (const [i, value] of [edited, "二"].entries()) {
+    if (i) await query.fill(value);
+    assert.equal(await page.textContent("#query-preview"), value);
+    await page.evaluate(() => {
+      const button = document.querySelector("#editor .primary");
+      button.click();
+      button.click();
+    });
+    await page.locator("#collection details").nth(i).waitFor();
+    assert.equal(requests.length, i + 1);
+    assert.deepEqual(requests[i], {query: value, start: "2025-01-01", end: "2025-01-03"});
+  }
+  await page.reload();
+  await page.click("#saved-topics button");
+  assert.equal(await page.inputValue("#topic-name"), topic);
+  assert((await page.innerText("#collection")).includes(edited));
+  const all = page.locator("#collection > .exports");
+  const log = await csv(all, "检索记录");
+  assert.deepEqual(log.map(r => r.query), [edited, "二"]);
+  const works = await csv(all, "待筛题录");
+  assert.deepEqual(works.map(r => r.pmid), records.map(r => r.pmid));
+  assert.equal(works[1].batch_ids, log.map(r => r.batch_id).join("|"));
+  assert.deepEqual(generations, [{topic}]);
+  assert.equal(requests.length, 2);
+  await page.context().close();
+}
+
+// Synthetic protocol fixtures only. Real inference is checked during integration.
+async function checkAgent(browser, width, scheme) {
+  const {page, requests} = await open(browser, width, scheme);
+  const topic = "睡眠与记忆";
+  const ready = {
+    state: "ready", unresolved: ["<img>请核对"],
+    concepts: [{role: "core", source: "睡眠", terms: ["sleep"], reason: "原词"},
+      {role: "optional", source: "记忆", terms: ["memory"], reason: "可选结局"}],
+    candidates: [{kind: "broader", query: "sleep", reason: "移除结局"},
+      {kind: "recommended", query: "sleep AND memory", reason: "保留两个概念"}]
+  };
+  let reply = {json: ready};
+  const calls = [];
+  await page.context().addCookies([{url: root, name: "test", value: "omit"}]);
+  await page.route("**/api/pubmed/suggest", async route => {
+    const request = route.request();
+    calls.push([request.url(), request.method(), request.postDataJSON(),
+      await request.headerValue("cookie"), await request.headerValue("authorization")]);
+    return reply ? route.fulfill(reply) : route.abort();
+  });
+  await page.click("#create-topic");
+  assert.match(await page.innerText("#topic-help"), /仅.*本站服务器.*患者/);
+  const query = page.locator("#topic-query");
+  const generate = page.locator("#generate");
+  const panel = page.locator("#suggestions");
+  await page.fill("#topic-name", "界".repeat(1400));
+  await generate.click();
+  assert.match(await page.innerText("#draft-note"), /过长/);
+  await page.fill("#topic-name", " " + topic + " ");
+  await page.evaluate(() => {
+    document.querySelector("#generate").click();
+    document.querySelector("#generate").click();
+  });
+  await panel.waitFor();
+  assert.deepEqual(calls, [[root + "api/pubmed/suggest", "POST", {topic}, null, null]]);
+  assert.equal(await query.inputValue(), "sleep AND memory");
+  assert.match(await panel.innerText(), /可选.*记忆/);
+  assert.equal(await panel.locator("img").count(), 0);
+  await panel.locator("summary").click();
+  assert.match(await panel.locator("details").innerText(), /sleep/);
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await page.getByRole("button", {name: "采用拓宽式"}).click();
+  assert.equal(await query.inputValue(), "sleep");
+  await query.fill("二");
+  await page.fill("#topic-start", "2025-01-01");
+  await page.fill("#topic-end", "2025-01-03");
+  await page.click("#save-topic");
+  await generate.click();
+  await panel.waitFor();
+  assert.deepEqual(calls[1], calls[0]);
+  assert.equal(await query.inputValue(), "二");
+  reply = {json: {...ready, state: "clarify", candidates: [], unresolved: ["请补充结局"]}};
+  await generate.click();
+  await panel.getByText(/请补充结局/).waitFor();
+  assert.equal(await panel.locator("article").count(), 0);
+  for (const [response, message] of [[null, "连接中断"], [{json: {}}, "无效"],
+    [{status: 503, body: "private"}, "未配置"], [{status: 429}, "繁忙"], [{status: 504}, "超时"]]) {
+    reply = response;
+    await generate.click();
+    await page.locator("#draft-note").filter({hasText: message}).waitFor();
+    assert.doesNotMatch(await page.innerText("#draft-note"), /private/);
+    assert.equal(await query.inputValue(), "二");
+  }
+  // Simulate a transport that ignores abort and resolves after the editor changed.
+  await page.evaluate(data => {
+    const schedule = window.setTimeout;
+    window.setTimeout = (fn, delay, ...args) => {
+      if (delay === 120000) window.expire = fn;
+      return schedule(fn, delay, ...args);
+    };
+    const original = window.fetch;
+    window.fetch = (url, options) => {
+      if (!url.endsWith("/suggest")) return original(url, options);
+      return new Promise(resolve => {
+        window.finish = () => resolve(Response.json(data));
+      });
+    };
+  }, ready);
+  await generate.click();
+  await page.evaluate(() => window.expire());
+  assert.match(await page.innerText("#draft-note"), /超时/);
+  assert.equal(await page.evaluate(() => document.activeElement.id), "generate");
+  await page.evaluate(() => window.finish());
+  assert(await panel.isHidden());
+  await generate.click();
+  await query.fill("");
+  await page.evaluate(() => window.finish());
+  await panel.waitFor();
+  assert.equal(await query.inputValue(), "");
+  assert.equal(await page.evaluate(() => document.activeElement.id), "topic-query");
+  await query.fill("二");
+  for (const selector of ["#cancel-generation", "#manual", "#topic-name", "#create-topic"]) {
+    await generate.click();
+    if (selector === "#topic-name") await page.fill(selector, "新题");
+    else await page.click(selector);
+    await page.evaluate(() => window.finish());
+    await generate.waitFor();
+    assert(await generate.isEnabled());
+    assert(await panel.isHidden());
+    assert.equal(await query.inputValue(), selector === "#create-topic" ? "" : "二");
+  }
+  await page.click("#saved-topics button:first-child");
+  assert.deepEqual(requests, []);
+  await page.click("#editor .primary");
+  await page.locator("#collection details").waitFor();
+  assert.deepEqual(requests, [{query: "二", start: "2025-01-01", end: "2025-01-03"}]);
+  await page.context().close();
+}
+
 async function checkSuggestions(browser, width, scheme) {
   const {page, requests} = await open(browser, width, scheme);
   const traffic = [];
@@ -102,10 +300,10 @@ async function checkSuggestions(browser, width, scheme) {
   responses.set(actual, result(records.slice(0, 2)));
   await page.click("#create-topic");
   assert.equal(await page.locator("#editor :is(input,textarea):visible").count(), 1);
-  await page.click("#generate");
+  await page.click("#rules");
   assert.match(await page.innerText("#draft-note"), /填写课题/);
   await page.fill("#topic-name", "星砂词甲<img>");
-  await page.click("#generate");
+  await page.click("#rules");
   assert.match(await page.innerText("#suggestions"), /待确认.*星砂词甲（未纳入）、<img>（未纳入）/);
   assert.equal(await page.locator("#suggestions img").count(), 0);
   for (const [name, phrase, recommended, alternative] of [
@@ -120,7 +318,7 @@ async function checkSuggestions(browser, width, scheme) {
   ]) {
     accept = true;
     await page.fill("#topic-name", name);
-    await page.click("#generate");
+    await page.click("#rules");
     const panel = page.locator("#suggestions");
     assert.equal(await query.inputValue(), recommended);
     assert.equal(await page.textContent("#query-preview"), recommended);
@@ -139,7 +337,7 @@ async function checkSuggestions(browser, width, scheme) {
     accept = false;
     await query.fill(edited);
     await other.click();
-    await page.click("#generate");
+    await page.click("#rules");
     assert.equal(await query.inputValue(), edited);
     assert.equal(await page.textContent("#query-preview"), actual);
     assert.deepEqual(traffic, []);
@@ -156,7 +354,7 @@ async function checkSuggestions(browser, width, scheme) {
   ]) {
     accept = true;
     await page.fill("#topic-name", name);
-    await page.click("#generate");
+    await page.click("#rules");
     assert.equal(await query.inputValue(), expected);
     assert.equal(await page.textContent("#query-preview"), expected);
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
@@ -172,7 +370,7 @@ async function checkSuggestions(browser, width, scheme) {
   }
   await page.fill("#topic-name", topic);
   await page.press("#topic-name", "Enter");
-  await page.click("#generate");
+  await page.click("#rules");
   assert.equal(await page.evaluate(() => document.activeElement.id), "suggestions");
   assert.equal(await query.inputValue(), '"sleep duration" AND memory');
   assert.match(await page.innerText("#suggestions"), /放宽为 sleep/);
@@ -183,7 +381,7 @@ async function checkSuggestions(browser, width, scheme) {
   await query.fill(edited);
   const broader = page.getByRole("button", {name: "采用拓宽式"});
   await broader.click();
-  await page.click("#generate");
+  await page.click("#rules");
   assert.equal(await query.inputValue(), edited);
   accept = true;
   await broader.click();
@@ -194,7 +392,7 @@ async function checkSuggestions(browser, width, scheme) {
   accept = false;
   await page.click("#editor .primary");
   assert.deepEqual(requests, []);
-  await page.click("#generate");
+  await page.click("#rules");
   assert.match(await page.innerText("#draft-note"), /复核/);
   assert.equal(await query.inputValue(), edited);
   await page.fill("#topic-name", topic);
@@ -344,7 +542,7 @@ async function checkExclusionSearch(browser, width, scheme) {
   responses.set(payload.query, result(records.slice(0, 2)));
   await page.click("#create-topic");
   await page.fill("#topic-name", topic);
-  await page.click("#generate");
+  await page.click("#rules");
   await page.click("#save-topic");
   assert.equal(await page.textContent("#query-preview"), payload.query);
   assert.equal(await page.locator("#collection details").count(), 0);
@@ -385,7 +583,7 @@ async function checkReviewCases(browser, width, scheme) {
   responses.set(payload.query, result([]));
   await page.click("#create-topic");
   await name.fill("糖尿病与高血压的相关性");
-  await page.click("#generate");
+  await page.click("#rules");
   assert.equal(await query.inputValue(), payload.query);
   await query.fill("diabetes\nAND hypertension");
   await page.fill("#topic-start", payload.start);
@@ -501,9 +699,15 @@ async function checkBoundaries(browser) {
   const browser = await chromium.launch();
   try {
     console.log("Chromium", browser.version());
+    if (integrated && process.argv[4] === "--inference") {
+      await checkTermScope(browser);
+      await checkInference(browser, 1280, "light");
+      await checkInference(browser, 360, "dark");
+    }
     if (integrated) await checkBoundaries(browser);
     for (const scheme of ["light", "dark"]) {
       for (const width of [1280, 360]) {
+        if (!integrated) await checkAgent(browser, width, scheme);
         await checkExclusionSearch(browser, width, scheme);
         await checkReviewCases(browser, width, scheme);
         await checkSuggestions(browser, width, scheme);

@@ -165,3 +165,21 @@ test("negated aliases take precedence in both orders and block conflicting broad
     ['"working memory"', '"working memory"[Title]']);
   assert.deepEqual(suggestPubMed("X-OMIT-7 与运动").candidates[0].query, "X-OMIT-7 AND exercise");
 });
+
+test("agent response requires distinct choices or a clarification, never truncates", () => {
+  const {decodeSuggestion} = require("../guest_suggest.js");
+  const concepts = [{source: "甲", terms: ["alpha"], reason: "原词", role: "core"}];
+  const best = {kind: "recommended", query: "😀".repeat(300), reason: "保留原意"};
+  const other = {kind: "broader", query: "alpha", reason: "扩大范围"};
+  const ready = {state: "ready", candidates: [other, best], unresolved: [], concepts};
+  assert.deepEqual(decodeSuggestion(ready), ready);
+  const clarify = {state: "clarify", candidates: [], unresolved: ["请补充"], concepts: []};
+  assert.deepEqual(decodeSuggestion(clarify), clarify);
+  for (const changes of [{state: "unknown"}, {state: "clarify"}, {unresolved: [42]},
+    {concepts: [{...concepts[0], role: "unknown"}]}, {concepts: [{...concepts[0], terms: [{}]}]},
+    {candidates: [best]}, {candidates: [best, {...other, query: best.query}]},
+    {candidates: [other, {...best, query: best.query + "a"}]},
+    {candidates: [other, {...best, query: "a\nb"}]}]) {
+    assert.throws(() => decodeSuggestion({...ready, ...changes}));
+  }
+});

@@ -85,6 +85,7 @@ function resetSearch() {
   }
   editor.hidden = true;
   searchForm.reset();
+  if (live) clearDraft();
   for (const id of ["#round", "#collection", "#search-state"]) find(id).replaceChildren();
   listTopics();
 }
@@ -94,16 +95,19 @@ function openTopic(topic) {
   editor.hidden = false;
   for (const key of fields) find("#topic-" + key).value = topic.input[key];
   listTopics();
+  if (live) showDraft();
   displaySearch();
   find("#topic-name").focus();
 }
 
 function readInput() {
-  return Object.fromEntries(fields.map(key => [key, find("#topic-" + key).value.trim()]));
+  const input = Object.fromEntries(fields.map(key => [key, find("#topic-" + key).value.trim()]));
+  return live ? liveInput(input) : input;
 }
 
 find("#create-topic").onclick = () => {
   searchForm.reset();
+  current = null;
   const topic = {id: "T" + crypto.getRandomValues(new Uint32Array(2)).join("-"),
                  input: readInput(), version: 0, batches: []};
   drafts.set(topic.id, topic);
@@ -111,13 +115,15 @@ find("#create-topic").onclick = () => {
 };
 
 function same(a, b) {
+  if (live && (a?.basis ?? a?.name) !== (b?.basis ?? b?.name)) return false;
   return fields.every(key => a[key] === b?.[key]);
 }
 
 function validation({name, query, start, end}) {
   if (live) {
     if ([...query].length > 300) return "检索式超过 300 字，请缩短后再保存或检索";
-    if (!name || !query) return "未完成，请填写课题名称和 1–300 字检索式";
+    if (!query) return "未完成，请填写 1–300 字检索式";
+    if (/[\x00-\x1f\x7f]/.test(query)) return "检索式含控制字符，请删除后重试";
     if (searchForm.querySelector("input:invalid")) return "失败，请检查建档日期";
     if (!start && !end) return "";
     if (!start || !end) return "未完成，请同时填写起止日期或全部留空";
@@ -154,12 +160,18 @@ find("#save-topic").onclick = () => {
   displaySearch();
 };
 
-searchForm.oninput = () => {
+searchForm.oninput = event => {
+  if (live) editDraft(event.target);
   current.input = readInput();
+  if (live && !current.saved) listTopics();
   displaySearch("", false);
 };
 
-searchForm.onsubmit = async event => {
+searchForm.onsubmit = event => event.preventDefault();
+if (live) searchForm.querySelector(".primary").onclick = executeSearch;
+else searchForm.onsubmit = executeSearch;
+
+async function executeSearch(event) {
   event.preventDefault();
   const topic = current;
   if (live && pending.has(topic)) return;
@@ -170,6 +182,7 @@ searchForm.onsubmit = async event => {
     find("#search-state").focus();
     return;
   }
+  if (live && !confirmDraft()) return;
   const batch = {...current.input, topic_id: current.id, version: versionForInput(),
     batch_id: current.id + "-" + (current.batches.length + 1), source, date_basis: "crdt",
     executed_at: new Date().toISOString(), state: "failed", problem};
@@ -187,7 +200,7 @@ searchForm.onsubmit = async event => {
   if (topic !== current) return;
   displaySearch();
   if (!live) find("#search-state").focus();
-};
+}
 
 function paperList(papers) {
   const list = element("ol", "");
@@ -233,7 +246,10 @@ function displaySearch(message = "", rebuild = true) {
   const busy = live && pending.has(current);
   const submit = searchForm.querySelector(".primary");
   submit.disabled = busy;
-  if (live) submit.textContent = busy ? "检索中…" : "检索 PubMed";
+  if (live) {
+    submit.textContent = busy ? "检索中…" : "确认检索 PubMed";
+    previewDraft();
+  }
   line.dataset.state = message ? "failed" : active?.state || "";
   line.textContent = [busy ? "正在检索 PubMed" : "", persistent ? savedText : "保存失败，仅本页有效", message,
     active ? (active.problem || "已执行 v" + active.version + " · " + outcome(active)) : "当前条件未执行"].filter(Boolean).join(" · ");

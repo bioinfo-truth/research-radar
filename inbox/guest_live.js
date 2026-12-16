@@ -290,6 +290,15 @@ function replaceQuery(view, query) {
   return true;
 }
 
+// A connector does not end the scope of a predicate. Accept only a simple
+// label or a whole local vocabulary entry as a subsequent list member.
+// The local helper also echoes unknown English phrases, so require no gaps.
+function standaloneMember(text) {
+  if (/^(?:\p{Script=Han}{1,2}|[a-z0-9]+)$/iu.test(text)) return true;
+  const local = suggestPubMed(text);
+  return !local.unresolved.length && local.concepts.length === 1 && local.concepts[0].source === text;
+}
+
 function clearPartialScope(topic, concepts, unresolved) {
   // Even a grounded label can contain a postposed instruction. Leave weak
   // affixes inside intact terms (e.g. 睡眠不足) to the existing grounder.
@@ -304,17 +313,25 @@ function clearPartialScope(topic, concepts, unresolved) {
     const start = topic.indexOf(source, offset);
     if (start < 0) return false;
     const before = topic.slice(offset, start);
-    if (!neutral.test(before) && !(role === "excluded" && /^[\s,，、]*(?:排除|剔除|without|excluding)\s*$/i.test(before))) return false;
+    const explicitExclusion = role === "excluded" && /^[\s,，、]*(?:排除|剔除|without|excluding)\s*$/i.test(before);
+    if (!neutral.test(before) && !explicitExclusion) return false;
+    // Inspect the original member even if the model included a shared
+    // restriction in a core, optional or uncertain source span.
+    if (!explicitExclusion) {
+      // Neither carving a predicate into adjacent labels nor absorbing
+      // the whole coordination into one label establishes its scope.
+      if (offset && !before.trim()) return false;
+      if ((offset || /[与和及、]|\band\b/i.test(source)) && !standaloneMember(source)) return false;
+    }
     offset = start + source.length;
   }
 
-  // Only a separately coordinated, trailing omission can be left out safely.
-  // An unexplained suffix on a recovered concept could reverse its polarity.
+  // Apply the same boundary to an omitted member as to a labeled one.
   const tail = topic.slice(offset).trim();
   const omission = unresolved.find(note => note.startsWith("未覆盖「"));
   if (!omission) return neutral.test(tail);
   const extra = tail.match(/^(?:以及|与|和|及|and\b)\s*(.+?)\s*[。？！?!.]*$/i)?.[1];
-  return !!extra && omission.startsWith("未覆盖「" + extra + "」") &&
+  return !!extra && standaloneMember(extra) && omission.startsWith("未覆盖「" + extra + "」") &&
     !/除|不|未|非|无|忽略|避免|去掉|\b(?:not?|non|without|except|exclu\w*|omit\w*)\b/i.test(extra);
 }
 

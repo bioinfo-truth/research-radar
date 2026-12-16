@@ -702,6 +702,25 @@ async function checkPartialScope(browser, width) {
   const chinese = [["噪声", "noise"], ["睡眠", "sleep"]];
   const english = [["noise", "noise"], ["sleep", "sleep"]];
   const cases = [
+    // A trailing restriction can govern every member, even when the last
+    // phrase is swallowed by a model label and no omission is reported.
+    ["噪声与睡眠，儿童和青少年都跳过", chinese],
+    ["噪声与睡眠，儿童和青少年都别纳入", chinese],
+    ["noise and sleep, children and adolescents left out", english],
+    ["noise and sleep, children and adolescents filtered out", english],
+    ["噪声与睡眠，受训者及新手一律跳过", [...chinese, ["受训者", "trainees"]]],
+    ["noise and sleep, trainees and beginners both left out", [...english, ["trainees", "trainees"]]],
+    ["噪声与睡眠，儿童和青少年都跳过", [...chinese, ["青少年都跳过", "adolescents", "", "uncertain"]]],
+    ["noise and sleep, children and adolescents left out",
+      [...english, ["adolescents left out", "adolescents", "", "uncertain"]]],
+    ["儿童与新手统一另行处理", [["儿童", "children"]]],
+    ["trainees and beginners handled separately", [["trainees", "trainees"]]],
+    ["儿童与新手统一另行处理及甲项", [["儿童", "children"], ["新手统一另行处理", "beginners"]]],
+    ["noise and sleep, trainees and beginners handled separately and X",
+      [...english, ["trainees", "trainees"], ["beginners handled separately", "beginners"]]],
+    ["儿童与新手统一另行处理及甲项", [["儿童与新手统一另行处理", "children"]]],
+    ["noise and sleep, children and adolescents left out",
+      [...english, ["adolescents", "adolescents"], ["left", "left"], ["out", "out", "", "uncertain"]]],
     ["噪声与睡眠，勿纳入儿童", chinese],
     ["噪声与睡眠，过滤掉儿童", chinese],
     ["noise and sleep, leave out children", english],
@@ -717,6 +736,7 @@ async function checkPartialScope(browser, width) {
     ["睡眠与记忆，儿童不纳入", base],
     ["睡眠与记忆，除儿童", base],
     ["睡眠与记忆，儿童除外，甲项", [...base, ["儿童除外", "children"]]],
+    ["睡眠与工作记忆及甲项", [["睡眠", "sleep"], ["工作记忆", "working memory"]], "working memory"],
     ...[["非小细胞肺癌", "non-small cell lung cancer"], ["不孕症", "infertility"],
       ["睡眠不足", "insufficient sleep"], ["无症状感染", "asymptomatic infection"],
       ["non-invasive ventilation", "non-invasive ventilation"]].map(([source, term]) =>
@@ -725,16 +745,20 @@ async function checkPartialScope(browser, width) {
   const replies = JSON.parse(require("node:child_process").execFileSync("python3", ["-B", "-c", `
 import json, sys
 from inbox.test_guest_agent import draft, row
-print(json.dumps({topic: draft(topic, *(row(*pair) for pair in pairs))
-                  for topic, pairs, *_ in json.load(sys.stdin)}))
+print(json.dumps([draft(topic, *(row(*pair) for pair in pairs))
+                  for topic, pairs, *_ in json.load(sys.stdin)]))
 `], {cwd: path.resolve(__dirname, "../.."), input: JSON.stringify(cases)}));
-  await page.route("**/api/pubmed/suggest", route =>
-    route.fulfill({json: replies[route.request().postDataJSON().topic]}));
+  // The same topic can have several different grounding results.
+  let index = 0;
+  await page.route("**/api/pubmed/suggest", route => {
+    assert.equal(route.request().postDataJSON().topic, cases[index][0]);
+    return route.fulfill({json: replies[index++]});
+  });
   const editor = page.locator("#topic-query");
   const boxes = page.locator("#suggestions input");
   const apply = page.getByRole("button", {name: /填入部分草稿/});
   for (const [topic, , term] of cases) {
-    assert.equal(replies[topic].state, "clarify");
+    assert.equal(replies[index].state, "clarify", topic);
     await page.click("#create-topic");
     await page.fill("#topic-name", topic);
     await page.click("#generate");
@@ -746,13 +770,14 @@ print(json.dumps({topic: draft(topic, *(row(*pair) for pair in pairs))
       await editor.fill("手改");
       assert.equal(await page.innerText("#query-preview"), "手改");
     } else {
-      await boxes.check();
+      await boxes.last().check();
       await apply.click();
       assert.equal(await editor.inputValue(), '"' + term + '"[tiab]');
     }
     assert.equal(await page.locator("#collection details").count(), 0);
     assert.deepEqual(requests, []);
   }
+  assert.equal(index, cases.length);
   await page.context().close();
 }
 
@@ -763,7 +788,7 @@ async function checkConsent(browser, width) {
   const apply = page.getByRole("button", {name: /填入部分草稿/});
   const boxes = page.locator("#suggestions input");
   const combined = page.locator("#save-search");
-  const topic = "甲乙丙丁戊，排除己";
+  const topic = "甲、乙、丙、丁、戊，排除己";
   const concepts = [
     ["甲", "core", ["alpha"]], ["乙", "core", ["beta", "shared"]],
     ["丙", "core", []], ["丁", "uncertain", ["delta"]],

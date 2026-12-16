@@ -27,9 +27,9 @@ const responses = new Map([
   ["超时", {status: 504}], ["缺失", {}], ["坏标识", result([{...records[0], pmid: "../"}])]
 ]);
 
-async function open(browser, width, colorScheme, generations) {
+async function open(browser, width, colorScheme, generations, timezoneId) {
   const context = await browser.newContext({viewport: {width, height: width === 1440 ? 900 : 800}, colorScheme,
-    acceptDownloads: true, serviceWorkers: "block"});
+    timezoneId, acceptDownloads: true, serviceWorkers: "block"});
   const page = await context.newPage();
   page.setDefaultTimeout(4000);
   page.on("pageerror", error => errors.push(error.message));
@@ -218,11 +218,12 @@ async function checkAgent(browser, width, scheme) {
   await panel.locator("summary").click();
   assert.match(await panel.locator("details").innerText(), /sleep/);
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await page.fill("#topic-start", "2025-01-01");
+  await page.fill("#topic-end", "2025-01-03");
   await page.getByRole("button", {name: "采用拓宽式"}).click();
   assert.equal(await query.inputValue(), "sleep");
   await query.fill("二");
-  await page.fill("#topic-start", "2025-01-01");
-  await page.fill("#topic-end", "2025-01-03");
+  assert.match(await page.innerText("#date-preview"), /2025-01-01 至 2025-01-03/);
   await page.click("#save-topic");
   await generate.click();
   await panel.waitFor();
@@ -471,6 +472,7 @@ async function exercise({page, requests}) {
   assert.equal(await page.evaluate(() => document.activeElement.id), "topic-name");
   await page.fill("#topic-name", "本地课题");
   await page.click("#manual");
+  await page.click("#date-all");
   await search(first, /命中 2 · 实取 2 条 · 待筛 2 篇/);
   assert.deepEqual(requests, [{query: first, start: "", end: ""}]);
   assert.equal(await page.locator("#round img").count(), 0);
@@ -543,6 +545,7 @@ async function checkExclusionSearch(browser, width, scheme) {
   await page.click("#create-topic");
   await page.fill("#topic-name", topic);
   await page.click("#rules");
+  await page.click("#date-all");
   await page.click("#save-topic");
   assert.equal(await page.textContent("#query-preview"), payload.query);
   assert.equal(await page.locator("#collection details").count(), 0);
@@ -643,6 +646,7 @@ async function checkBoundaries(browser) {
   const query = page.locator("#topic-query");
   const submit = page.locator("#editor .primary");
   const state = page.locator("#search-state");
+  await page.click("#date-all");
   const exact = "甲".repeat(299) + "𠮷";
   for (const text of ["abc OR ".repeat(42) + "abcdef NOT xyz", exact + "乙"]) {
     await query.fill("");
@@ -885,6 +889,7 @@ async function checkConsent(browser, width) {
   page.once("dialog", dialog => dialog.dismiss());
   await combined.click();
   await draft.fill(" 二 ");
+  await page.click("#date-all");
   await page.fill("#topic-start", "2025-01-01");
   await combined.click();
   await page.fill("#topic-end", "2025-01-03");
@@ -939,6 +944,7 @@ async function checkJourney(browser, width, baseline = false) {
   if (baseline) {
     await draft.fill(query);
   } else {
+    await page.click("#date-all");
     const boxes = page.locator("#suggestions input");
     assert.equal(await boxes.count(), 2);
     const apply = page.getByRole("button", {name: /填入部分草稿/});
@@ -948,6 +954,7 @@ async function checkJourney(browser, width, baseline = false) {
     assert.equal(await draft.inputValue(), "");
     await apply.click();
     assert.equal(await draft.inputValue(), query);
+    assert.match(await page.innerText("#date-preview"), /不限日期/);
     assert.match(await page.innerText("#query-count"), /部分草稿/);
     assert.equal(await page.inputValue("#topic-name"), topic);
     assert(await page.getByText(/请确认甲项/).isVisible());
@@ -982,7 +989,7 @@ async function checkJourney(browser, width, baseline = false) {
     const batch = history.nth(1 - index);
     await batch.locator("summary").click();
     assert.deepEqual(await csv(batch, "检索记录"), [row]);
-    assert.deepEqual(await csv(batch, "待筛题录"), papers.map(p => ({...p, batch_ids: row.batch_id})));
+    assert.deepEqual(await csv(batch, "待筛题录"), papers.map(p => ({...p, batch_ids: row.batch_id, ...(baseline ? {} : {date_basis: row.date_basis, start, end})})));
   }
   await page.reload();
   await page.click("#saved-topics button");
@@ -991,6 +998,194 @@ async function checkJourney(browser, width, baseline = false) {
   assert.deepEqual(await csv(all, "检索记录"), log);
   assert.equal(requests.length, 2);
   console.log({width, baseline, generations, searches: requests.length, preceding});
+  await page.context().close();
+}
+
+async function checkCalendar(browser, width) {
+  const east = width === 360;
+  const {page, requests} = await open(browser, width, east ? "dark" : "light", null,
+    east ? "Asia/Hong_Kong" : "America/Los_Angeles");
+  const setTime = date => page.clock.setFixedTime(new Date(date));
+  async function range(start, end) {
+    assert.equal(await page.inputValue("#topic-start"), start);
+    assert.equal(await page.inputValue("#topic-end"), end);
+    assert.equal(await page.innerText("#date-preview"),
+      "PubMed 建档日 · " + (start ? start + " 至 " + end : "不限日期"));
+  }
+  await setTime("2026-12-16T12:00:00Z");
+  await page.click("#create-topic");
+  await page.click("#manual");
+  await range("2024-12-16", "2026-12-16");
+  await page.fill("#topic-query", "二");
+  await page.click("#save-search");
+  await page.locator("#collection details").waitFor();
+  assert.deepEqual(requests, [{query: "二", start: "2024-12-16", end: "2026-12-16"}]);
+  await setTime("2024-02-29T12:00:00Z");
+  await page.reload();
+  await page.click("#saved-topics button");
+  await range("2024-12-16", "2026-12-16");
+  await page.focus("#date-recent");
+  await page.keyboard.press("Enter");
+  await range("2022-02-28", "2024-02-29");
+  await page.fill("#topic-start", "2025-01-01");
+  await page.click("#editor .primary");
+  assert.match(await page.innerText("#search-state"), /先后顺序/);
+  await page.click("#date-all");
+  await page.click("#save-topic");
+  await setTime("2026-12-31T17:00:00Z");
+  await page.reload();
+  await page.click("#saved-topics button");
+  await range("", "");
+  await page.click("#editor .primary");
+  await page.locator("#collection details").nth(1).waitFor();
+  assert.deepEqual(requests[1], {query: "二", start: "", end: ""});
+  const all = page.locator("#collection > .exports");
+  const log = await csv(all, "检索记录");
+  for (const row of await csv(all, "待筛题录")) {
+    for (const key of ["date_basis", "start", "end"]) assert.equal(row[key], log.map(b => b[key]).join("|"));
+  }
+  await page.click("#create-topic");
+  await page.click("#manual");
+  if (east) await range("2025-01-01", "2027-01-01");
+  else await range("2024-12-31", "2026-12-31");
+  assert.equal(requests.length, 2);
+  await page.context().close();
+}
+
+async function checkZotero(browser, width) {
+  const {page, requests} = await open(browser, width, width === 360 ? "dark" : "light");
+  const calls = [], searches = [];
+  let account = "A" + width, connected = false, enabled = false, state = "disconnected";
+  const choice = "ref-" + width;
+  const sync = {state: "partial", created: 1, reused: 0, review: 0, failed: 1, retryable: 1};
+  const complete = {...sync, state: "complete", reused: 1, failed: 0, retryable: 0};
+  await page.route("**/index.html", route => route.fulfill({contentType: "text/html",
+    body: fs.readFileSync(path.join(directory, "index.html"), "utf8").replace("<html ", '<html data-zotero="1" ')}));
+  await page.context().route("https://www.zotero.org/oauth/authorize?oauth_token=mock", route => route.fulfill({body: "Synthetic"}));
+  await page.route("**/api/**", route => {
+    const req = route.request();
+    const path = req.url().slice(root.length);
+    if (path === "api/pubmed/search") return route.fallback();
+    assert.equal(req.method(), "POST");
+    const body = req.postDataJSON();
+    calls.push({path, body});
+    const reply = json => route.fulfill({json});
+    switch (path) {
+      case "api/zotero/connect": return reply({authorize_url: "https://www.zotero.org/oauth/authorize?oauth_token=mock"});
+      case "api/zotero/connection":
+        assert.deepEqual(Object.keys(body), ["topic_id"]);
+        return reply({connected, state, account, connection_id: account + "-binding",
+          collections: [{ref: choice, name: "已有分类"}]});
+      case "api/zotero/preview":
+        assert.deepEqual(Object.keys(body), ["topic_id"]);
+        return reply({enabled, connection_id: account + "-binding", collection: "待筛" + width, preview_id: "preview-" + width});
+      case "api/zotero/settings":
+        enabled = body.enabled;
+        return reply({});
+      case "api/zotero/disconnect":
+        state = "disconnected";
+        connected = enabled = false;
+        return reply({});
+      case "api/pubmed/search-sync":
+        searches.push(body);
+        return reply({...result(records.slice(0, 2)), sync});
+      case "api/zotero/status":
+      case "api/zotero/retry":
+        assert.deepEqual(body, {request_id: searches[0].request_id});
+        return reply({sync: complete});
+      default: throw new Error("Unexpected API");
+    }
+  });
+  await page.reload();
+  await page.click("#create-topic");
+  await page.click("#z-settings summary");
+  const status = text => page.locator("#z-status").filter({hasText: text}).waitFor();
+  await status("未连接");
+  await page.click("#manual");
+  await page.fill("#topic-name", "本机课题");
+  await page.fill("#topic-query", "二");
+  await page.click("#save-topic");
+  await page.click("#editor .primary");
+  await page.locator("#collection details").waitFor();
+  for (const value of ["cancelled", "error", "connected"]) {
+    const [popup] = await Promise.all([page.context().waitForEvent("page"), page.click("#z-connect")]);
+    await popup.waitForURL("https://www.zotero.org/oauth/authorize?oauth_token=mock");
+    await popup.close();
+    state = value;
+    connected = value === "connected";
+    await page.click("#z-refresh");
+    await status(connected ? account : value === "error" ? "授权失败" : "已取消");
+  }
+  await page.selectOption("#z-choice", choice);
+  await page.click("#z-enable");
+  await status("已开启");
+  const topic_id = calls[0].body.topic_id;
+  assert.deepEqual(calls.find(c => c.path.endsWith("/settings")).body,
+    {topic_id, connection_id: account + "-binding", collection_ref: choice, enabled: true});
+  await page.click("#z-disable");
+  await status("未开启");
+  await page.fill("#z-alias", "待筛" + width);
+  await page.click("#z-enable");
+  await status("已开启");
+  assert.equal(calls.findLast(c => c.path.endsWith("/settings")).body.alias, "待筛" + width);
+  assert.match(await page.innerText("#z-target"), new RegExp(account + " · 待筛" + width));
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await page.check("#z-only");
+  await page.click("#editor .primary");
+  await page.locator("#collection details").nth(1).waitFor();
+  assert.equal(requests.length, 2);
+  assert.equal(searches.length, 0);
+  await page.uncheck("#z-only");
+  await page.locator("#editor .primary").dblclick();
+  await page.locator("#z-receipt").filter({hasText: /新建 1.*失败 1/}).waitFor();
+  assert.match(await page.innerText("#search-state"), /实取 2/);
+  assert.equal(searches.length, 1);
+  const {request_id} = searches[0];
+  assert.match(request_id, /^[a-f0-9-]{36}$/);
+  assert.deepEqual(searches[0], {...requests[0], topic_id, request_id, preview_id: "preview-" + width});
+  await page.getByRole("button", {name: "重试失败项"}).click();
+  await page.locator("#z-receipt").filter({hasText: /复用 1/}).waitFor();
+  await page.reload();
+  await page.click("#saved-topics button");
+  await page.click("#z-settings summary");
+  await status("已开启");
+  await page.locator("#z-receipt button").click();
+  await page.locator("#z-receipt").filter({hasText: /复用 1/}).waitFor();
+  assert.equal(searches.length, 1);
+  for (const value of ["expired", "revoked"]) {
+    connected = enabled = false;
+    state = value;
+    await page.click("#z-refresh");
+    await status(value === "expired" ? "过期" : "撤销");
+    assert.equal(await page.innerText("#z-receipt"), "");
+    await page.click("#editor .primary");
+    await page.locator("#editor .primary:enabled").waitFor();
+  }
+  connected = true;
+  account = "B" + width;
+  await page.click("#z-refresh");
+  await status(account);
+  assert.equal(await page.locator(".sync-result").count(), 0);
+  await page.selectOption("#z-choice", choice);
+  await page.click("#z-enable");
+  await status("已开启");
+  assert.equal(await page.locator(".sync-result").count(), 0);
+  await page.click("#z-disconnect");
+  await status("未连接");
+  assert.equal(searches.length, 1);
+  assert.equal(requests.length, 4);
+  assert.equal(calls.filter(c => c.path.endsWith("/retry")).length, 1);
+  const before = await page.evaluate(() => JSON.stringify(localStorage));
+  assert.doesNotMatch(before, /preview-|已有分类|待筛/);
+  connected = enabled = true;
+  await page.click("#create-topic");
+  await page.click("#manual");
+  await page.fill("#topic-query", "one-off");
+  await page.locator("#z-target").filter({hasText: "待筛" + width}).waitFor();
+  await page.click("#editor .primary");
+  await page.locator("#z-receipt").filter({hasText: /新建 1.*失败 1/}).waitFor();
+  assert.equal(searches.length, 2);
+  assert.equal(await page.evaluate(() => JSON.stringify(localStorage)), before);
   await page.context().close();
 }
 
@@ -1004,6 +1199,9 @@ async function checkJourney(browser, width, baseline = false) {
       assert.deepEqual(errors, []);
       if (baseline) return;
       for (const width of [1440, 360]) {
+        await checkCalendar(browser, width);
+        await checkZotero(browser, width);
+        console.log("Calendar + Zotero", width, "passed");
         await checkPartialScope(browser, width);
         await checkConsent(browser, width);
       }

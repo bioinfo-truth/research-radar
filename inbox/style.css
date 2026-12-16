@@ -399,3 +399,18 @@ dialog label, .results a { display: block; }
 @media (max-width: 600px) {
   .guest-live #review:not([hidden]) { grid-template-columns: minmax(0, 1fr); }
 }
+
+.guest-live :is(#z-settings, #z-plan, .sync-result) {
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  margin-bottom: 12px;
+  overflow-wrap: anywhere;
+}
+.guest-live #z-settings summary { border: 0; padding-block: 10px; }
+.guest-live #z-options:not([hidden]) { display: grid; gap: 10px; margin-top: 12px; }
+.guest-live #z-choice { min-height: 44px; font-size: 16px; }
+.guest-live #z-plan .check:not([hidden]) { display: flex; align-items: center; cursor: pointer; }
+.guest-live #z-plan, .guest-live .sync-result { background: var(--paper); }
+.guest-live #date-preview { overflow-wrap: anywhere; }
+.guest-live #z-plan [hidden] { display: none; }

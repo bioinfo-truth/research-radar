@@ -290,9 +290,20 @@ function replaceQuery(view, query) {
   return true;
 }
 
+function unclearExclusion(topic, unresolved) {
+  // A dictionary recovery can label the object as core and leave the exclusion
+  // in a separate gap. Inspect weak affixes only in gaps, never inside intact terms.
+  if (/除\s*外|[以之]\s*外|\b(?:excluded|omitted|removed|except)\b/i.test(topic)) return true;
+  return unresolved.some(note => {
+    if (note.includes("否定范围不明确")) return true;
+    const gap = note.match(/^未覆盖「(.*)」/u)?.[1];
+    return gap && /除|不|未|非|无|忽略|避免|去掉|\b(?:not?|non|without|except|exclu\w*|omit\w*)\b/i.test(gap);
+  });
+}
+
 function partialChoices(view) {
   const {concepts, unresolved, state} = view.result;
-  if (state !== "clarify" || unresolved.some(note => note.includes("否定范围不明确"))) return [];
+  if (state !== "clarify" || unclearExclusion(view.topic, unresolved)) return [];
   // Keep whole groups or omit them. Never salvage a synonym from a conflicting group.
   const key = word => word.trim().toLowerCase().replace(/\s+/g, " ");
   const blocked = new Set(concepts.filter(c => c.role !== "core")

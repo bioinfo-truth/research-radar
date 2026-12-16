@@ -695,6 +695,55 @@ async function checkBoundaries(browser) {
   console.log("query length, summary deadline and cross-tab drafts passed");
 }
 
+// Exercise the actual grounding and omission messages with synthetic model rows.
+async function checkPartialScope(browser, width) {
+  const {page, requests} = await open(browser, width, width === 360 ? "dark" : "light");
+  const base = [["睡眠", "sleep"], ["记忆", "memory"]];
+  const cases = [
+    ["睡眠与记忆，儿童除外", base],
+    ["睡眠与记忆，除儿童以外", base],
+    ["睡眠与记忆，儿童 除 外", base],
+    ["睡眠与记忆，儿童不纳入", base],
+    ["睡眠与记忆，除儿童", base],
+    ["睡眠与记忆，儿童除外，甲项", [...base, ["儿童除外", "children"]]],
+    ...[["非小细胞肺癌", "non-small cell lung cancer"], ["不孕症", "infertility"],
+      ["睡眠不足", "insufficient sleep"], ["无症状感染", "asymptomatic infection"],
+      ["non-invasive ventilation", "non-invasive ventilation"]].map(([source, term]) =>
+      [source + "与甲项", [[source, term]], term])
+  ];
+  const replies = JSON.parse(require("node:child_process").execFileSync("python3", ["-B", "-c", `
+import json, sys
+from inbox.test_guest_agent import draft, row
+print(json.dumps({topic: draft(topic, *(row(*pair) for pair in pairs))
+                  for topic, pairs, *_ in json.load(sys.stdin)}))
+`], {cwd: path.resolve(__dirname, "../.."), input: JSON.stringify(cases)}));
+  await page.route("**/api/pubmed/suggest", route =>
+    route.fulfill({json: replies[route.request().postDataJSON().topic]}));
+  const editor = page.locator("#topic-query");
+  const boxes = page.locator("#suggestions input");
+  const apply = page.getByRole("button", {name: /填入部分草稿/});
+  for (const [topic, , term] of cases) {
+    assert.equal(replies[topic].state, "clarify");
+    await page.click("#create-topic");
+    await page.fill("#topic-name", topic);
+    await page.click("#generate");
+    await page.locator("#suggestions .uncertain").waitFor();
+    assert.equal(await editor.inputValue(), "");
+    if (!term) {
+      assert.equal(await boxes.count(), 0, topic);
+      assert.equal(await apply.count(), 0);
+      await editor.fill("手改");
+      assert.equal(await page.innerText("#query-preview"), "手改");
+    } else {
+      await boxes.check();
+      await apply.click();
+      assert.equal(await editor.inputValue(), '"' + term + '"[tiab]');
+    }
+    assert.deepEqual(requests, []);
+  }
+  await page.context().close();
+}
+
 async function checkConsent(browser, width) {
   const {page, requests} = await open(browser, width, "light");
   const name = page.locator("#topic-name");
@@ -862,7 +911,10 @@ async function checkJourney(browser, width, baseline = false) {
       for (const width of [1440, 360]) await checkJourney(browser, width, baseline);
       assert.deepEqual(errors, []);
       if (baseline) return;
-      for (const width of [1440, 360]) await checkConsent(browser, width);
+      for (const width of [1440, 360]) {
+        await checkPartialScope(browser, width);
+        await checkConsent(browser, width);
+      }
     }
     if (integrated && process.argv[4] === "--inference") {
       await checkTermScope(browser);

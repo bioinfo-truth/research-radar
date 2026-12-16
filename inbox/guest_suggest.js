@@ -38,14 +38,19 @@ function suggestPubMed(topic) {
   }
 
   // Match longer aliases first. Never take FMT out of a longer identifier.
+  const left = "(?<![a-z0-9_-])", right = "(?![a-z0-9_-])";
   const words = [...aliases.keys()].sort((a, b) => b.length - a.length)
-    .map(word => /^[a-z]/.test(word) ? "(?<![a-z0-9_-])" + word + "(?![a-z0-9_-])" : word);
+    .map(word => /^[a-z]/.test(word) ? word + right : word);
+  const standalone = words.map(word => /^[a-z]/.test(word) ? left + word : word);
   const connectors = [
     "是否|如何|对于|关于|之间|影响|关系|相关性|相关|作用|治疗|疗效|以及|研究|的|对|与|和|及|在",
-    "\\b(?:what is|how does|does|effects?|impact|association|relationship|between|and|of|on|in|with|for|to|treats?|treatment|affects?|the|is|are)\\b",
+    left + "(?:what|how|does|effects?|impact|association|relationship|between|and|of|on|in|with|for|to|treats?|treatment|affects?|the|is|are)" + right,
     "[,，。？！?!、:：;；()（）]+|\\.(?=\\s|$)",
   ];
-  const token = new RegExp([...words, ...connectors].join("|"), "giu");
+  // Keep a directly negated concept intact for review. Never infer an exclusion.
+  const negation = "(?:非|排除|不包括|不含|不是|不纳入|" + left + "(?:not|without|excluding|non)(?![a-z0-9_]))";
+  const qualified = "(?<negated>" + negation + "\\s*-?\\s*(?:" + words.join("|") + "))";
+  const token = new RegExp([qualified, ...standalone, ...connectors].join("|"), "giu");
   const seen = new Set();
   const pending = new Set();
   let broaden;
@@ -75,9 +80,14 @@ function suggestPubMed(topic) {
     remainder(input.slice(offset, match.index));
     const source = match[0];
     const entry = aliases.get(source.toLowerCase());
-    if (entry) {
+    if (match.groups.negated) {
+      pending.add(source);
+    } else if (entry) {
       const [, terms, reason, wider] = entry;
       add(source, terms.map(t => t.toLowerCase() === source.toLowerCase() ? source : t), reason, wider);
+    } else if (/^[A-Z]{2,}$/.test(source) && source !== "AND") {
+      // An uppercase connector can be a domain acronym, e.g. IS.
+      remainder(source);
     }
     offset = match.index + source.length;
   }

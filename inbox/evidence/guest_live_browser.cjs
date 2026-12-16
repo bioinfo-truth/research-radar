@@ -111,6 +111,9 @@ async function checkSuggestions(browser, width, scheme) {
   for (const [name, expected] of [
     ["菌群移植治疗溃疡性结肠炎", '("fecal microbiota transplantation" OR "faecal microbiota transplantation" OR FMT) AND "ulcerative colitis"'],
     ["FMT 治疗溃疡性结肠炎的随机对照试验", '("fecal microbiota transplantation" OR "faecal microbiota transplantation" OR FMT) AND "ulcerative colitis" AND ("randomized controlled trial" OR "randomised controlled trial" OR RCT)'],
+    ["IS 与高血压", "IS AND hypertension"],
+    ["X-ON-7 与失眠", "X-ON-7 AND insomnia"],
+    ["非随机对照试验与睡眠质量", '"sleep quality"'],
     ["儿童焦虑与 ZLQ-7", "children AND anxiety AND ZLQ-7"]
   ]) {
     accept = true;
@@ -119,6 +122,12 @@ async function checkSuggestions(browser, width, scheme) {
     assert.equal(await query.inputValue(), expected);
     assert.equal(await page.textContent("#query-preview"), expected);
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (name.startsWith("非")) {
+      assert.match(await page.innerText("#suggestions"), /待确认.*非随机对照试验（未纳入）/);
+      assert.doesNotMatch(await page.innerText("#suggestions"), /RCT|randomi/i);
+      if (process.env.GUEST_SCREENSHOTS) await page.screenshot({fullPage: true,
+        path: path.join(process.env.GUEST_SCREENSHOTS, "design-" + width + "-" + scheme + ".png")});
+    }
     if (name.includes("ZLQ")) assert.match(await page.innerText("#suggestions"), /待确认.*ZLQ-7（已纳入）/);
     if (name.startsWith("FMT") && process.env.GUEST_SCREENSHOTS) await page.screenshot({fullPage: true,
       path: path.join(process.env.GUEST_SCREENSHOTS, "fmt-" + width + "-" + scheme + ".png")});
@@ -288,6 +297,65 @@ async function exercise({page, requests}) {
   assert.deepEqual(errors, []);
 }
 
+async function checkReviewCases(browser, width, scheme) {
+  const {page, requests} = await open(browser, width, scheme);
+  const submit = page.locator("#editor .primary");
+  const query = page.locator("#topic-query");
+  const name = page.locator("#topic-name");
+  const payload = {query: "diabetes AND hypertension", start: "2025-01-01", end: "2025-01-03"};
+  responses.set(payload.query, result([]));
+  await page.click("#create-topic");
+  await name.fill("糖尿病与高血压的相关性");
+  await page.click("#generate");
+  assert.equal(await query.inputValue(), payload.query);
+  await query.fill("diabetes\nAND hypertension");
+  await page.fill("#topic-start", payload.start);
+  await page.fill("#topic-end", payload.end);
+  await page.click("#save-topic");
+  assert.deepEqual(requests, []);
+  await submit.dblclick({delay: 75});
+  await page.locator("#search-state").filter({hasText: "无结果"}).waitFor();
+  assert.deepEqual(requests, [payload]);
+  await page.reload();
+  await page.click("#saved-topics button");
+  const history = page.locator("#collection details");
+  const all = page.locator("#collection > .exports");
+  assert.equal(await history.count(), 1);
+  const rows = await csv(all, "检索记录");
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].query, payload.query);
+  if (process.env.GUEST_SCREENSHOTS) await page.screenshot({fullPage: true,
+    path: path.join(process.env.GUEST_SCREENSHOTS, "single-" + width + "-" + scheme + ".png")});
+  await submit.click();
+  await history.nth(1).waitFor();
+  assert.deepEqual(requests, [payload, payload]);
+  assert.equal((await csv(all, "检索记录")).length, 2);
+
+  await page.click("#create-topic");
+  await page.click("#manual");
+  await query.fill("sleep");
+  await page.click("#save-topic");
+  page.removeAllListeners("dialog");
+  let confirmations = 0;
+  page.on("dialog", dialog => {
+    confirmations++;
+    return dialog.dismiss();
+  });
+  for (const refresh of [false, true]) {
+    if (refresh) {
+      await page.reload();
+      await page.locator("#saved-topics button").filter({hasText: "sleep"}).click();
+    }
+    await name.fill("运动与焦虑");
+    assert.match(await page.innerText("#draft-note"), /复核/);
+    await submit.click();
+    assert.equal(await query.inputValue(), "sleep");
+    assert.equal(requests.length, 2);
+  }
+  assert.equal(confirmations, 2);
+  await page.context().close();
+}
+
 async function checkBoundaries(browser) {
   const {page, requests} = await open(browser, 360, "light");
   const sibling = await page.context().newPage();
@@ -356,7 +424,10 @@ async function checkBoundaries(browser) {
     console.log("Chromium", browser.version());
     if (integrated) await checkBoundaries(browser);
     for (const scheme of ["light", "dark"]) {
-      for (const width of [1280, 360]) await checkSuggestions(browser, width, scheme);
+      for (const width of [1280, 360]) {
+        await checkReviewCases(browser, width, scheme);
+        await checkSuggestions(browser, width, scheme);
+      }
       const a = await open(browser, 1280, scheme);
       await exercise(a);
       const b = await open(browser, 360, scheme);

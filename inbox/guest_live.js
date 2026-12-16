@@ -188,7 +188,11 @@ function liveInput(input) {
   input.query = input.query.replace(/\r?\n/g, " ");
   input.name ||= input.query;
   const view = draftViews.get(current);
-  if (view?.basis != null) input.basis = view.basis;
+  // An unnamed manual draft uses the same normalized name before and after reload.
+  if (view && input.query) {
+    view.basis ??= input.name;
+    input.basis = view.basis;
+  }
   return input;
 }
 

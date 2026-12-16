@@ -79,3 +79,21 @@ test("plain script works without browser APIs, storage, network or module global
   expected.concepts[0].terms.pop();
   assert.deepEqual(suggestPubMed(topic), JSON.parse(value));
 });
+
+test("retain ambiguous acronyms and whole hyphenated identifiers", () => {
+  for (const word of ["IS", "ON", "X-ON-7", "X-IS-5"]) {
+    const draft = suggestPubMed(word + " 与高血压");
+    assert.deepEqual(draft.unresolved, [word]);
+    assert.equal(draft.candidates[0].query, word + " AND hypertension");
+  }
+  assert.equal(suggestPubMed("Is sleep related to memory?").concepts[0].source, "sleep");
+});
+
+test("flag the whole negated design without requiring it in either candidate", () => {
+  for (const design of ["非随机对照试验", "排除 RCT", "not randomized controlled trial", "non-RCT"]) {
+    const draft = suggestPubMed(design + "与睡眠质量");
+    assert.deepEqual(draft.unresolved, [design]);
+    assert.deepEqual(draft.candidates.map(c => c.query), ['"sleep quality"', "sleep"]);
+  }
+  assert.deepEqual(suggestPubMed("非随机对照试验").candidates, []);
+});

@@ -174,7 +174,8 @@ else searchForm.onsubmit = executeSearch;
 async function executeSearch(event) {
   event.preventDefault();
   const topic = current;
-  if (live && pending.has(topic)) return;
+  // A fast response can finish between clicks of the same double-click.
+  if (live && (event.detail > 1 || pending.has(topic))) return;
   current.input = readInput();
   const problem = validation(current.input);
   if (live && problem) {

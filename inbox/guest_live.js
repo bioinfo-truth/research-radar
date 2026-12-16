@@ -290,20 +290,37 @@ function replaceQuery(view, query) {
   return true;
 }
 
-function unclearExclusion(topic, unresolved) {
-  // A dictionary recovery can label the object as core and leave the exclusion
-  // in a separate gap. Inspect weak affixes only in gaps, never inside intact terms.
-  if (/除\s*外|[以之]\s*外|\b(?:excluded|omitted|removed|except)\b/i.test(topic)) return true;
-  return unresolved.some(note => {
-    if (note.includes("否定范围不明确")) return true;
-    const gap = note.match(/^未覆盖「(.*)」/u)?.[1];
-    return gap && /除|不|未|非|无|忽略|避免|去掉|\b(?:not?|non|without|except|exclu\w*|omit\w*)\b/i.test(gap);
-  });
+function clearPartialScope(topic, concepts, unresolved) {
+  // Even a grounded label can contain a postposed instruction. Leave weak
+  // affixes inside intact terms (e.g. 睡眠不足) to the existing grounder.
+  if (unresolved.some(note => note.includes("否定范围不明确")) ||
+      /除\s*外|[以之]\s*外|勿纳入|过滤掉|\b(?:excluded|omitted|removed|except|leave\s+out|other\s+than)\b/i.test(topic)) return false;
+
+  // A dictionary recovery can make the object of an unknown instruction
+  // look like a core. Require neutral text before each source in topic order.
+  const neutral = /^(?:[\s,，。？！?!、:：;；()（）.]|是否|如何|对于|关于|之间|影响|关系|相关性?|作用|以及|研究|的|对|与|和|及|在|\b(?:what|how|does|effects?|impact|association|relationship|between|and|of|on|in|with|for|to|the|is|are)\b)*$/i;
+  let offset = 0;
+  for (const {source, role} of concepts) {
+    const start = topic.indexOf(source, offset);
+    if (start < 0) return false;
+    const before = topic.slice(offset, start);
+    if (!neutral.test(before) && !(role === "excluded" && /^[\s,，、]*(?:排除|剔除|without|excluding)\s*$/i.test(before))) return false;
+    offset = start + source.length;
+  }
+
+  // Only a separately coordinated, trailing omission can be left out safely.
+  // An unexplained suffix on a recovered concept could reverse its polarity.
+  const tail = topic.slice(offset).trim();
+  const omission = unresolved.find(note => note.startsWith("未覆盖「"));
+  if (!omission) return neutral.test(tail);
+  const extra = tail.match(/^(?:以及|与|和|及|and\b)\s*(.+?)\s*[。？！?!.]*$/i)?.[1];
+  return !!extra && omission.startsWith("未覆盖「" + extra + "」") &&
+    !/除|不|未|非|无|忽略|避免|去掉|\b(?:not?|non|without|except|exclu\w*|omit\w*)\b/i.test(extra);
 }
 
 function partialChoices(view) {
   const {concepts, unresolved, state} = view.result;
-  if (state !== "clarify" || unclearExclusion(view.topic, unresolved)) return [];
+  if (state !== "clarify" || !clearPartialScope(view.topic, concepts, unresolved)) return [];
   // Keep whole groups or omit them. Never salvage a synonym from a conflicting group.
   const key = word => word.trim().toLowerCase().replace(/\s+/g, " ");
   const blocked = new Set(concepts.filter(c => c.role !== "core")

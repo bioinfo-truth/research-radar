@@ -699,7 +699,18 @@ async function checkBoundaries(browser) {
 async function checkPartialScope(browser, width) {
   const {page, requests} = await open(browser, width, width === 360 ? "dark" : "light");
   const base = [["睡眠", "sleep"], ["记忆", "memory"]];
+  const chinese = [["噪声", "noise"], ["睡眠", "sleep"]];
+  const english = [["noise", "noise"], ["sleep", "sleep"]];
   const cases = [
+    ["噪声与睡眠，勿纳入儿童", chinese],
+    ["噪声与睡眠，过滤掉儿童", chinese],
+    ["noise and sleep, leave out children", english],
+    ["noise and sleep, other than children", english],
+    // Unrecognized modifiers before and after recovered groups must also fail closed.
+    ["噪声与睡眠，跳过儿童及甲项", chinese],
+    ["noise and sleep, set aside children", english],
+    ["噪声与睡眠，儿童另算", chinese],
+    ["噪声，跳过睡眠及甲项", chinese],
     ["睡眠与记忆，儿童除外", base],
     ["睡眠与记忆，除儿童以外", base],
     ["睡眠与记忆，儿童 除 外", base],
@@ -739,6 +750,7 @@ print(json.dumps({topic: draft(topic, *(row(*pair) for pair in pairs))
       await apply.click();
       assert.equal(await editor.inputValue(), '"' + term + '"[tiab]');
     }
+    assert.equal(await page.locator("#collection details").count(), 0);
     assert.deepEqual(requests, []);
   }
   await page.context().close();

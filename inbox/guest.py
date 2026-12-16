@@ -167,7 +167,7 @@ def build_live(output):
     <form autocomplete="off" novalidate>
       <label for="topic-name">你想研究什么？（用作课题名称，可改）</label>
       <input id="topic-name" spellcheck="false" aria-describedby="topic-help" placeholder="输入课题或研究问题">
-      <p class="muted" id="topic-help">点击生成或重新生成时，仅将当前研究问题发送给本站服务器上的检索智能体。请勿填写私密或患者信息。规则辅助和手写仅在本机处理。只有点击“确认检索 PubMed”才发送检索式和日期。</p>
+      <p class="muted" id="topic-help">点击生成或重新生成时，仅将当前研究问题发送给本站服务器上的检索智能体。请勿填写私密或患者信息。规则辅助和手写仅在本机处理。只有明确确认检索才发送检索式和日期。</p>
       <div class="draft-actions">
         <button type="button" id="generate" aria-describedby="topic-help">智能体生成检索式</button>
         <button type="button" id="cancel-generation" hidden>取消生成</button>
@@ -187,14 +187,15 @@ def build_live(output):
         <p class="muted" id="search-help">日期留空表示不限。限定区间请同时填写 PubMed 建档日（crdt，含首尾），发表年另列。</p>
         <label>建档起日<input type="date" id="topic-start"></label>
         <label>建档止日<input type="date" id="topic-end"></label>
+        <p id="send-scope">确认后仅将上方预览式和建档日期经本站发送至 PubMed，不另发课题名。单独保存仅写入本机。</p>
+        <button type="button" id="save-search" aria-describedby="query-preview send-scope">保存课题并确认检索 PubMed</button>
         <button type="button" id="save-topic">保存课题</button>
-        <button type="button" class="primary">确认检索 PubMed</button>
+        <button type="button" class="primary" aria-describedby="query-preview send-scope">确认检索 PubMed</button>
       </div>
     </form>
-    <p class="muted">可先查后存。保存后自动记录每轮检索。修改条件后请再点保存课题，刷新会清除未保存的草稿。</p>
+    <p class="muted">新课题只查一次不会保存。已保存课题自动记录每轮检索。修改条件后请再点保存课题，刷新会清除未保存的草稿。</p>
     <p id="search-state" aria-live="polite"></p>
-    <div id="round"></div>
-    <div id="collection"></div>
+    <div id="collection"><div id="round"></div></div>
   </div>
 </section>
 </main></body></html>

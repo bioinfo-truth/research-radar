@@ -28,7 +28,7 @@ const responses = new Map([
 ]);
 
 async function open(browser, width, colorScheme, generations) {
-  const context = await browser.newContext({viewport: {width, height: 800}, colorScheme,
+  const context = await browser.newContext({viewport: {width, height: width === 1440 ? 900 : 800}, colorScheme,
     acceptDownloads: true, serviceWorkers: "block"});
   const page = await context.newPage();
   page.setDefaultTimeout(4000);
@@ -695,10 +695,319 @@ async function checkBoundaries(browser) {
   console.log("query length, summary deadline and cross-tab drafts passed");
 }
 
+// Exercise the actual grounding and omission messages with synthetic model rows.
+async function checkPartialScope(browser, width) {
+  const {page, requests} = await open(browser, width, width === 360 ? "dark" : "light");
+  const base = [["睡眠", "sleep"], ["记忆", "memory"]];
+  const chinese = [["噪声", "noise"], ["睡眠", "sleep"]];
+  const english = [["noise", "noise"], ["sleep", "sleep"]];
+  const tag = ["甲项", "alpha", "", "uncertain"];
+  const positions = (source, term) => {
+    // Keep the other labels disjoint from the term under test. In particular,
+    // the grounder cannot resolve a separate 睡眠 inside an earlier 睡眠不足.
+    const row = [source, term];
+    const noise = ["噪声", "noise"], memory = ["记忆", "memory"];
+    return [
+      [source + "，研究噪声与记忆及甲项", [row, noise, memory, tag]],
+      ["噪声，" + source + "，记忆及甲项", [noise, row, memory, tag]],
+      ["研究噪声与记忆及甲项，" + source, [noise, memory, tag, row]]
+    ];
+  };
+  const intact = [["非小细胞肺癌", "non-small cell lung cancer"], ["不孕症", "infertility"],
+    ["睡眠不足", "insufficient sleep"], ["无症状感染", "asymptomatic infection"],
+    ["non-invasive ventilation", "non-invasive ventilation"]];
+  // Same question, different translations on either side of the exclusion.
+  // Select every available group to check the exact draft, including omissions.
+  const paired = [
+    ["听力损失", "hearing impairment", "hearing loss", "hearing loss"],
+    ["听力损失", "hearing loss", "hearing loss", "hearing loss"],
+    ["hearing loss", "hearing loss", "听力损失", "hearing impairment"],
+    ["hearing loss", "hearing loss", "听力损失", "hearing loss"],
+    ["睡眠", "slumber", "sleep", "sleep"],
+    ["睡眠", "sleep", "sleep", "sleep"],
+    ["听力损失", "hearing impairment", "睡眠", "sleep", true],
+    ["睡眠", "sleep", "听力损失", "hearing impairment", true]
+  ].map(([source, term, excluded, other, independent]) => [
+    "研究噪声与 " + source + " 及甲项，排除 " + excluded,
+    [["噪声", "noise"], [source, term], tag, [excluded, other, "", "excluded"]],
+    independent ? ["noise", term] : ["noise"]
+  ]);
+  const cases = [
+    ...paired,
+    ...["optional", "uncertain"].map(role => [
+      "噪声与 hearing loss 及听力损失和甲项",
+      [["噪声", "noise"], ["hearing loss", "hearing loss"], ["听力损失", "hearing impairment", "", role], tag],
+      ["noise"]
+    ]),
+    ["hearing loss 及甲项，排除听力损失",
+      [["hearing loss", "hearing loss"], tag, ["听力损失", "hearing impairment", "", "excluded"]]],
+    ...["儿童和青少年都跳过", "儿童/青少年都跳过", "跳过儿童", "跳过", "skip children"]
+      .flatMap(source => positions(source, "children")),
+    // Neither a familiar source with a wrong translation nor a single
+    // matching synonym in a conflicting group should enable insertion.
+    ["睡眠不足与甲项", [["睡眠不足", "sleep"]]],
+    ["睡眠不足与甲项", [["睡眠不足", "insufficient sleep", "children"]]],
+    ["不孕症与甲项", [["不孕症", "pregnancy"]]],
+    // A trailing restriction can govern every member, even when the last
+    // phrase is swallowed by a model label and no omission is reported.
+    ["噪声与睡眠，儿童和青少年都跳过", chinese],
+    ["噪声与睡眠，儿童和青少年都别纳入", chinese],
+    ["noise and sleep, children and adolescents left out", english],
+    ["noise and sleep, children and adolescents filtered out", english],
+    ["噪声与睡眠，受训者及新手一律跳过", [...chinese, ["受训者", "trainees"]]],
+    ["noise and sleep, trainees and beginners both left out", [...english, ["trainees", "trainees"]]],
+    ["噪声与睡眠，儿童和青少年都跳过", [...chinese, ["青少年都跳过", "adolescents", "", "uncertain"]]],
+    ["noise and sleep, children and adolescents left out",
+      [...english, ["adolescents left out", "adolescents", "", "uncertain"]]],
+    ["儿童与新手统一另行处理", [["儿童", "children"]]],
+    ["trainees and beginners handled separately", [["trainees", "trainees"]]],
+    ["儿童与新手统一另行处理及甲项", [["儿童", "children"], ["新手统一另行处理", "beginners"]]],
+    ["noise and sleep, trainees and beginners handled separately and X",
+      [...english, ["trainees", "trainees"], ["beginners handled separately", "beginners"]]],
+    ["儿童与新手统一另行处理及甲项", [["儿童与新手统一另行处理", "children"]]],
+    ["noise and sleep, children and adolescents left out",
+      [...english, ["adolescents", "adolescents"], ["left", "left"], ["out", "out", "", "uncertain"]]],
+    ["噪声与睡眠，勿纳入儿童", chinese],
+    ["噪声与睡眠，过滤掉儿童", chinese],
+    ["noise and sleep, leave out children", english],
+    ["noise and sleep, other than children", english],
+    // Unrecognized modifiers before and after recovered groups must also fail closed.
+    ["噪声与睡眠，跳过儿童及甲项", chinese],
+    ["noise and sleep, set aside children", english],
+    ["噪声与睡眠，儿童另算", chinese],
+    ["噪声，跳过睡眠及甲项", chinese],
+    ["睡眠与记忆，儿童除外", base],
+    ["睡眠与记忆，除儿童以外", base],
+    ["睡眠与记忆，儿童 除 外", base],
+    ["睡眠与记忆，儿童不纳入", base],
+    ["睡眠与记忆，除儿童", base],
+    ["睡眠与记忆，儿童除外，甲项", [...base, ["儿童除外", "children"]]],
+    ["睡眠与工作记忆及甲项", [["睡眠", "sleep"], ["工作记忆", "working memory"]], "working memory"],
+    ...intact.flatMap(([source, term]) => [
+      [source + "与甲项", [[source, term]], term],
+      ...positions(source, term).map(([topic, rows], index) => [topic, rows, term, index])
+    ])
+  ];
+  const replies = JSON.parse(require("node:child_process").execFileSync("python3", ["-B", "-c", `
+import json, sys
+from inbox.test_guest_agent import draft, row
+print(json.dumps([draft(topic, *(row(*pair) for pair in pairs))
+                  for topic, pairs, *_ in json.load(sys.stdin)]))
+`], {cwd: path.resolve(__dirname, "../.."), input: JSON.stringify(cases)}));
+  // The same topic can have several different grounding results.
+  let index = 0;
+  await page.route("**/api/pubmed/suggest", route => {
+    assert.equal(route.request().postDataJSON().topic, cases[index][0]);
+    return route.fulfill({json: replies[index++]});
+  });
+  const editor = page.locator("#topic-query");
+  const boxes = page.locator("#suggestions input");
+  const apply = page.getByRole("button", {name: /填入部分草稿/});
+  for (const [topic, , term, position] of cases) {
+    assert.equal(replies[index].state, "clarify", topic);
+    await page.click("#create-topic");
+    await page.fill("#topic-name", topic);
+    await page.click("#generate");
+    await page.locator("#suggestions .uncertain").waitFor();
+    assert.equal(await editor.inputValue(), "");
+    if (Array.isArray(term)) {
+      assert.equal(await boxes.count(), term.length, topic);
+      assert.equal(await page.locator("#suggestions input:checked").count(), 0);
+      for (const box of await boxes.all()) await box.check();
+      await apply.click();
+      const expected = term.map(word => '"' + word + '"[tiab]').join(" AND ");
+      assert.equal(await editor.inputValue(), expected);
+      assert.equal(await page.innerText("#query-preview"), expected);
+    } else if (!term) {
+      assert.equal(await boxes.count(), 0, topic);
+      assert.equal(await apply.count(), 0);
+      await editor.fill("手改");
+      assert.equal(await page.innerText("#query-preview"), "手改");
+    } else {
+      if (position !== undefined) assert.equal(await boxes.count(), 3, topic);
+      await (position === undefined ? boxes.last() : boxes.nth(position)).check();
+      await apply.click();
+      assert.equal(await editor.inputValue(), '"' + term + '"[tiab]');
+    }
+    assert.equal(await page.locator("#collection details").count(), 0);
+    assert.deepEqual(requests, []);
+  }
+  assert.equal(index, cases.length);
+  await page.context().close();
+}
+
+async function checkConsent(browser, width) {
+  const {page, requests} = await open(browser, width, "light");
+  const name = page.locator("#topic-name");
+  const draft = page.locator("#topic-query");
+  const apply = page.getByRole("button", {name: /填入部分草稿/});
+  const boxes = page.locator("#suggestions input");
+  const combined = page.locator("#save-search");
+  const topic = "运动、听力损失、丙、丁、戊，排除己";
+  const concepts = [
+    ["运动", "core", ["exercise"]], ["听力损失", "core", ["hearing loss", "hearing impairment"]],
+    ["丙", "core", []], ["丁", "uncertain", ["delta"]],
+    ["戊", "core", ["bad OR syntax"]], ["己", "excluded", ["HEARING IMPAIRMENT"]]
+  ].map(([source, role, terms]) => ({source, role, terms, reason: role}));
+  await page.route("**/api/pubmed/suggest", route => route.fulfill({json: {
+    state: "clarify", concepts, unresolved: ["待核对丁"], candidates: []
+  }}));
+  await page.click("#create-topic");
+  await name.fill(topic);
+  await page.click("#generate");
+  await apply.waitFor();
+  assert.equal(await boxes.count(), 1);
+  await draft.fill("二");
+  await boxes.check();
+  page.removeAllListeners("dialog");
+  page.once("dialog", dialog => dialog.dismiss());
+  await apply.click();
+  assert.equal(await draft.inputValue(), "二");
+  page.once("dialog", dialog => dialog.accept());
+  await apply.click();
+  assert.equal(await draft.inputValue(), '"exercise"[tiab]');
+  await page.click("#undo-query");
+  assert.equal(await draft.inputValue(), "二");
+  await page.click("#create-topic");
+  assert.equal(await boxes.count(), 0);
+  await page.click("#manual");
+  await draft.fill("空");
+  await page.click("#editor .primary");
+  await page.locator("#collection details").waitFor();
+  assert.equal(requests.length, 1);
+  assert.equal(await page.evaluate(() => localStorage.getItem("research-radar-guest-pubmed-v1")), null);
+  requests.length = 0;
+  await page.locator("#saved-topics button").filter({hasText: topic}).click();
+  assert(await apply.isDisabled());
+  await name.fill("新题");
+  assert.equal(await boxes.count(), 0);
+  await name.press("Enter");
+  page.once("dialog", dialog => dialog.dismiss());
+  await combined.click();
+  await draft.fill(" 二 ");
+  await page.fill("#topic-start", "2025-01-01");
+  await combined.click();
+  await page.fill("#topic-end", "2025-01-03");
+  await draft.evaluate(el => { el.value = "空"; });
+  await combined.click();
+  assert.match(await page.innerText("#search-state"), /核对预览/);
+  await draft.fill(" 二 ");
+  await page.evaluate(() => {
+    Object.defineProperty(localStorage, "setItem", {
+      configurable: true, value: () => { throw new Error("quota"); }
+    });
+  });
+  await combined.click();
+  assert.match(await page.innerText("#search-state"), /保存失败.*未发送/);
+  assert.equal(await page.locator("#collection details").count(), 0);
+  assert.deepEqual(requests, []);
+  await page.evaluate(() => { delete localStorage.setItem; });
+  await combined.dblclick({delay: 75});
+  await page.locator("#collection details").first().waitFor();
+  assert.deepEqual(requests, [{query: "二", start: "2025-01-01", end: "2025-01-03"}]);
+  await page.reload();
+  await page.click("#saved-topics button");
+  assert.equal(await page.locator("#collection details").count(), 1);
+  assert.match(await page.innerText("#search-state"), /已保存 v1/);
+  await page.context().close();
+}
+
+// Same synthetic journey on both bundles. Count action clicks separately from text entry.
+async function checkJourney(browser, width, baseline = false) {
+  const {page, requests} = await open(browser, width, width === 360 ? "dark" : "light");
+  const topic = "睡眠与记忆及甲项";
+  const query = '("sleep"[tiab] OR "slumber"[tiab]) AND "memory"[tiab]';
+  const start = "2025-01-01", end = "2025-01-03";
+  const concepts = [
+    {role: "core", source: "睡眠", terms: ["sleep", "slumber"], reason: "核心"},
+    {role: "core", source: "记忆", terms: ["memory"], reason: "核心"},
+    {role: "uncertain", source: "甲项", terms: ["alpha"], reason: "歧义"}
+  ];
+  let generations = 0;
+  await page.route("**/api/pubmed/suggest", route => {
+    generations++;
+    return route.fulfill({json: {state: "clarify", concepts, candidates: [], unresolved: ["请确认甲项"]}});
+  });
+  responses.set(query, result(Array.from({length: 20}, (_, i) =>
+    ({...records[1], pmid: String(900112000 + i), title: "样例 " + i}))));
+  await page.click("#create-topic");
+  await page.fill("#topic-name", topic);
+  await page.click("#generate");
+  await page.getByText(/请确认甲项/).waitFor();
+  const draft = page.locator("#topic-query");
+  assert.equal(await draft.inputValue(), "");
+  if (baseline) {
+    await draft.fill(query);
+  } else {
+    const boxes = page.locator("#suggestions input");
+    assert.equal(await boxes.count(), 2);
+    const apply = page.getByRole("button", {name: /填入部分草稿/});
+    assert(await apply.isDisabled());
+    await boxes.first().check();
+    await boxes.last().check();
+    assert.equal(await draft.inputValue(), "");
+    await apply.click();
+    assert.equal(await draft.inputValue(), query);
+    assert.match(await page.innerText("#query-count"), /部分草稿/);
+    assert.equal(await page.inputValue("#topic-name"), topic);
+    assert(await page.getByText(/请确认甲项/).isVisible());
+  }
+  await page.fill("#topic-start", start);
+  await page.fill("#topic-end", end);
+  assert.equal(await page.innerText("#query-preview"), query);
+  if (baseline) await page.click("#save-topic");
+  assert.equal(requests.length, 0);
+  await page.click(baseline ? "#editor .primary" : "#save-search");
+  const history = page.locator("#collection details");
+  await history.first().waitFor();
+  assert.deepEqual(requests, [{query, start, end}]);
+  await page.click("#editor .primary");
+  await history.nth(1).waitFor();
+  assert.equal(generations, 1);
+  assert.deepEqual(requests, [{query, start, end}, {query, start, end}]);
+  assert.match(await page.innerText("#collection"), /实取 40 条 · 唯一待筛 20 篇/);
+  const all = page.locator("#collection > .exports");
+  const preceding = await all.evaluate(el => [...document.querySelectorAll("#editor li")]
+    .filter(row => row.getBoundingClientRect().top < el.getBoundingClientRect().top).length);
+  assert.equal(preceding, baseline ? 20 : 0);
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  const log = await csv(all, "检索记录");
+  const papers = await csv(all, "待筛题录");
+  assert.equal(log.length, 2);
+  assert.equal(papers.length, 20);
+  assert.notEqual(log[0].batch_id, log[1].batch_id);
+  for (const paper of papers) assert.equal(paper.batch_ids, log.map(row => row.batch_id).join("|"));
+  for (const [index, row] of log.entries()) {
+    assert.deepEqual([row.version, row.query, row.start, row.end, row.date_basis], ["1", query, start, end, "crdt"]);
+    const batch = history.nth(1 - index);
+    await batch.locator("summary").click();
+    assert.deepEqual(await csv(batch, "检索记录"), [row]);
+    assert.deepEqual(await csv(batch, "待筛题录"), papers.map(p => ({...p, batch_ids: row.batch_id})));
+  }
+  await page.reload();
+  await page.click("#saved-topics button");
+  assert.equal(await draft.inputValue(), query);
+  assert.match(await page.innerText("#search-state"), /已保存 v1/);
+  assert.deepEqual(await csv(all, "检索记录"), log);
+  assert.equal(requests.length, 2);
+  console.log({width, baseline, generations, searches: requests.length, preceding});
+  await page.context().close();
+}
+
 (async () => {
   const browser = await chromium.launch();
   try {
     console.log("Chromium", browser.version());
+    if (!integrated) {
+      const baseline = process.argv[3] === "--baseline";
+      for (const width of [1440, 360]) await checkJourney(browser, width, baseline);
+      assert.deepEqual(errors, []);
+      if (baseline) return;
+      for (const width of [1440, 360]) {
+        await checkPartialScope(browser, width);
+        await checkConsent(browser, width);
+      }
+    }
     if (integrated && process.argv[4] === "--inference") {
       await checkTermScope(browser);
       await checkInference(browser, 1280, "light");

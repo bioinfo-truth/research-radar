@@ -367,7 +367,9 @@ dialog label, .results a { display: block; }
 .guest-live #editor :is(input, textarea) { font-size: 16px; }
 .guest-live #editor textarea { font-weight: normal; line-height: 1.5; }
 .guest-live .draft-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.guest-live #generate { background: var(--mint); color: var(--accent); }
+.guest-live #suggestions .check { display: flex; min-height: 44px; cursor: pointer; }
+.guest-live #save-search { grid-column: 1 / -1; }
+.guest-live #save-search, .guest-live #generate { background: var(--mint); color: var(--accent); }
 .guest-live #review:not([hidden]), .guest-live #suggestions:not([hidden]) {
   display: grid;
   gap: 10px;

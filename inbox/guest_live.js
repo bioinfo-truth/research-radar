@@ -10,7 +10,9 @@ let persistent = true;
 
 function store(next) {
   try {
-    localStorage.setItem(storageKey, JSON.stringify(next));
+    const serialized = JSON.stringify(next);
+    localStorage.setItem(storageKey, serialized);
+    if (localStorage.getItem(storageKey) !== serialized) throw new Error("save failed");
     persistent = true;
     find("#storage").textContent = "";
   } catch {
@@ -162,7 +164,7 @@ function liveOutcome(batch) {
     truncated: "已截断，请缩小检索范围或分段检索",
     partial: "部分完成，题录未取全，请缩小范围重试"
   };
-  return note[batch.state] + " · 命中 " + (batch.hit_count ?? "未知") +
+  return note[batch.state] + " · 上限 " + batch.limit + " 条 · 命中 " + (batch.hit_count ?? "未知") +
     " · 实取 " + batch.fetched_count + " 条 · 待筛 " + batch.unique_count + " 篇";
 }
 
@@ -233,6 +235,10 @@ function showDraft() {
 function editDraft(target) {
   const view = draftViews.get(current);
   if (target.id === "topic-name") {
+    if (view.topic !== undefined && view.topic !== target.value.trim()) {
+      view.result = undefined;
+      find("#suggestions").replaceChildren();
+    }
     stopGeneration(generation ? "课题已变更，已取消生成。" : "");
   }
   view.name = find("#topic-name").value;
@@ -255,7 +261,7 @@ function previewDraft() {
   const length = [...query].length;
   const count = find("#query-count");
   count.classList.toggle("over", length > 300);
-  count.textContent = length + " / 300 字" + (length > 300 ? " · 超限，请缩短" : "");
+  count.textContent = (view.partial ? "部分草稿 · 请核对遗漏和待确认项 · " : "") + length + " / 300 字" + (length > 300 ? " · 超限，请缩短" : "");
   find("#query-preview").textContent = query || "尚未填写检索式";
   find("#undo-query").hidden = !view.undo;
   const outdated = view.topic !== undefined && view.topic !== view.name.trim();
@@ -273,14 +279,135 @@ function confirmDraft() {
 function replaceQuery(view, query) {
   if (view.query && view.query !== query) {
     if (!confirm("替换当前检索式？可撤销本次替换。")) return false;
-    view.undo = {query: view.query, basis: view.basis};
+    view.undo = {query: view.query, basis: view.basis, partial: view.partial};
   }
   view.error = "";
+  view.partial = false;
   view.query = query;
   view.basis = view.name.trim();
   view.edited = false;
   find("#topic-query").value = query;
   return true;
+}
+
+// Validation only: these pairs already occur in guest_agent, its term
+// checks and the browser fixtures. Never supply a missing term or synonym.
+const checkedPhrases = new Map([
+  ["噪声", ["noise"]],
+  ["听力损失", ["hearing loss", "hearing impairment"]],
+  ["睡眠", ["sleep", "slumber"]],
+  ["儿童", ["children", "child"]],
+  ["炎症性肠病", ["inflammatory bowel disease", "IBD"]],
+  ["生活质量", ["quality of life"]],
+  ["非小细胞肺癌", ["non-small cell lung cancer"]],
+  ["不孕症", ["infertility"]],
+  ["睡眠不足", ["insufficient sleep"]],
+  ["无症状感染", ["asymptomatic infection"]],
+  ["non-invasive ventilation", ["non-invasive ventilation"]]
+]);
+
+function verifiedTerms(source) {
+  const exact = checkedPhrases.get(source);
+  if (exact) return exact;
+  for (const terms of checkedPhrases.values()) {
+    if (terms.some(term => term.toLowerCase() === source.toLowerCase())) return terms;
+  }
+  // The local helper also echoes unknown English phrases. Only trust a
+  // single complete vocabulary match, never a substring or fallback.
+  const local = suggestPubMed(source);
+  const [entry] = local.concepts;
+  if (!local.unresolved.length && local.concepts.length === 1 && entry.source === source) return entry.terms;
+  return [];
+}
+
+// A short reference such as a numbered item may be left for clarification.
+// Its shape alone never qualifies it for insertion into the query.
+function referenceLabel(text) {
+  return /^(?:[甲乙丙丁戊己庚辛壬癸A-Z]|[A-Z]?\d+)项?$/u.test(text);
+}
+
+function clearPartialScope(topic, concepts, unresolved, verified) {
+  // Even a grounded label can contain a postposed instruction. Leave weak
+  // affixes inside intact terms (e.g. 睡眠不足) to the existing grounder.
+  if (unresolved.some(note => note.includes("否定范围不明确")) ||
+      /除\s*外|[以之]\s*外|勿纳入|过滤掉|\b(?:excluded|omitted|removed|except|leave\s+out|other\s+than)\b/i.test(topic)) return false;
+
+  // A dictionary recovery can make the object of an unknown instruction
+  // look like a core. Require neutral text before each source in topic order.
+  const neutral = /^(?:[\s,，。？！?!、:：;；()（）.]|是否|如何|对于|关于|之间|影响|关系|相关性?|作用|以及|研究|的|对|与|和|及|在|\b(?:what|how|does|effects?|impact|association|relationship|between|and|of|on|in|with|for|to|the|is|are)\b)*$/i;
+  let offset = 0;
+  for (const {source, role} of concepts) {
+    const start = topic.indexOf(source, offset);
+    if (start < 0) return false;
+    const before = topic.slice(offset, start);
+    const explicitExclusion = role === "excluded" && /^[\s,，、]*(?:排除|剔除|without|excluding)\s*$/i.test(before);
+    if (!neutral.test(before) && !explicitExclusion) return false;
+    // Position only determines the gap. Even the first member can be a
+    // complete instruction mislabeled as a core by the model.
+    if (offset && !before.trim()) return false;
+    if (!verified.get(source).length && !referenceLabel(source)) return false;
+    offset = start + source.length;
+  }
+
+  // Apply the same boundary to an omitted member as to a labeled one.
+  const tail = topic.slice(offset).trim();
+  const omission = unresolved.find(note => note.startsWith("未覆盖「"));
+  if (!omission) return neutral.test(tail);
+  const extra = tail.match(/^(?:以及|与|和|及|and\b)\s*(.+?)\s*[。？！?!.]*$/i)?.[1];
+  return !!extra && omission.startsWith("未覆盖「" + extra + "」") &&
+    (referenceLabel(extra) || verifiedTerms(extra).length > 0) &&
+    !/除|不|未|非|无|忽略|避免|去掉|\b(?:not?|non|without|except|exclu\w*|omit\w*)\b/i.test(extra);
+}
+
+function partialChoices(view) {
+  const {concepts, unresolved, state} = view.result;
+  if (state !== "clarify") return [];
+  const verified = new Map(concepts.map(({source}) => [source, verifiedTerms(source)]));
+  if (!clearPartialScope(view.topic, concepts, unresolved, verified)) return [];
+  // Compare full alias sets on both sides, even when the model returned
+  // different synonyms. Keep the original groups untouched for the editor.
+  const key = word => word.trim().toLowerCase().replace(/\s+/g, " ");
+  const conflictKeys = (source, terms) => [source, ...terms, ...verified.get(source)].map(key);
+  const blocked = new Set(concepts.filter(c => c.role !== "core")
+    .flatMap(c => conflictKeys(c.source, c.terms)));
+  return concepts.filter(({source, terms, role}) => role === "core" && view.topic.includes(source) &&
+    !/^[A-Z]{2,8}$/.test(source) && terms.length &&
+    !conflictKeys(source, terms).some(word => blocked.has(word)) &&
+    terms.every(term => verified.get(source).some(word => key(word) === key(term)) &&
+      /^[A-Za-z0-9][A-Za-z0-9 /'-]{0,79}$/.test(term) &&
+      /[A-Za-z]/.test(term) && !/\b(and|or|not)\b/i.test(term)));
+}
+
+function partialEditor(panel, view, choices) {
+  const apply = action("用所选词组填入部分草稿", () => {
+    if (draftViews.get(current) !== view || view.topic !== view.name.trim() || !apply.isConnected) return;
+    const selected = choices.filter((_, index) => boxes[index].checked);
+    if (!selected.length) return;
+    const query = selected.map(({terms}) => {
+      const parts = terms.map(term => '"' + term + '"[tiab]');
+      return parts.length === 1 ? parts[0] : "(" + parts.join(" OR ") + ")";
+    }).join(" AND ");
+    if (!replaceQuery(view, query)) return;
+    view.partial = true;
+    current.input = readInput();
+    displaySearch("", false);
+    find("#topic-query").focus();
+  });
+  apply.type = "button";
+  apply.disabled = true;
+  panel.append(element("h3", "在本机补稿 · 原题：" + view.topic),
+    element("p", "仅加入勾选的核心组，在题名或摘要中匹配。组内用 OR，组间用 AND。部分草稿可能遗漏条件，请对照上方待确认项再编辑。"));
+  const boxes = choices.map(({source, terms}) => {
+    const label = element("label", "");
+    label.className = "check";
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.onchange = () => { apply.disabled = !boxes.some(item => item.checked); };
+    label.append(box, source + " · " + terms.join(" OR "));
+    panel.append(label);
+    return box;
+  });
+  panel.append(apply);
 }
 
 function renderSuggestions(view) {
@@ -313,6 +440,8 @@ function renderSuggestions(view) {
     warning.className = "uncertain";
     panel.append(warning);
   }
+  const choices = partialChoices(view);
+  if (choices.length) partialEditor(panel, view, choices);
   const labels = {recommended: "推荐", broader: "拓宽", narrower: "收窄"};
   for (const {kind, query, reason} of candidates) {
     const card = element("article", "");

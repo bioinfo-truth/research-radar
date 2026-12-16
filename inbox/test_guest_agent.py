@@ -62,6 +62,40 @@ class PlanTests(unittest.TestCase):
             self.assertNotIn("child", str(result["candidates"]))
         self.assertEqual(draft("sleep without sleep", row("sleep", "sleep"))["state"], "clarify")
 
+    def test_affixes_inside_grounded_terms(self):
+        for source, english in [("非小细胞肺癌", "non-small cell lung cancer"),
+                                ("不孕症", "infertility"), ("睡眠不足", "insufficient sleep"),
+                                ("无症状感染", "asymptomatic infection"),
+                                ("non-invasive ventilation", "non-invasive ventilation")]:
+            with self.subTest(source=source):
+                result = draft("noise and " + source + "，排除儿童",
+                               row("noise", "noise"), row(source, english))
+                self.assertEqual(result["state"], "ready")
+                for candidate in result["candidates"]:
+                    self.assertIn(english, candidate["query"])
+                    self.assertIn("noise", candidate["query"])
+                    self.assertNotIn("child", candidate["query"])
+
+    def test_partial_or_missing_negated_term_never_drops_the_tail(self):
+        for topic in ("运动与不孕症", "运动与非小细胞肺癌", "运动与 non-invasive ventilation",
+                      "运动，排除儿童与睡眠不足", "运动，不限年龄和病种"):
+            result = draft(topic, row("运动", "exercise"))
+            self.assertEqual(result["state"], "clarify")
+            self.assertFalse(result["candidates"])
+
+    def test_recovered_object_scope(self):
+        rows = [row("运动", "exercise"), row("高血压", "hypertension")]
+        for clause in ("儿童不纳入", "儿童未纳入", "儿童不纳入研究", "children not included",
+                       "children excluded", "children omitted from analysis"):
+            result = draft("运动与高血压，" + clause, *rows)
+            self.assertEqual(result["state"], "clarify")
+            self.assertFalse(result["candidates"])
+        for clause in ("不纳入儿童", "排除儿童", "without children"):
+            result = draft("运动与高血压，" + clause, *rows)
+            self.assertEqual(result["state"], "ready")
+            self.assertEqual(result["concepts"][-1]["role"], "excluded")
+            self.assertNotIn("child", str(result["candidates"]))
+
     def test_postposed_negation_needs_clarification(self):
         for topic in ("sleep and children excluded", "sleep and children excluded from studies",
                       "sleep 与儿童排除"):

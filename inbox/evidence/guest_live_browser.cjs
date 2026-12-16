@@ -93,6 +93,40 @@ async function csv(container, label) {
 }
 
 // No response interception here. Only the Python bibliography transport is synthetic.
+async function checkTermScope(browser) {
+  const generations = [];
+  const {page, requests} = await open(browser, 360, "dark", generations);
+  for (const [topic, terms] of [
+    ["空气污染与非小细胞肺癌", [/air pollution/i, /non[- ]small cell lung cancer/i]],
+    ["air pollution and non-small cell lung cancer", [/air pollution/i, /non[- ]small cell lung cancer/i]],
+    ["运动与不孕症", [/exercise/i, /infertility/i]],
+    ["运动与高血压，儿童不纳入", []]
+  ]) {
+    await page.click("#create-topic");
+    await page.fill("#topic-name", topic);
+    const started = Date.now();
+    await page.click("#generate");
+    await page.locator("#suggestions").waitFor({timeout: 30000});
+    const draft = await page.inputValue("#topic-query");
+    console.log("Term scope", Date.now() - started, "ms", draft || "clarify");
+    const choices = await page.locator("#suggestions article p:first-of-type").allTextContents();
+    if (terms.length) {
+      assert(choices.length >= 2);
+      for (const value of [draft, ...choices]) {
+        assert.match(value, / AND /);
+        for (const term of terms) assert.match(value, term);
+      }
+    } else {
+      assert.equal(draft, "");
+      assert.deepEqual(choices, []);
+      assert.match(await page.innerText("#suggestions"), /否定范围/);
+    }
+  }
+  assert.equal(generations.length, 4);
+  assert.deepEqual(requests, []);
+  await page.context().close();
+}
+
 async function checkInference(browser, width, scheme) {
   const generations = [];
   const {page, requests} = await open(browser, width, scheme, generations);
@@ -666,6 +700,7 @@ async function checkBoundaries(browser) {
   try {
     console.log("Chromium", browser.version());
     if (integrated && process.argv[4] === "--inference") {
+      await checkTermScope(browser);
       await checkInference(browser, 1280, "light");
       await checkInference(browser, 360, "dark");
     }

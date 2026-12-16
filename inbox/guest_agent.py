@@ -84,7 +84,9 @@ _CHECKS = {
 _ALIASES = {word.lower(): terms for source, terms in _CHECKS.items()
             for word in (source, *terms)}
 _NEGATIVE = re.compile(
-    r"排除|剔除|除去|去除|删除|去掉|删去|移除|忽略|省略|避免|不|非|未|无|没有|"
+    r"排除|剔除|除去|去除|删除|去掉|删去|移除|忽略|省略|避免|没有|"
+    r"不(?:纳入|包括|包含|考虑|需要|要|含|限)|未纳入|"
+    r"(?P<affix>不|非|未|无|(?<![a-z])non-)|"
     r"(?<![a-z])(?:no|not|non|without|except|exclu\w*|omit\w*|avoid\w*|"
     r"remov\w*|lack\w*|skip\w*|ignor\w*|discard\w*)(?![a-z])", re.I)
 _OPTIONAL = re.compile(
@@ -184,14 +186,67 @@ def _expression(groups, field="tiab"):
     return " AND ".join(parts)
 
 
+def _negations(topic, groups):
+    """Distinguish lexical affixes from instructions using grounded spans."""
+    for cue in _NEGATIVE.finditer(topic):
+        if cue.lastgroup == "affix":
+            # A weak marker within an intact term is not an instruction.
+            # Never extend that protection to a bare marker or a known
+            # standalone object prefixed by it (e.g. 非 + a population).
+            suffix = next((topic[cue.end():end] for start, end, *_ in groups
+                           if start <= cue.start() and cue.end() < end), None)
+            if suffix and suffix.strip().lower() not in _ALIASES:
+                continue
+        yield cue
+
+
+def _clear_scope(topic, cue, groups):
+    """Require a prefix followed by exactly one grounded object."""
+    if re.match(r"(excluded|omitted|removed)\b", cue.group(), re.I):
+        return False
+    if re.match(r"not\s+(?:included|considered|allowed)\b", topic[cue.start():], re.I):
+        return False
+    before = topic[:cue.start()].rstrip()
+    if cue.group() in ("不纳入", "未纳入") and before and before[-1] not in ",，;；。":
+        return False
+    objects = [(a, b) for a, b, *_ in groups if b > cue.start()]
+    if len(objects) != 1:
+        return False
+    start, end = objects[0]
+    if cue.lastgroup == "affix":
+        # A split compound is ambiguous. Allow only a separate non- qualifier
+        # on a recognized object, never infer an exclusion from a partial term.
+        if cue.group().lower() != "non-" or topic[start:end].lower() not in _ALIASES:
+            return False
+    return (start >= cue.end() and not topic[cue.end():start].strip()
+            and not topic[end:].strip(" 。.!?！？"))
+
+
 def _draft(topic, plan):
     issues, concepts, core, optional = [], [], [], []
     result = dict(state="clarify", concepts=concepts, unresolved=issues, candidates=[])
     remaining = list(topic)
-    negative = _NEGATIVE.search(topic)
+    groups = list(_ground(topic, _rows(plan), issues))
+    cues = list(_negations(topic, groups))
+    negative = cues[0] if cues else None
+    if negative:
+        # Accept only a single, unambiguous prefix and one following object.
+        # A postposed instruction can govern a preceding dictionary recovery.
+        tail = topic[negative.end():]
+        unrestricted = (
+            negative.group() == "不限"
+            and not any(a < negative.start() < b for a, b, *_ in groups)
+            and re.fullmatch(r"\s*(?:研究类型|研究设计|年龄|性别|年份|时间)\s*[。.]?", tail)
+        )
+        if len(cues) != 1 or not (unrestricted or _clear_scope(topic, negative, groups)):
+            issues.append("否定范围不明确，请保留完整术语，另写排除词及其后的单个对象。")
+            return result
+        remaining[negative.start():negative.end()] = " " * len(negative.group())
+        if unrestricted:
+            remaining[negative.end():] = " " * len(tail)
     blocked = set()
     seen = set()
-    for start, end, terms, role, checked in _ground(topic, _rows(plan), issues):
+    for start, end, terms, role, checked in groups:
         source = topic[start:end]
         remaining[start:end] = " " * (end - start)
         if negative and end > negative.start():
@@ -225,17 +280,7 @@ def _draft(topic, plan):
                 (core if role == "core" else optional).append(group)
 
     if negative:
-        # A trailing negation may refer to a concept already selected.
-        if not re.search(r"\w", topic[negative.end():]) or re.match(
-                r"excluded\b|omitted\b|removed\b", topic[negative.start():], re.I):
-            issues.append("否定条件可能指向前面的概念，请改写为先写排除词、再写对象。")
-            return result
-        # A following clause may resume positive requirements.
-        if re.search(r"[,，;；。].*\w", topic[negative.end():]):
-            issues.append("否定后还有其他分句，请拆分并说明哪些条件需要保留。")
-            return result
         issues.append(f"请核对否定范围「{topic[negative.start():]}」，未自动排除文献。")
-        remaining[negative.start():] = []
     missing = _GLUE.sub(" ", "".join(remaining)).strip()
     if missing:
         if re.search(r"(?<![A-Za-z])[A-Z]{2,8}(?![A-Za-z])", missing):

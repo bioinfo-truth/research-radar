@@ -28,7 +28,7 @@ node inbox/evidence/guest_live_browser.cjs ../live
 python3 -B -m inbox.evidence.guest_integration
 ```
 
-默认测试使用模拟生成响应或本机规则。真实推理复验需在上述隔离环境内运行 `python3 -B -m inbox.evidence.guest_integration --model-port "$PORT"`。另测桌面浅色与窄屏深色各一次真实生成，修改后确认、再查、刷新、核对历史及两类 CSV。书目上游始终模拟，测试只打印合成题的建议与耗时。
+默认测试使用模拟生成响应或本机规则。真实推理复验需在上述隔离环境内运行 `python3 -B -m inbox.evidence.guest_integration --model-port "$PORT"`。另在窄屏深色核对中英文术语内的否定字、后置否定及未确认时零检索，再测桌面浅色与窄屏深色各一次真实生成，修改后确认、再查、刷新、核对历史及两类 CSV。书目上游始终模拟，测试只打印合成题的建议与耗时。
 
 两项浏览器测试均使用实查包的建议模块，可设置环境变量 `GUEST_SCREENSHOTS` 指定截图目录。前一项拦截页面请求。最后一项启动临时应用，仅替换 E-utilities 传输，使用空白浏览器在 1280 和 360 像素、明暗主题下执行。合成 PMID 900111001–003 分甲乙、乙丙两轮各取 2 条，合计 4 条，按 PMID 去重为 3 篇。下载单轮及全部批次的两类 CSV，乙的 `batch_ids` 应对应两条检索记录。另测 0 命中、51 取 50、2 取 1、异常、缺失、超时、限流和访客隔离。此结果只证明受控流程。
 

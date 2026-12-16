@@ -136,11 +136,46 @@ def zotero_journey():
         print("1280 + 360, 13 PubMed calls, 36 writes, 17 items per library")
 
 
+def recovery_journey(width):
+    from ..test_guest_zotero import GuestTest
+
+    fixture = GuestTest()
+    try:
+        fixture.setUp()
+        origin = fixture.service.origin = "http://" + fixture.server.host
+        fixture.provider.fail["Paper 102"] = "before"
+        ids = ["101", "102"]
+
+        def upstream(request, timeout):
+            args = parse_qs(request.data.decode())
+            if request.full_url == guest_pubmed.BASE + "esearch.fcgi":
+                if args["term"] == ["revoke"]:
+                    fixture.provider.revoked.add("11")
+                return page(ids)
+            assert request.full_url == guest_pubmed.BASE + "esummary.fcgi"
+            return summaries(ids, **{i: dict(uid=i, title="Paper " + i) for i in ids})
+
+        fixture.pubmed.side_effect = upstream
+        subprocess.run(["node", Path(__file__).with_name("guest_zotero_browser.cjs"),
+                        origin + "/", str(width)], check=True, timeout=45)
+        assert fixture.pubmed.call_count == 10
+        assert len(fixture.provider.libraries["11"]["items"]) == 2
+        assert len(fixture.provider.writes) == 4  # collection, two creates and one failed attempt
+        print(width, "reload, retry, concurrent tabs, CSV, lost response and revocation passed")
+    finally:
+        fixture.doCleanups()
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--model-port", type=int)
     parser.add_argument("--zotero", action="store_true")
+    parser.add_argument("--recovery", action="store_true")
     args = parser.parse_args()
+    if args.recovery:
+        for width in (1280, 360):
+            recovery_journey(width)
+        raise SystemExit
     if args.zotero:
         zotero_journey()
         raise SystemExit

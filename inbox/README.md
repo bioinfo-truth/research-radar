@@ -24,6 +24,10 @@
 
 检索与同步分开计数。只有本轮服务端实际取回的题录参与匹配。按 PMID 和规范 DOI 查含回收站的顶层条目，冲突待核。唯一命中仅按版本追加分类。待筛不影响收录、全文或人工决定。后台按用户串行处理，批次处理中自动短时查状态，也可手动核验。超时、部分失败或服务恢复后，显式重试只处理失败或未完成项，重新读取文库，不重查 PubMed。写后丢失回执时，回查命中计为复用。切换连接后旧批次不能用于新连接。
 
+已保存课题确认同步时，浏览器先记录本轮独立编号。不同标签页按批次合并，两类 CSV 使用相同编号关联。收到检索结果后先保存，再重新核验连接。若在收到响应前刷新，可在原连接下点“核验批次状态”取回服务端已有结果，核验不会重新检索或写入。原连接无法核验时，请先确认同步结果。未保存的一次性课题仍仅在当前页面保留。
+
+库版本变化时重新核对分类。若分类改名或消失，停止该批次剩余写入、停用原目标，未完成项计入失败，旧批次不可重试。请重新选择并核验分类后再确认新一轮。
+
 **接入条件**　默认关闭。真实注册、授权、联调和发布均需另行批准。按 [Zotero OAuth 1.0a 文档](https://www.zotero.org/support/dev/web_api/v3/oauth) 配置回调 `/api/zotero/callback`，仅申请个人文库读写，不申请笔记或组库。服务端安装 oauthlib 和 cryptography。在独立 HTTPS 来源上使用可信反向代理，保留 Origin、Cookie、回调参数，Host 改写为实际回环主机和端口。禁用缓存、请求及回调日志，限制访问频率和请求大小。单实例单进程运行 `python3 -B -m inbox.guest_server --zotero`。由服务端秘密管理设施注入以下配置，勿在网页、命令行或仓库中填写密钥。
 
 - `RR_ZOTERO_ORIGIN` 为精确 HTTPS 来源，无尾斜线。
@@ -37,7 +41,10 @@
 ```sh
 python3 -B -m unittest inbox.test_guest_zotero inbox.test_guest_server inbox.test_guest_pubmed inbox.test_guest_agent inbox.test_guest
 python3 -B -m inbox.evidence.guest_integration --zotero
+python3 -B -m inbox.evidence.guest_integration --recovery
 ```
+
+`--recovery` 在两种宽度分别模拟刷新、仅重试失败项、双标签页合并、CSV 关联、响应中断和检索期间撤权，每种宽度 10 次 E-utilities 请求，文库最终各两篇。
 
 回环应用使用临时数据库，浏览器拦截授权页，服务端替换上游传输。1280 和 360 像素各以独立会话验证取消、失败、授权、仅查及两次确认。另一次零命中请求触发模拟撤权，换库后无旧回执。共 13 次 E-utilities 请求、36 次文库写入，每个原库各一分类、17 篇，新账号零写入。恢复用丢失工作线程和重开数据库模拟。未强杀进程，未验证真实授权、外部网络、代理或部署。
 

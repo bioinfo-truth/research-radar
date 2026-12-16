@@ -34,6 +34,49 @@ function load() {
 
 let state = load();
 
+// Serialize read/merge/write across tabs. HTTP-only legacy browsers can
+// still use the public search without Web Locks or personal sync.
+function withStorageLock(write) {
+  return navigator.locks ? navigator.locks.request(storageKey, write) : write();
+}
+
+function mergeBatches(saved, local) {
+  const merged = new Map(saved.map(batch => [batch.batch_id, batch]));
+  for (const batch of local) {
+    const prior = merged.get(batch.batch_id);
+    if (!prior || prior.awaitingResponse) merged.set(batch.batch_id, batch);
+  }
+  return [...merged.values()];
+}
+
+function storeTopic(topic, appendOnly) {
+  // Re-read even on explicit save. A storage event may still be queued.
+  const latest = load();
+  const saved = latest.searches.find(t => t.id === topic.id);
+  if (appendOnly && !saved) return; // Another tab cleared the browser history.
+  const {input, ...record} = topic;
+  if (saved) {
+    topic.batches = mergeBatches(saved.batches, topic.batches);
+    if (!appendOnly) Object.assign(saved, record);
+    saved.batches = topic.batches;
+    saved.version = Math.max(saved.version, topic.version);
+  } else {
+    latest.searches.push(record);
+  }
+  store(latest);
+  if (persistent) state = latest;
+  listTopics();
+}
+
+function persistBatch(topic, batch) {
+  if (!topic.saved) return;
+  return withStorageLock(() => {
+    if (drafts.get(topic.id) !== topic) return;
+    topic.batches = mergeBatches(topic.batches, [batch]);
+    storeTopic(topic, true);
+  });
+}
+
 function refreshLive() {
   for (const controller of pending.values()) controller.abort();
   pending.clear();
@@ -67,7 +110,11 @@ window.addEventListener("storage", event => {
       drafts.set(saved.id, {...saved, input: saved.saved});
       continue;
     }
-    if (pending.has(local)) continue;
+    if (pending.has(local)) {
+      local.batches = mergeBatches(saved.batches, local.batches);
+      if (local === current) displaySearch();
+      continue;
+    }
     const view = draftViews.get(local);
     const editing = !same(local.input, local.saved) ||
       (view?.edited && view.query !== local.saved?.query);
@@ -134,6 +181,13 @@ async function searchLive(topic, batch) {
   const controller = new AbortController();
   pending.set(topic, controller);
   displaySearch("", false);
+  // Reserve the ID only for saved topics. A reload can then recover a
+  // response that the server accepted but the browser never received.
+  if (plan && topic.saved) {
+    topic.batches.push({...batch, awaitingResponse: true, state: "incomplete",
+      problem: "检索响应待核，请核验批次状态"});
+    storeTopic(topic, true);
+  }
   const timer = setTimeout(() => controller.abort(), 60000);
   try {
     const {query, start, end} = batch;
@@ -160,15 +214,29 @@ async function searchLive(topic, batch) {
       }
     }
   } catch {
+    if (plan && topic.saved) batch.awaitingResponse = true;
     if (controller.signal.aborted) failure(batch, 504, "timeout");
     else failure(batch, 0, "network");
   } finally {
     clearTimeout(timer);
-    // Preview tokens are consumed even when PubMed fails. Refresh the
-    // destination before the next confirmation, without repeating the search.
-    if (plan && current === topic && destination === plan) await loadConnection(topic);
-    pending.delete(topic);
+  }
+
+  try {
+    if (drafts.get(topic.id) !== topic) return;
+    if (topic.saved) await persistBatch(topic, batch);
+    else {
+      topic.batches.push(batch);
+      listTopics();
+    }
+    // The response and request ID are durable for saved topics before
+    // refreshing the consumed preview, even if that request never returns.
+    if (plan && current === topic && destination === plan) {
+      await loadConnection(topic, "", {}, batch.request_id);
+    }
     if (plan) followReceipt(batch);
+  } finally {
+    pending.delete(topic);
+    if (topic === current) displaySearch();
   }
 }
 
@@ -634,7 +702,7 @@ if (zotero && ["#zotero-connected", "#zotero-error"].includes(location.hash)) {
     "已授权，请返回原窗口核验文库并选择分类。" : "已取消或授权未完成，可返回原窗口重试或仅检索。");
 }
 const onlySearch = find("#z-only");
-let connection, destination, connectionEpoch = 0;
+let connection, destination, unverifiedRequest, connectionEpoch = 0;
 const receipts = new Map();
 const checking = new Set();
 
@@ -658,7 +726,7 @@ onlySearch.onchange = showDestination;
 
 function invalidateConnection() {
   connectionEpoch++;
-  connection = destination = null;
+  connection = destination = unverifiedRequest = null;
   find("#z-options").hidden = find("#z-disconnect").hidden = true;
   find("#z-choice").replaceChildren();
   find("#z-alias").value = "";
@@ -666,9 +734,10 @@ function invalidateConnection() {
   showDestination();
 }
 
-async function loadConnection(topic, operation = "", settings = {}) {
+async function loadConnection(topic, operation = "", settings = {}, freshRequest) {
   if (!zotero) return;
   invalidateConnection();
+  unverifiedRequest = freshRequest;
   displaySearch();
   const epoch = connectionEpoch;
   const topic_id = topic.id;
@@ -797,7 +866,13 @@ async function followReceipt(batch) {
 
 function renderReceipt(container, batch) {
   if (container.id === "z-receipt") container.replaceChildren();
-  if (!batch?.request_id || !connection || connection.connection_id !== batch.connection_id) return;
+  if (!batch?.request_id) return;
+  if (!connection || connection.connection_id !== batch.connection_id) {
+    if (container.id === "z-receipt" && batch.request_id === unverifiedRequest) {
+      container.textContent = "Zotero · 本轮同步结果待核，请核验原连接。";
+    }
+    return;
+  }
   const id = batch.request_id;
   const sync = receipts.get(id);
   const states = {skipped: "未同步", pending: "处理中", complete: "完成", partial: "部分完成", failed: "失败"};
@@ -823,10 +898,22 @@ function renderReceipt(container, batch) {
         for (const control of copy.querySelectorAll("button")) control.disabled = true;
       }
       try {
-        const data = await zoteroPost(op, {request_id: id});
+        const recover = op === "status" && batch.awaitingResponse;
+        const data = await zoteroPost(op, {request_id: id, ...(recover ? {recover: true} : {})});
         if (epoch === connectionEpoch) {
           receipts.set(id, decodeSync(data.sync));
-          if (op === "retry") followReceipt(batch);
+          if (recover && data.response) {
+            const topic = current;
+            const restored = {...batch, problem: "", reason: data.response.reason};
+            if (data.response.state === "failed") {
+              restored.state = "failed";
+              failure(restored, data.status, restored.reason, data.response);
+            } else Object.assign(restored, decodeResult(data.response));
+            delete restored.awaitingResponse;
+            await persistBatch(topic, restored);
+            if (epoch === connectionEpoch) displaySearch();
+          }
+          if (op === "retry" || recover) followReceipt(batch);
         }
       } catch {
         receipts.delete(id);

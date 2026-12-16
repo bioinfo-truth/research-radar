@@ -138,6 +138,7 @@ function validation({name, query, start, end}) {
 }
 
 function persistSearch() {
+  if (live) return storeTopic(current, false);
   state.searches = [...drafts.values()].filter(t => t.saved).map(({input, ...rest}) => rest);
   store(state, false);
   listTopics();
@@ -212,14 +213,14 @@ async function executeSearch(event, save = false) {
     displaySearch("保存失败，未发送检索请求", false);
     return;
   }
+  const suffix = live ? crypto.getRandomValues(new Uint32Array(3)).join("-") : current.batches.length + 1;
   const batch = {...current.input, topic_id: current.id, version: versionForInput(),
-    batch_id: current.id + "-" + (current.batches.length + 1), source, date_basis: "crdt",
+    batch_id: current.id + "-" + suffix, source, date_basis: "crdt",
     executed_at: new Date().toISOString(), state: "failed", problem};
   if (problem) {
     if (problem.startsWith("未完成")) batch.state = "incomplete";
   } else if (live) {
-    await searchLive(topic, batch);
-    if (drafts.get(topic.id) !== topic) return;
+    return searchLive(topic, batch);
   } else {
     searchDemo(batch);
   }

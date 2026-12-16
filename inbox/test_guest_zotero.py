@@ -251,6 +251,11 @@ class GuestTest(unittest.TestCase):
         self.call("settings", "b", 403, topic_id=TOPIC, enabled=True, collection_ref=ref)
         self.call("retry", "b", 403, request_id=fields["request_id"])
         self.call("status", "b", 403, request_id=fields["request_id"])
+        self.call("status", "b", 403, request_id=fields["request_id"], recover=True)
+        self.call("retry", status=403, request_id=fields["request_id"], recover=True)
+        recovered = self.call("status", request_id=fields["request_id"], recover=True)
+        self.assertEqual(recovered["response"]["items"][0]["pmid"], "1")
+        self.assertEqual(self.pubmed.call_count, 2)
         self.call("settings", topic_id=TOPIC, enabled=False)
         self.call("retry", status=403, request_id=fields["request_id"])
         old = self.bindings["a"]
@@ -358,6 +363,37 @@ class GuestTest(unittest.TestCase):
                 self.assertEqual(self.call(path, status=303), "/#zotero-error")
                 self.assertFalse(self.call("connection", topic_id=TOPIC)["connected"])
         self.assertFalse(self.provider.writes)
+
+    def test_rename_between_items_stops_creates_and_membership_updates(self):
+        self.login()
+        lib = self.provider.libraries["11"]
+        collection = dict(key="BBBBBBBB", data=dict(name="Wait"))
+        lib["collections"].append(collection)
+        lib["items"].append(dict(key="CCCCCCCC", version=1, data=dict(
+            itemType="journalArticle", extra="PMID: 102", collections=[])))
+        ref = self.call("connection", topic_id=TOPIC)["collections"][0]["ref"]
+        self.call("settings", topic_id=TOPIC, enabled=True, collection_ref=ref)
+        fields, stale = self.prepare(), self.prepare()
+        self.upstream(["101", "102", "103"])
+        original = self.provider.open
+
+        def rename(request, **kwargs):
+            response = original(request, **kwargs)
+            if request.method == "POST" and request.full_url.endswith("/items"):
+                collection["data"]["name"] = "Archived"
+                lib["version"] += 1
+            return response
+
+        self.provider.open = rename
+        self.call(SEARCH, **fields)
+        self.assertEqual(self.wait(fields), dict(state="partial", created=1, reused=0,
+                                                 failed=2, retryable=0, review=0))
+        self.assertEqual(len(self.provider.writes), 1)
+        self.assertEqual(lib["items"][0]["data"]["collections"], [])
+        self.assertFalse(self.call("preview", topic_id=TOPIC)["enabled"])
+        self.call("retry", status=403, request_id=fields["request_id"])
+        self.call(SEARCH, status=403, **stale)
+        self.assertEqual(self.pubmed.call_count, 2)
 
     def test_no_writes_and_dates(self):
         self.login()

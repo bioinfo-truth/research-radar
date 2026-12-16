@@ -7,6 +7,10 @@ from .zotero import IdentityReview, bibliographic_data, match, normalize_doi
 from .zotero_api import API_ROOT, NoRedirect, ZoteroAPI, ZoteroError
 
 
+class TargetChanged(Exception):
+    """The approved collection is missing, renamed or ambiguous."""
+
+
 class PersonalLibrary(ZoteroAPI):
     def __init__(self, user, key):
         super().__init__("user", user, key, None)
@@ -31,13 +35,14 @@ class PersonalLibrary(ZoteroAPI):
 
     def target(self, name, key, guard):
         version, names = self.collections()
+        self.target_version = version
         if key:
             if names.get(key) != name:
-                raise IdentityReview("Collection changed")
+                raise TargetChanged
             return key
         existing = [k for k, value in names.items() if value == name]
         if len(existing) > 1:
-            raise IdentityReview("Ambiguous collection")
+            raise TargetChanged
         if existing:
             return existing[0]
         guard()
@@ -49,15 +54,21 @@ class PersonalLibrary(ZoteroAPI):
         row = self._json(body, dict)["successful"]["0"]
         self._validate_items([row])
         if row["data"]["name"] != name:
-            raise IdentityReview("Collection mismatch")
+            raise TargetChanged
         return row["key"]
 
-    def sync_one(self, paper, key, guard):
+    def sync_one(self, paper, key, name, guard):
         ids = {"pmid": paper["pmid"]}
         doi = normalize_doi(paper["doi"])
         if doi:
             ids["doi"] = doi
         version, rows = self.top()  # versioned, paginated and includes trash
+        # A cached item list does not certify the collection at a newer
+        # library version. Never combine snapshots from different versions.
+        if version != self.target_version:
+            self.target(name, key, guard)
+            if version != self.target_version:
+                raise ZoteroError("Library changed during collection verification")
         item, _ = match(rows, ids, paper["title"], None)
         if item is None:
             data = bibliographic_data(dict(paper, date=paper["year"]), ids)

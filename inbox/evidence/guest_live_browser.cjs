@@ -1175,7 +1175,17 @@ async function checkZotero(browser, width) {
   assert.equal(searches.length, 1);
   assert.equal(requests.length, 4);
   assert.equal(calls.filter(c => c.path.endsWith("/retry")).length, 1);
-  assert.doesNotMatch(await page.evaluate(() => JSON.stringify(localStorage)), /preview-|已有分类|待筛/);
+  const before = await page.evaluate(() => JSON.stringify(localStorage));
+  assert.doesNotMatch(before, /preview-|已有分类|待筛/);
+  connected = enabled = true;
+  await page.click("#create-topic");
+  await page.click("#manual");
+  await page.fill("#topic-query", "one-off");
+  await page.locator("#z-target").filter({hasText: "待筛" + width}).waitFor();
+  await page.click("#editor .primary");
+  await page.locator("#z-receipt").filter({hasText: /新建 1.*失败 1/}).waitFor();
+  assert.equal(searches.length, 2);
+  assert.equal(await page.evaluate(() => JSON.stringify(localStorage)), before);
   await page.context().close();
 }
 

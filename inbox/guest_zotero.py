@@ -21,7 +21,7 @@ from contextlib import contextmanager
 from urllib.parse import parse_qsl
 
 from . import guest_pubmed
-from .guest_zotero_api import IdentityReview, OAuth, PersonalLibrary, ZoteroError, normalize_doi
+from .guest_zotero_api import IdentityReview, OAuth, PersonalLibrary, TargetChanged, ZoteroError, normalize_doi
 
 CALLBACK = "/api/zotero/callback"
 SEARCH = "/api/pubmed/search-sync"
@@ -250,7 +250,8 @@ class GuestZotero:
             with self.confirmations[int(self.digest(sid, rid)[:4], 16) % len(self.confirmations)]:
                 status, result = self.search(sid, epoch, rid, fields)
             return status, result, None
-        check(fields.keys() == {"request_id"})
+        recover = action == "status" and fields.get("recover") is True
+        check(fields.keys() == ({"request_id", "recover"} if recover else {"request_id"}))
         with self.session(sid, epoch) as s:
             check(rid in s["batches"] and "response" in s["batches"][rid])
         self.verified(sid, epoch)
@@ -262,7 +263,10 @@ class GuestZotero:
             sync = receipt(batch, (sid, rid) in self.running)
             if s["topics"][batch["topic"]]["revision"] != batch["revision"]:
                 sync["retryable"] = 0
-            return 200, dict(sync=sync), None
+            result = dict(sync=sync)
+            if recover:
+                result.update(response=batch["response"], status=batch["status"])
+            return 200, result, None
 
     @staticmethod
     def current(s, batch):
@@ -338,10 +342,10 @@ class GuestZotero:
                         continue
                     guard()
                     try:
-                        outcome = api.sync_one(paper, key, guard)
+                        outcome = api.sync_one(paper, key, target["name"], guard)
                     except IdentityReview:
                         outcome = "review"
-                    except Denied:
+                    except (Denied, TargetChanged):
                         raise
                     except Exception:
                         # Never replay a write without a fresh library snapshot.
@@ -349,6 +353,11 @@ class GuestZotero:
                         outcome = "failed"
                     with self.session(sid, epoch) as s:
                         s["batches"][rid]["results"][index] = outcome
+        except TargetChanged:
+            # Invalidate outstanding previews and retries for this revision
+            # only. The receipt counts unfinished rows as failed on exit.
+            with self.session(sid, epoch) as s:
+                self.current(s, s["batches"][rid]).update(enabled=False, revision=opaque())
         finally:
             # A process exit also clears this volatile claim. Unfinished rows
             # become retryable on status, never auto-written on restart/refresh.

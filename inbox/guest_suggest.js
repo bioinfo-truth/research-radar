@@ -48,8 +48,10 @@ function suggestPubMed(topic) {
     "[,，。？！?!、:：;；()（）]+|\\.(?=\\s|$)",
   ];
   // Keep a directly negated concept intact for review. Never infer an exclusion.
-  const negation = "(?:非|排除|不包括|不含|不是|不纳入|" + left + "(?:not|without|excluding|non)(?![a-z0-9_]))";
-  const qualified = "(?<negated>" + negation + "\\s*-?\\s*(?:" + words.join("|") + "))";
+  const chineseNegative = "非|排除|不要|不包括|不包含|不含|不是|不纳入|不需要|不伴有|不伴|不|没有|无";
+  const englishNegative = left + "(?:no|not|without|excluding|non)(?![a-z0-9_])";
+  const qualified = "(?:" + chineseNegative + "|" + englishNegative +
+    ")\\s*-?\\s*(?<negated>" + words.join("|") + ")";
   const token = new RegExp([qualified, ...standalone, ...connectors].join("|"), "giu");
   const seen = new Set();
   const pending = new Set();
@@ -75,12 +77,18 @@ function suggestPubMed(topic) {
   }
 
   const input = topic.trim().replace(/\s+/gu, " ");
+  // A parenthesized abbreviation or an earlier synonym can refer to the same
+  // negated concept. Leave conflicting mentions for review in either order.
+  const negated = new Set();
+  for (const {groups} of input.matchAll(token)) {
+    if (groups.negated) negated.add(aliases.get(groups.negated.toLowerCase()));
+  }
   let offset = 0;
   for (const match of input.matchAll(token)) {
     remainder(input.slice(offset, match.index));
     const source = match[0];
     const entry = aliases.get(source.toLowerCase());
-    if (match.groups.negated) {
+    if (match.groups.negated || negated.has(entry)) {
       pending.add(source);
     } else if (entry) {
       const [, terms, reason, wider] = entry;
@@ -111,7 +119,8 @@ function suggestPubMed(topic) {
   offer("recommended", groups.join(" AND "), (groups.length > 1 ?
     "用 AND 要求各概念同时出现，不限定它们之间的关系。" : "按识别出的概念检索。") +
     "带引号的短语可能漏掉其他表述。");
-  if (broaden) {
+  // A broader synonym must not bring a negated concept back into the query.
+  if (broaden && !negated.has(aliases.get(broaden.wider))) {
     const {index, wider} = broaden;
     groups[index] = wider;
     offer("broader", [...new Set(groups)].join(" AND "),

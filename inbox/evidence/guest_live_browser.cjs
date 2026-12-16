@@ -108,7 +108,40 @@ async function checkSuggestions(browser, width, scheme) {
   await page.click("#generate");
   assert.match(await page.innerText("#suggestions"), /待确认.*星砂词甲（未纳入）、<img>（未纳入）/);
   assert.equal(await page.locator("#suggestions img").count(), 0);
+  for (const [name, phrase, recommended, alternative] of [
+    ["睡眠质量研究，不要RCT", "不要RCT", '"sleep quality"', "sleep"],
+    ["sleep quality, no RCT", "no RCT", '"sleep quality"', "sleep"],
+    ["无糖尿病的成年人睡眠质量", "无糖尿病", 'adults AND "sleep quality"', "adults AND sleep"],
+    ["失眠与不运动", "不运动", "insomnia", "insomnia[Title]"]
+  ]) {
+    accept = true;
+    await page.fill("#topic-name", name);
+    await page.click("#generate");
+    const panel = page.locator("#suggestions");
+    assert.equal(await query.inputValue(), recommended);
+    assert.equal(await page.textContent("#query-preview"), recommended);
+    assert((await panel.locator(".uncertain").innerText()).includes(phrase + "（未纳入）"));
+    assert.doesNotMatch((await panel.innerText()).replace(phrase, ""),
+      /RCT|随机对照|randomi|diabetes|exercise|糖尿病|运动|\bNOT\b/i);
+    assert.deepEqual(await panel.locator("article p:first-of-type").allTextContents(),
+      [recommended, alternative]);
+    if (process.env.GUEST_SCREENSHOTS && name.startsWith("睡眠质量")) {
+      await page.screenshot({fullPage: true,
+        path: path.join(process.env.GUEST_SCREENSHOTS, "negative-" + width + "-" + scheme + ".png")});
+    }
+    const other = panel.locator("article button").last();
+    await other.click();
+    assert.equal(await page.textContent("#query-preview"), alternative);
+    accept = false;
+    await query.fill(edited);
+    await other.click();
+    await page.click("#generate");
+    assert.equal(await query.inputValue(), edited);
+    assert.equal(await page.textContent("#query-preview"), actual);
+    assert.deepEqual(traffic, []);
+  }
   for (const [name, expected] of [
+    ["糖尿病的成年人睡眠质量", 'diabetes AND adults AND "sleep quality"'],
     ["菌群移植治疗溃疡性结肠炎", '("fecal microbiota transplantation" OR "faecal microbiota transplantation" OR FMT) AND "ulcerative colitis"'],
     ["FMT 治疗溃疡性结肠炎的随机对照试验", '("fecal microbiota transplantation" OR "faecal microbiota transplantation" OR FMT) AND "ulcerative colitis" AND ("randomized controlled trial" OR "randomised controlled trial" OR RCT)'],
     ["IS 与高血压", "IS AND hypertension"],

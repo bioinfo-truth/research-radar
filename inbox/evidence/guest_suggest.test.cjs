@@ -97,3 +97,35 @@ test("flag the whole negated design without requiring it in either candidate", (
   }
   assert.deepEqual(suggestPubMed("非随机对照试验").candidates, []);
 });
+
+test("keep direct negatives together and out of every search and explanation", () => {
+  for (const [topic, pending, expected] of [
+    ["睡眠质量研究，不要RCT", "不要RCT", ['"sleep quality"', "sleep"]],
+    ["sleep quality, no RCT", "no RCT", ['"sleep quality"', "sleep"]],
+    ["无糖尿病的成年人睡眠质量", "无糖尿病", ['adults AND "sleep quality"', "adults AND sleep"]],
+    ["失眠与不运动", "不运动", ["insomnia", "insomnia[Title]"]],
+    ["adults with no diabetes", "no diabetes", ["adults", "adults[Title]"]],
+    ["儿童与没有高血压", "没有高血压", ["children", "children[Title]"]]
+  ]) {
+    const draft = suggestPubMed(topic);
+    assert.deepEqual(draft.unresolved, [pending], topic);
+    assert.deepEqual(draft.candidates.map(c => c.query), expected, topic);
+    assert.doesNotMatch(JSON.stringify(draft.concepts), /RCT|diabetes|exercise|hypertension|随机对照/);
+  }
+  assert.deepEqual(suggestPubMed("工作记忆，不要记忆").candidates.map(c => c.kind),
+    ["recommended", "narrower"]);
+  assert.deepEqual(suggestPubMed("不要RCT").candidates, []);
+  assert.match(suggestPubMed("sleep quality and RCT").candidates[0].query, / AND .* OR RCT\)$/);
+  assert.equal(suggestPubMed("糖尿病的成年人睡眠质量").candidates[0].query,
+    'diabetes AND adults AND "sleep quality"');
+  assert.equal(suggestPubMed("NANO 与运动").candidates[0].query, "NANO AND exercise");
+});
+
+test("a repeated alias cannot reintroduce a negated design", () => {
+  for (const topic of ["不要随机对照试验（RCT）的睡眠质量研究", "RCT and sleep quality, no randomized controlled trial"]) {
+    const draft = suggestPubMed(topic);
+    assert.deepEqual(draft.candidates.map(c => c.query), ['"sleep quality"', "sleep"]);
+    assert.ok(draft.unresolved.includes("RCT"));
+    assert.equal(draft.unresolved.length, 2);
+  }
+});

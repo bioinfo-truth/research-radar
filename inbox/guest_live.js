@@ -40,11 +40,18 @@ function withStorageLock(write) {
   return navigator.locks ? navigator.locks.request(storageKey, write) : write();
 }
 
+function needsRecovery(batch) {
+  // Earlier versions stored gateway and malformed responses as zero-result
+  // failures. A structured PubMed failure includes the server's limit.
+  return batch.awaitingResponse || (batch.request_id && batch.state === "failed" &&
+    !batch.limit && /^(?:missing_response|http_5[0-9]{2})$/.test(batch.reason));
+}
+
 function mergeBatches(saved, local) {
   const merged = new Map(saved.map(batch => [batch.batch_id, batch]));
   for (const batch of local) {
     const prior = merged.get(batch.batch_id);
-    if (!prior || prior.awaitingResponse) merged.set(batch.batch_id, batch);
+    if (!prior || needsRecovery(prior)) merged.set(batch.batch_id, batch);
   }
   return [...merged.values()];
 }
@@ -172,6 +179,18 @@ function failure(batch, status, reason, data) {
   batch.problem += " · 命中 " + (batch.hit_count ?? "未知") + " · 实取 0 条";
 }
 
+function unconfirmed(batch) {
+  return {...batch, awaitingResponse: true, state: "incomplete", reason: "unconfirmed",
+    problem: "检索响应待核，请核验批次状态"};
+}
+
+function confirmedFailure(data) {
+  return data?.source === source && data.state === "failed" && data.fetched_count === 0 &&
+    Array.isArray(data.items) && !data.items.length && Number.isInteger(data.limit) &&
+    data.limit > 0 && data.limit <= 50 && typeof data.reason === "string" &&
+    /^[a-z0-9_]{1,64}$/i.test(data.reason);
+}
+
 async function searchLive(topic, batch) {
   const plan = destination && !onlySearch.checked ? destination : null;
   if (plan) {
@@ -184,8 +203,7 @@ async function searchLive(topic, batch) {
   // Reserve the ID only for saved topics. A reload can then recover a
   // response that the server accepted but the browser never received.
   if (plan && topic.saved) {
-    topic.batches.push({...batch, awaitingResponse: true, state: "incomplete",
-      problem: "检索响应待核，请核验批次状态"});
+    topic.batches.push(unconfirmed(batch));
     storeTopic(topic, true);
   }
   const timer = setTimeout(() => controller.abort(), 60000);
@@ -204,18 +222,23 @@ async function searchLive(topic, batch) {
     const reason = typeof data?.reason === "string" && /^[a-z0-9_]{1,64}$/i.test(data.reason)
       ? data.reason : "";
     if (response.status !== 200) {
-      failure(batch, response.status, reason || "http_" + response.status, data);
+      // The gateway may have lost a successful response. Only explicit
+      // validation/authorization rejections or a PubMed failure are final.
+      if (plan && topic.saved && ![400, 403].includes(response.status) && !confirmedFailure(data)) {
+        batch = unconfirmed(batch);
+      } else failure(batch, response.status, reason || "http_" + response.status, data);
     } else {
       try {
         Object.assign(batch, decodeResult(data), {reason});
         if (plan) receipts.set(batch.request_id, decodeSync(data.sync));
       } catch {
-        failure(batch, 502, "missing_response");
+        if (plan && topic.saved) batch = unconfirmed(batch);
+        else failure(batch, 502, "missing_response");
       }
     }
   } catch {
-    if (plan && topic.saved) batch.awaitingResponse = true;
-    if (controller.signal.aborted) failure(batch, 504, "timeout");
+    if (plan && topic.saved) batch = unconfirmed(batch);
+    else if (controller.signal.aborted) failure(batch, 504, "timeout");
     else failure(batch, 0, "network");
   } finally {
     clearTimeout(timer);
@@ -864,6 +887,17 @@ async function followReceipt(batch) {
   }
 }
 
+function restoreResponse(batch, {status, response}) {
+  const restored = {...batch, problem: "", reason: response.reason};
+  if (status === 200) Object.assign(restored, decodeResult(response));
+  else if (confirmedFailure(response)) {
+    restored.state = "failed";
+    failure(restored, status, response.reason, response);
+  } else throw new Error("Unconfirmed search response");
+  delete restored.awaitingResponse;
+  return restored;
+}
+
 function renderReceipt(container, batch) {
   if (container.id === "z-receipt") container.replaceChildren();
   if (!batch?.request_id) return;
@@ -897,37 +931,36 @@ function renderReceipt(container, batch) {
         copy.setAttribute("aria-busy", "true");
         for (const control of copy.querySelectorAll("button")) control.disabled = true;
       }
+      const topic = current;
+      const recover = op === "status" && topic.saved && needsRecovery(batch);
       try {
-        const recover = op === "status" && batch.awaitingResponse;
         const data = await zoteroPost(op, {request_id: id, ...(recover ? {recover: true} : {})});
-        if (epoch === connectionEpoch) {
-          receipts.set(id, decodeSync(data.sync));
-          if (recover && data.response) {
-            const topic = current;
-            const restored = {...batch, problem: "", reason: data.response.reason};
-            if (data.response.state === "failed") {
-              restored.state = "failed";
-              failure(restored, data.status, restored.reason, data.response);
-            } else Object.assign(restored, decodeResult(data.response));
-            delete restored.awaitingResponse;
-            await persistBatch(topic, restored);
-            if (epoch === connectionEpoch) displaySearch();
-          }
-          if (op === "retry" || recover) followReceipt(batch);
+        if (epoch !== connectionEpoch) return;
+        if (recover) {
+          await persistBatch(topic, restoreResponse(batch, data));
+          if (epoch !== connectionEpoch) return;
         }
+        receipts.set(id, decodeSync(data.sync));
       } catch {
-        receipts.delete(id);
+        if (epoch === connectionEpoch) receipts.delete(id);
       } finally {
         checking.delete(id);
-        if (connection?.connection_id === batch.connection_id) {
-          for (const copy of document.querySelectorAll(".sync-result")) {
-            if (copy.dataset.request !== id) continue;
-            const parent = copy.parentElement;
-            const next = document.createDocumentFragment();
-            renderReceipt(next, batch);
-            const focus = copy === box && document.activeElement === document.body;
-            copy.replaceWith(next);
-            if (focus) parent.querySelector(".sync-result button")?.focus();
+        // Another tab or the recovery above can replace this object. Read
+        // the same batch that history and both CSV exports now use.
+        const latest = topic.batches.find(row => row.request_id === id);
+        if (current === topic && latest && connection?.connection_id === latest.connection_id) {
+          if (receipts.get(id)?.state === "pending") followReceipt(latest);
+          if (recover) displaySearch();
+          else {
+            for (const copy of document.querySelectorAll(".sync-result")) {
+              if (copy.dataset.request !== id) continue;
+              const parent = copy.parentElement;
+              const next = document.createDocumentFragment();
+              renderReceipt(next, latest);
+              const focus = copy === box && document.activeElement === document.body;
+              copy.replaceWith(next);
+              if (focus) parent.querySelector(".sync-result button")?.focus();
+            }
           }
         }
       }

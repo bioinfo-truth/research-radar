@@ -302,10 +302,14 @@ function displaySearch(message = "", rebuild = true) {
   const hits = included.reduce((sum, batch) => sum + batch.hit_count, 0);
   collection.append(element("h3", "本课题 · 全部批次"));
   if (live) {
+    const unresolved = batches.filter(needsRecovery).length;
     const fetched = included.reduce((sum, batch) => sum + batch.fetched_count, 0);
+    const totals = unresolved
+      ? `已确认实取 ${fetched} 条 · 另有 ${unresolved} 轮待核`
+      : `实取 ${fetched} 条`;
     const unknown = !included.length || included.some(batch => batch.hit_count === null);
     const unfinished = batches.filter(batch => batch.state !== "complete").length;
-    collection.append(element("p", `${batches.length} 轮 · 未完成 ${unfinished} 轮 · 累计命中 ${unknown ? "未知" : hits} · 实取 ${fetched} 条 · 唯一待筛 ${papers.length} 篇`),
+    collection.append(element("p", `${batches.length} 轮 · 未完成 ${unfinished} 轮 · 累计命中 ${unknown ? "未知" : hits} · ${totals} · 唯一待筛 ${papers.length} 篇`),
       element("p", "仅汇总有响应的成功、截断和部分完成批次。按 PMID 去重，待筛数不代表最终纳入数。"));
   } else {
     collection.append(element("p", included.length

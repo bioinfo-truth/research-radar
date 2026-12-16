@@ -136,19 +136,22 @@ def zotero_journey():
         print("1280 + 360, 13 PubMed calls, 36 writes, 17 items per library")
 
 
-def recovery_journey(width):
+def recovery_journey(width, scenario=""):
     from ..test_guest_zotero import GuestTest
 
     fixture = GuestTest()
     try:
         fixture.setUp()
         origin = fixture.service.origin = "http://" + fixture.server.host
-        fixture.provider.fail["Paper 102"] = "before"
+        if not scenario:
+            fixture.provider.fail["Paper 102"] = "before"
         ids = ["101", "102"]
 
         def upstream(request, timeout):
             args = parse_qs(request.data.decode())
             if request.full_url == guest_pubmed.BASE + "esearch.fcgi":
+                if scenario == "upstream":
+                    raise TimeoutError
                 if args["term"] == ["revoke"]:
                     fixture.provider.revoked.add("11")
                 return page(ids)
@@ -157,7 +160,15 @@ def recovery_journey(width):
 
         fixture.pubmed.side_effect = upstream
         subprocess.run(["node", Path(__file__).with_name("guest_zotero_browser.cjs"),
-                        origin + "/", str(width)], check=True, timeout=45)
+                        origin + "/", str(width), scenario], check=True, timeout=45)
+        if scenario:
+            failed = scenario == "upstream"
+            assert fixture.pubmed.call_count == (1 if failed else 2)
+            assert len(fixture.provider.writes) == (0 if failed else 3)
+            items = fixture.provider.libraries["11"]["items"]
+            assert [row["data"]["extra"] for row in items] == ([] if failed else ["PMID: 101", "PMID: 102"])
+            print(width, scenario, "response, receipts, history and both CSV exports passed")
+            return
         assert fixture.pubmed.call_count == 10
         assert len(fixture.provider.libraries["11"]["items"]) == 2
         assert len(fixture.provider.writes) == 4  # collection, two creates and one failed attempt
@@ -175,6 +186,8 @@ if __name__ == "__main__":
     if args.recovery:
         for width in (1280, 360):
             recovery_journey(width)
+            for scenario in ("control", "gateway", "truncated", "aborted", "upstream"):
+                recovery_journey(width, scenario)
         raise SystemExit
     if args.zotero:
         zotero_journey()

@@ -1,8 +1,119 @@
 // The only intercepted navigation is the synthetic provider consent page.
+const fs = require("node:fs");
 const assert = require("node:assert/strict");
 const {chromium} = require("playwright");
 const root = process.argv[2];
 assert.match(root, /^http:\/\/127\.0\.0\.1:\d+\/$/);
+
+async function csv(container, label) {
+  const [download] = await Promise.all([container.page().waitForEvent("download"),
+    container.getByRole("button", {name: "下载" + label + " CSV"}).click()]);
+  assert.equal(download.suggestedFilename(), "PubMed-" + label + ".csv");
+  const [header, ...lines] = fs.readFileSync(await download.path(), "utf8").slice(1).split("\r\n");
+  return lines.map(line => {
+    const values = [...line.matchAll(/"((?:[^"]|"")*)"(?:,|$)/g)].map(m => m[1].replaceAll('""', '"'));
+    assert.equal(values.length, header.split(",").length);
+    return Object.fromEntries(header.split(",").map((key, i) => [key, values[i]]));
+  });
+}
+
+// Corrupt only the response to the browser, after the real application
+// has handled the confirmation. Each case has its own session and library.
+async function responseCase(page, scenario) {
+  const failed = scenario === "upstream";
+  const uncertain = !failed && scenario !== "control";
+  const confirmations = [], checks = [], retries = [];
+  page.on("request", request => {
+    const path = new URL(request.url()).pathname;
+    if (path.endsWith("/search-sync") || path.endsWith("/search")) confirmations.push(request.postDataJSON());
+    if (path.endsWith("/status")) checks.push(request.postDataJSON());
+    if (path.endsWith("/retry")) retries.push(request.postDataJSON());
+  });
+  await page.route("**/api/pubmed/search-sync", async route => {
+    const response = await route.fetch();
+    const data = await response.json();
+    assert.equal(response.status(), failed ? 504 : 200);
+    assert.equal(data.fetched_count, failed ? 0 : 2);
+    if (scenario === "gateway") return route.fulfill({status: 504, body: "Gateway Timeout"});
+    if (scenario === "truncated") return route.fulfill({status: 200, contentType: "application/json",
+      body: JSON.stringify(data).slice(0, -10)});
+    if (scenario === "aborted") return route.abort("connectionclosed");
+    return route.fulfill({response});
+  }, {times: 1});
+
+  const history = page.locator("#collection details");
+  const exports = page.locator("#collection > .exports");
+  const receipt = page.locator("#z-receipt");
+  const saved = () => page.evaluate(() =>
+    JSON.parse(localStorage.getItem("research-radar-guest-pubmed-v1")).searches[0].batches);
+  async function reopen() {
+    await page.reload();
+    await page.click("#saved-topics button");
+    await page.locator("#z-target").filter({hasText: "待筛11"}).waitFor();
+  }
+  await page.click("#editor .primary");
+  await page.waitForSelector("#editor .primary:enabled");
+  const [initial] = await saved();
+  assert.equal(initial.request_id, confirmations[0].request_id);
+  const id = initial.batch_id;
+  async function inspect(pending) {
+    const rows = await saved();
+    assert.equal(rows.length, 1);
+    const [batch] = rows;
+    assert.equal(batch.batch_id, id);
+    assert.equal(batch.request_id, initial.request_id);
+    assert.equal(!!batch.awaitingResponse, pending);
+    assert.equal(batch.state, pending ? "incomplete" : failed ? "failed" : "complete");
+    assert.equal(batch.fetched_count, pending ? undefined : failed ? 0 : 2);
+    const expected = pending ? /待核/ : failed ? /检索超时.*实取 0/ : /实取 2/;
+    assert.match(await page.innerText("#search-state"), expected);
+    assert.equal(await history.count(), 1);
+    assert.match(await history.locator("summary").innerText(), expected);
+    assert.match(await receipt.innerText(), pending ? /实取 未知/ : failed ? /实取 0/ : /实取 2/);
+    const log = await csv(exports, "检索记录");
+    assert.equal(log.length, 1);
+    assert.equal(log[0].batch_id, id);
+    assert.equal(log[0].state, batch.state);
+    if (pending) assert.match(await page.innerText("#collection"), /1 轮待核/);
+    assert.equal(log[0].fetched_count, String(batch.fetched_count ?? ""));
+    if (pending || failed) {
+      assert.equal(await exports.getByText("下载待筛题录 CSV").count(), 0);
+      return;
+    }
+    const papers = await csv(exports, "待筛题录");
+    assert.deepEqual(papers.map(p => [p.pmid, p.title, p.batch_ids]),
+      [["101", "Paper 101", id], ["102", "Paper 102", id]]);
+    for (const pmid of ["101", "102"]) {
+      assert((await history.textContent()).includes("Paper " + pmid));
+      assert((await page.innerText("#round")).includes("Paper " + pmid));
+    }
+  }
+  await inspect(uncertain);
+  await reopen();
+  await inspect(uncertain);
+  if (scenario === "aborted") {
+    // Exercise the poll after recovery, even when the synthetic worker
+    // has already finished by the time the browser reopens the topic.
+    await page.route("**/api/zotero/status", async route => {
+      const data = await (await route.fetch()).json();
+      data.sync = {...data.sync, state: "pending", created: 0};
+      await route.fulfill({json: data});
+    }, {times: 1});
+  }
+  for (const recover of [uncertain, false]) {
+    const start = checks.length;
+    await receipt.getByText("核验批次状态").click();
+    const expected = failed ? /实取 0.*新建 0/ : /实取 2.*新建 2/;
+    await receipt.filter({hasText: expected}).waitFor();
+    assert.match(await history.locator(".sync-result").textContent(), expected);
+    assert.deepEqual(checks[start], {request_id: initial.request_id, ...(recover ? {recover: true} : {})});
+    await inspect(false);
+    await reopen();
+  }
+  await inspect(false);
+  assert.equal(confirmations.length, 1);
+  assert.equal(retries.length, 0);
+}
 
 async function recovery(page, searches) {
   const open = async tab => {
@@ -60,14 +171,12 @@ async function recovery(page, searches) {
     await row.getByText("核验批次状态").click();
     await row.locator(".sync-result").filter({hasText: index ? "复用 2" : "新建 2"}).waitFor();
   }
-  async function csv(label) {
-    const [file] = await Promise.all([page.waitForEvent("download"),
-      page.locator("#collection > .exports").getByText(label).click()]);
-    return require("node:fs").readFileSync(await file.path(), "utf8");
-  }
-  const log = await csv("下载检索记录 CSV");
-  for (const batch of batches) assert.equal(log.split(batch.batch_id).length, 2);
-  assert.equal((await csv("下载待筛题录 CSV")).split(batches.map(b => b.batch_id).join("|")).length, 3);
+  const exports = page.locator("#collection > .exports");
+  const log = await csv(exports, "检索记录");
+  const ids = batches.map(batch => batch.batch_id);
+  assert.deepEqual(log.map(row => row.batch_id), ids);
+  const papers = await csv(exports, "待筛题录");
+  assert.deepEqual(papers.map(row => row.batch_ids), [ids.join("|"), ids.join("|")]);
 
   // Drop the actual search response after the server has accepted it.
   const held = Promise.withResolvers();
@@ -135,6 +244,7 @@ async function visitor(browser, width, user) {
   await status("已开启");
   assert.match(await page.innerText("#z-target"), new RegExp("待筛" + user));
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  if (process.argv[4]) return responseCase(page, process.argv[4]);
   if (recovering) return recovery(page, searches);
   await page.check("#z-only");
   await page.click("#editor .primary");

@@ -112,7 +112,11 @@ async function checkSuggestions(browser, width, scheme) {
     ["睡眠质量研究，不要RCT", "不要RCT", '"sleep quality"', "sleep"],
     ["sleep quality, no RCT", "no RCT", '"sleep quality"', "sleep"],
     ["无糖尿病的成年人睡眠质量", "无糖尿病", 'adults AND "sleep quality"', "adults AND sleep"],
-    ["失眠与不运动", "不运动", "insomnia", "insomnia[Title]"]
+    ["失眠与不运动", "不运动", "insomnia", "insomnia[Title]"],
+    ["失眠与未运动", "未运动", "insomnia", "insomnia[Title]"],
+    ["睡眠质量研究，剔除RCT", "剔除RCT", '"sleep quality"', "sleep"],
+    ["sleep quality, exclude RCT", "exclude RCT", '"sleep quality"', "sleep"],
+    ["sleep quality, omitted RCT", "omitted RCT", '"sleep quality"', "sleep"]
   ]) {
     accept = true;
     await page.fill("#topic-name", name);
@@ -122,7 +126,7 @@ async function checkSuggestions(browser, width, scheme) {
     assert.equal(await page.textContent("#query-preview"), recommended);
     assert((await panel.locator(".uncertain").innerText()).includes(phrase + "（未纳入）"));
     assert.doesNotMatch((await panel.innerText()).replace(phrase, ""),
-      /RCT|随机对照|randomi|diabetes|exercise|糖尿病|运动|\bNOT\b/i);
+      /RCT|随机对照|randomi|diabetes|exercise|糖尿病|运动|exclud|omit|剔除|\bNOT\b/i);
     assert.deepEqual(await panel.locator("article p:first-of-type").allTextContents(),
       [recommended, alternative]);
     if (process.env.GUEST_SCREENSHOTS && name.startsWith("睡眠质量")) {
@@ -141,6 +145,7 @@ async function checkSuggestions(browser, width, scheme) {
     assert.deepEqual(traffic, []);
   }
   for (const [name, expected] of [
+    ["失眠与运动", "insomnia AND exercise"],
     ["糖尿病的成年人睡眠质量", 'diabetes AND adults AND "sleep quality"'],
     ["菌群移植治疗溃疡性结肠炎", '("fecal microbiota transplantation" OR "faecal microbiota transplantation" OR FMT) AND "ulcerative colitis"'],
     ["FMT 治疗溃疡性结肠炎的随机对照试验", '("fecal microbiota transplantation" OR "faecal microbiota transplantation" OR FMT) AND "ulcerative colitis" AND ("randomized controlled trial" OR "randomised controlled trial" OR RCT)'],
@@ -330,6 +335,47 @@ async function exercise({page, requests}) {
   assert.deepEqual(errors, []);
 }
 
+async function checkExclusionSearch(browser, width, scheme) {
+  const {page, requests} = await open(browser, width, scheme);
+  const traffic = [];
+  page.on("request", request => traffic.push(request.url()));
+  const topic = "sleep quality, exclude RCT";
+  const payload = {query: '"sleep quality"', start: "", end: ""};
+  responses.set(payload.query, result(records.slice(0, 2)));
+  await page.click("#create-topic");
+  await page.fill("#topic-name", topic);
+  await page.click("#generate");
+  await page.click("#save-topic");
+  assert.equal(await page.textContent("#query-preview"), payload.query);
+  assert.equal(await page.locator("#collection details").count(), 0);
+  if (process.env.GUEST_SCREENSHOTS) await page.screenshot({fullPage: true,
+    path: path.join(process.env.GUEST_SCREENSHOTS, "exclude-" + width + "-" + scheme + ".png")});
+  assert.deepEqual(traffic, []);
+  await page.locator("#editor .primary").dblclick({delay: 75});
+  await page.locator("#collection details").waitFor();
+  assert.deepEqual(traffic, [root + "api/pubmed/search"]);
+  assert.deepEqual(requests, [payload]);
+  await page.reload();
+  await page.click("#saved-topics button");
+  assert.equal(await page.inputValue("#topic-name"), topic);
+  assert.equal(await page.inputValue("#topic-query"), payload.query);
+  assert.equal(await page.locator("#collection details").count(), 1);
+  assert.ok((await page.innerText("#collection summary")).includes(payload.query));
+  await page.click("#collection summary");
+  const all = page.locator("#collection > .exports");
+  const round = page.locator("#collection details");
+  const rows = await csv(all, "检索记录");
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].query, payload.query);
+  assert.deepEqual(await csv(round, "检索记录"), rows);
+  for (const area of [all, round]) {
+    assert.deepEqual((await csv(area, "待筛题录")).map(row => row.batch_ids),
+      [rows[0].batch_id, rows[0].batch_id]);
+  }
+  assert.deepEqual(requests, [payload]);
+  await page.context().close();
+}
+
 async function checkReviewCases(browser, width, scheme) {
   const {page, requests} = await open(browser, width, scheme);
   const submit = page.locator("#editor .primary");
@@ -458,6 +504,7 @@ async function checkBoundaries(browser) {
     if (integrated) await checkBoundaries(browser);
     for (const scheme of ["light", "dark"]) {
       for (const width of [1280, 360]) {
+        await checkExclusionSearch(browser, width, scheme);
         await checkReviewCases(browser, width, scheme);
         await checkSuggestions(browser, width, scheme);
       }

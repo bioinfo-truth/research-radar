@@ -129,3 +129,39 @@ test("a repeated alias cannot reintroduce a negated design", () => {
     assert.equal(draft.unresolved.length, 2);
   }
 });
+
+test("direct negation families preserve the entire phrase across known concepts", () => {
+  const prefixes = [
+    "非", "排除", "不要", "不包括", "不包含", "不含", "不是", "不纳入", "不需要", "不伴有",
+    "不伴", "不", "没有", "无", "no ", "not ", "without ", "excluding ", "non-",
+    "exclude ", "excludes ", "excluded ", "omit ", "omits ", "omitting ", "omitted ",
+    "未", "剔除", "未曾", "未见", "未纳入", "去除", "不考虑", "避免", "EXCLUDE ", "do not include "
+  ];
+  for (const word of ["RCT", "FMT", "运动", "糖尿病", "失眠", "血压", "焦虑", "认知功能",
+    "老年人", "儿童", "抑郁症", "高血压"]) {
+    const positive = suggestPubMed("睡眠质量，" + word);
+    assert.equal(positive.concepts[1].source, word);
+    assert.deepEqual(positive.unresolved, []);
+    assert.ok(positive.candidates.every(c => c.query.includes(positive.concepts[1].terms[0])));
+    for (const prefix of prefixes) {
+      const phrase = prefix + word;
+      const draft = suggestPubMed("睡眠质量，" + phrase);
+      assert.deepEqual(draft.unresolved, [phrase], phrase);
+      assert.deepEqual(draft.concepts, [positive.concepts[0]], phrase);
+      assert.deepEqual(draft.candidates.map(c => c.query), ['"sleep quality"', "sleep"], phrase);
+    }
+  }
+});
+
+test("negated aliases take precedence in both orders and block conflicting broadening", () => {
+  for (const phrase of ["剔除RCT", "exclude RCT", "omitting RCT"]) {
+    for (const parts of [[phrase, "随机对照试验"], ["随机对照试验", phrase]]) {
+      const draft = suggestPubMed(["失眠", ...parts].join("，"));
+      assert.deepEqual(draft.unresolved, parts);
+      assert.deepEqual(draft.candidates.map(c => c.query), ["insomnia", "insomnia[Title]"]);
+    }
+  }
+  assert.deepEqual(suggestPubMed("working memory, exclude memory").candidates.map(c => c.query),
+    ['"working memory"', '"working memory"[Title]']);
+  assert.deepEqual(suggestPubMed("X-OMIT-7 与运动").candidates[0].query, "X-OMIT-7 AND exercise");
+});

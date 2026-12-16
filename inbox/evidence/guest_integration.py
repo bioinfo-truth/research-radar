@@ -34,6 +34,9 @@ def respond(request, timeout):
         assert args["datetype"] == ["crdt"]
         assert args["mindate"] == ["2025/01/01"] and args["maxdate"] == ["2025/01/03"]
         return page([A, B])
+    if term == '"sleep quality"':
+        assert "datetype" not in args
+        return page([A, B])
     if term == "二":
         assert args["datetype"] == ["crdt"]
         assert args["mindate"] == ["2025/01/01"] and args["maxdate"] == ["2025/01/03"]
@@ -76,6 +79,7 @@ if __name__ == "__main__":
                      if call.args[0].full_url == guest_pubmed.BASE + "esearch.fcgi"]
             # One confirmed edit per viewport and theme, despite double clicks.
             assert terms.count('"sleep duration" AND "working memory"') == 4
+            assert terms.count('"sleep quality"') == 4
             # A fast double click and an intentional repeat in each of four contexts.
             assert terms.count("diabetes AND hypertension") == 8
         finally:

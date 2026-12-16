@@ -48,10 +48,21 @@ function suggestPubMed(topic) {
     "[,，。？！?!、:：;；()（）]+|\\.(?=\\s|$)",
   ];
   // Keep a directly negated concept intact for review. Never infer an exclusion.
-  const chineseNegative = "非|排除|不要|不包括|不包含|不含|不是|不纳入|不需要|不伴有|不伴|不|没有|无";
-  const englishNegative = left + "(?:no|not|without|excluding|non)(?![a-z0-9_])";
-  const qualified = "(?:" + chineseNegative + "|" + englishNegative +
-    ")\\s*-?\\s*(?<negated>" + words.join("|") + ")";
+  // Match whole word families before tokenizing individual aliases or connectors.
+  const chineseNegative = [
+    "非", "没有", "无", "排除", "剔除", "去除", "除去", "去掉", "删去", "删除", "移除", "忽略", "省略", "避免",
+    "不(?:要|需要|是|想要|考虑|采用|使用|接受|进行|包含|包括|纳入|含有?|伴有?|涉及)?",
+    "未(?:曾|见|有|采用|使用|接受|进行|包含|包括|纳入|含有?|伴有?|涉及)?"
+  ];
+  const englishNegative = [
+    "no", "non", "without", "except(?: for)?", "exclud(?:e[sd]?|ing)",
+    "omit(?:s|ted|ting)?", "exclusion of", "omission of", "lack(?:s|ed|ing| of)?",
+    "remov(?:e[sd]?|ing)", "(?:avoid|discard)(?:s|ed|ing)?", "skip(?:s|ped|ping)?",
+    "ignor(?:e[sd]?|ing)", "not(?: includ(?:e[sd]?|ing))?", "(?:do|does|did) not include"
+  ];
+  const negative = "(?:" + chineseNegative.join("|") + "|" + left +
+    "(?:" + englishNegative.join("|") + ")(?![a-z0-9_]))";
+  const qualified = negative + "\\s*-?\\s*(?<negated>" + words.join("|") + ")";
   const token = new RegExp([qualified, ...standalone, ...connectors].join("|"), "giu");
   const seen = new Set();
   const pending = new Set();

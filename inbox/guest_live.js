@@ -117,7 +117,7 @@ function failure(batch, status, reason, data) {
   batch.fetched_count = 0;
   batch.unique_count = 0;
   if (known && Number.isInteger(data.limit) && data.limit > 0 && data.limit <= 50) batch.limit = data.limit;
-  const messages = {400: "输入无效，请检查检索式和日期", 429: "请求限流，请稍后重试",
+  const messages = {403: "请重新核验 Zotero 目标或选择仅检索", 400: "输入无效，请检查检索式和日期", 429: "请求限流，请稍后重试",
     502: "上游服务异常", 504: "检索超时"};
   batch.reason = reason;
   batch.problem = "失败 · " + (/missing|invalid_response|incomplete/.test(reason) && status === 502
@@ -126,16 +126,25 @@ function failure(batch, status, reason, data) {
 }
 
 async function searchLive(topic, batch) {
+  const plan = destination && !onlySearch.checked ? destination : null;
+  if (plan) {
+    batch.request_id = crypto.randomUUID();
+    batch.connection_id = connection.connection_id;
+  }
   const controller = new AbortController();
   pending.set(topic, controller);
   displaySearch("", false);
   const timer = setTimeout(() => controller.abort(), 60000);
   try {
     const {query, start, end} = batch;
-    const response = await fetch("/api/pubmed/search", {
-      method: "POST", mode: "same-origin", credentials: "omit", redirect: "error",
+    const payload = {query, start, end};
+    if (plan) Object.assign(payload, {
+      topic_id: topic.id, preview_id: plan.preview_id, request_id: batch.request_id
+    });
+    const response = await fetch(plan ? "/api/pubmed/search-sync" : "/api/pubmed/search", {
+      method: "POST", mode: "same-origin", credentials: plan ? "same-origin" : "omit", redirect: "error",
       cache: "no-store", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({query, start, end}), signal: controller.signal
+      body: JSON.stringify(payload), signal: controller.signal
     });
     const data = await response.json().catch(() => null);
     const reason = typeof data?.reason === "string" && /^[a-z0-9_]{1,64}$/i.test(data.reason)
@@ -145,6 +154,7 @@ async function searchLive(topic, batch) {
     } else {
       try {
         Object.assign(batch, decodeResult(data), {reason});
+        if (plan) receipts.set(batch.request_id, decodeSync(data.sync));
       } catch {
         failure(batch, 502, "missing_response");
       }
@@ -154,7 +164,11 @@ async function searchLive(topic, batch) {
     else failure(batch, 0, "network");
   } finally {
     clearTimeout(timer);
+    // Preview tokens are consumed even when PubMed fails. Refresh the
+    // destination before the next confirmation, without repeating the search.
+    if (plan && current === topic && destination === plan) await loadConnection(topic);
     pending.delete(topic);
+    if (plan) followReceipt(batch);
   }
 }
 
@@ -211,6 +225,9 @@ function stopGeneration(message = "") {
 }
 
 function clearDraft() {
+  invalidateConnection();
+  receipts.clear();
+  find("#z-receipt").replaceChildren();
   stopGeneration();
   for (const id of ["#suggestions", "#draft-note", "#query-preview", "#query-count"]) {
     find(id).replaceChildren();
@@ -257,7 +274,10 @@ function staleDraft(input) {
 function previewDraft() {
   const view = draftViews.get(current);
   if (!view) return;
-  const {query} = current.input;
+  const {query, start, end} = current.input;
+  const invalid = searchForm.querySelector("input:invalid") || !!start !== !!end || start > end;
+  find("#date-preview").textContent = "PubMed 建档日 · " +
+    (invalid ? "请检查起止日期" : start ? start + " 至 " + end : "不限日期");
   const length = [...query].length;
   const count = find("#query-count");
   count.classList.toggle("over", length > 300);
@@ -537,7 +557,7 @@ find("#generate").onclick = async () => {
   const controller = new AbortController();
   const request = {controller};
   generation = request;
-  const messages = {400: "请检查课题输入", 403: "请求来源未获允许", 429: "智能体繁忙",
+  const messages = {403: "请重新核验 Zotero 目标或选择仅检索", 400: "请检查课题输入", 403: "请求来源未获允许", 429: "智能体繁忙",
     502: "智能体返回的建议无效", 503: "智能体未配置或暂不可用", 504: "生成超时"};
   function fail(reason) {
     if (generation !== request) return;
@@ -581,3 +601,253 @@ find("#generate").onclick = async () => {
     fill ? "推荐式已填入，请核对后再确认检索。" : "建议已更新，原稿保留。可选择下方检索式替换。";
   if (focus) find("#suggestions").focus();
 };
+
+function recentDates() {
+  const now = new Date();
+  const y = now.getFullYear(), m = now.getMonth(), d = now.getDate();
+  const format = (year, day) => [year, m + 1, day].map(n => String(n).padStart(2, "0")).join("-");
+  find("#topic-start").value = format(y - 2, Math.min(d, new Date(y - 2, m + 1, 0).getDate()));
+  find("#topic-end").value = format(y, d);
+}
+
+find("#date-recent").onclick = () => {
+  recentDates();
+  current.input = readInput();
+  displaySearch("", false);
+};
+find("#date-all").onclick = () => {
+  find("#topic-start").value = find("#topic-end").value = "";
+  current.input = readInput();
+  displaySearch("", false);
+};
+
+// Keep empty positions for unrestricted batches and align dates with batch_ids.
+function citationDates(paper, batches) {
+  const rows = batches.filter(b => paper.batch_ids.includes(b.batch_id));
+  return Object.fromEntries(["date_basis", "start", "end"].map(key =>
+    [key, rows.map(b => b[key]).join("|")]));
+}
+
+const zotero = document.documentElement.dataset.zotero === "1" && !!crypto.randomUUID;
+if (zotero && ["#zotero-connected", "#zotero-error"].includes(location.hash)) {
+  find("aside").textContent = (location.hash === "#zotero-connected" ?
+    "已授权，请返回原窗口核验文库并选择分类。" : "已取消或授权未完成，可返回原窗口重试或仅检索。");
+}
+const onlySearch = find("#z-only");
+let connection, destination, connectionEpoch = 0;
+const receipts = new Map();
+const checking = new Set();
+
+async function zoteroPost(path, body) {
+  const response = await fetch("/api/zotero/" + path, {
+    method: "POST", mode: "same-origin", credentials: "same-origin", redirect: "error",
+    cache: "no-store", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify(body), signal: AbortSignal.timeout(30000)
+  });
+  if (!response.ok) throw new Error("Zotero unavailable");
+  return response.json();
+}
+
+function showDestination() {
+  onlySearch.parentElement.hidden = !destination;
+  find("#z-target").textContent = !destination ? "仅检索 · 未核验已开启的 Zotero 目标" :
+    (onlySearch.checked ? "本次仅检索，不同步至 " : "确认检索后，实取题录将同步至 ") +
+    connection.account + " · " + destination.collection + "（待筛，不代表收录）";
+}
+onlySearch.onchange = showDestination;
+
+function invalidateConnection() {
+  connectionEpoch++;
+  connection = destination = null;
+  find("#z-options").hidden = find("#z-disconnect").hidden = true;
+  find("#z-choice").replaceChildren();
+  find("#z-alias").value = "";
+  find("#z-status").textContent = "";
+  showDestination();
+}
+
+async function loadConnection(topic, operation = "", settings = {}) {
+  if (!zotero) return;
+  invalidateConnection();
+  displaySearch();
+  const epoch = connectionEpoch;
+  const topic_id = topic.id;
+  find("#z-settings").hidden = find("#z-plan").hidden = false;
+  find("#z-status").textContent = "正在核验个人文库…";
+  find("#z-connect").disabled = find("#z-refresh").disabled = true;
+  try {
+    if (operation) await zoteroPost(operation, settings);
+    if (epoch !== connectionEpoch) return;
+    const info = await zoteroPost("connection", {topic_id});
+    if (epoch !== connectionEpoch) return;
+    if (info.connected !== true || !info.account || !info.connection_id) {
+      const notes = {cancelled: "已取消授权", expired: "授权已过期", revoked: "授权已撤销", error: "授权失败"};
+      find("#z-status").textContent = (notes[info.state] || "未连接") + "，可继续仅检索。";
+      return;
+    }
+    connection = info;
+    find("#z-disconnect").hidden = find("#z-options").hidden = false;
+    const select = find("#z-choice");
+    select.add(new Option("创建待筛分类", ""));
+    for (const {ref, name} of info.collections || []) select.add(new Option(name, ref));
+    select.value = info.collection_ref || "";
+    if (select.selectedIndex < 0) select.selectedIndex = 0;
+    select.onchange();
+    find("#z-status").textContent = "已连接个人文库 · " + info.account;
+    const plan = await zoteroPost("preview", {topic_id});
+    if (epoch !== connectionEpoch) return;
+    if (plan.enabled === true && plan.collection && plan.preview_id &&
+        plan.connection_id === info.connection_id) {
+      destination = plan;
+      find("#z-status").textContent += " · 已开启 · " + plan.collection;
+    } else find("#z-status").textContent += " · 本课题未开启";
+  } catch {
+    if (epoch !== connectionEpoch) return;
+    find("#z-status").textContent = "操作或核验未完成，请重新核验。当前仅检索。";
+  } finally {
+    if (epoch === connectionEpoch) {
+      find("#z-connect").hidden = !!connection;
+      find("#z-connect").disabled = find("#z-refresh").disabled = false;
+      showDestination();
+      displaySearch();
+    }
+  }
+}
+
+find("#z-choice").onchange = () => { find("#z-new").hidden = !!find("#z-choice").value; };
+find("#z-refresh").onclick = () => loadConnection(current);
+find("#z-connect").onclick = async () => {
+  const popup = window.open("about:blank", "_blank");
+  const status = find("#z-status");
+  if (!popup) {
+    status.textContent = "请允许授权弹窗后再试。";
+    return;
+  }
+  popup.opener = null;
+  const epoch = connectionEpoch;
+  find("#z-connect").disabled = true;
+  try {
+    const {authorize_url} = await zoteroPost("connect", {});
+    const url = new URL(authorize_url, location.origin);
+    if (epoch !== connectionEpoch || popup.closed || !authorize_url ||
+        url.origin !== "https://www.zotero.org" || url.username || url.password ||
+        url.pathname !== "/oauth/authorize" || !url.searchParams.get("oauth_token")) {
+      throw new Error("invalid authorization");
+    }
+    popup.location.replace(url.href);
+    status.textContent = "请在新窗口完成或取消授权，返回后点击核验连接。";
+  } catch {
+    popup.close();
+    if (epoch === connectionEpoch) status.textContent = "授权未完成，请核验连接或重试。";
+  } finally {
+    if (epoch === connectionEpoch) find("#z-connect").disabled = false;
+  }
+};
+find("#z-disconnect").onclick = () => {
+  if (connection && confirm("断开此个人文库并停止同步？已写入的题录将保留。")) {
+    loadConnection(current, "disconnect", {connection_id: connection.connection_id});
+  }
+};
+function changeSync(enabled) {
+  if (!connection) return;
+  const body = {topic_id: current.id, connection_id: connection.connection_id, enabled};
+  if (enabled) {
+    const ref = find("#z-choice").value;
+    if (ref) body.collection_ref = ref;
+    else {
+      body.alias = find("#z-alias").value.trim();
+      if (!body.alias) {
+        find("#z-status").textContent = "请填写新分类别名或选择已有分类。";
+        find("#z-alias").focus();
+        return;
+      }
+    }
+  }
+  loadConnection(current, "settings", body);
+}
+find("#z-enable").onclick = () => changeSync(true);
+find("#z-disable").onclick = () => changeSync(false);
+
+function decodeSync(sync) {
+  const keys = ["created", "reused", "review", "failed", "retryable"];
+  if (!["skipped", "pending", "complete", "partial", "failed"].includes(sync?.state) ||
+      !keys.every(k => Number.isSafeInteger(sync[k]) && sync[k] >= 0 && sync[k] <= 50) ||
+      sync.retryable > sync.failed) return null;
+  return Object.fromEntries(["state", ...keys].map(k => [k, sync[k]]));
+}
+
+async function followReceipt(batch) {
+  const id = batch.request_id;
+  const epoch = connectionEpoch;
+  for (const delay of [500, 1000, 2000, 4000, 8000, 15000]) {
+    if (receipts.get(id)?.state !== "pending") break;
+    await new Promise(resolve => setTimeout(resolve, delay));
+    if (epoch !== connectionEpoch || connection?.connection_id !== batch.connection_id ||
+        checking.has(id) || receipts.get(id)?.state !== "pending") return;
+    try {
+      const data = await zoteroPost("status", {request_id: id});
+      if (epoch !== connectionEpoch || checking.has(id) || receipts.get(id)?.state !== "pending") return;
+      receipts.set(id, decodeSync(data.sync));
+      displaySearch();
+    } catch {
+      return; // Keep the manual status control available.
+    }
+  }
+}
+
+function renderReceipt(container, batch) {
+  if (container.id === "z-receipt") container.replaceChildren();
+  if (!batch?.request_id || !connection || connection.connection_id !== batch.connection_id) return;
+  const id = batch.request_id;
+  const sync = receipts.get(id);
+  const states = {skipped: "未同步", pending: "处理中", complete: "完成", partial: "部分完成", failed: "失败"};
+  const box = element("div", "");
+  box.className = "sync-result";
+  box.dataset.request = id;
+  box.append(element("strong", "Zotero · " + (sync ? states[sync.state] : "请核验同步状态")),
+    element("p", "批次 " + batch.batch_id + " · 实取 " + (batch.fetched_count ?? "未知") +
+      (sync ? " · 新建 " + sync.created + " · 复用 " + sync.reused + " · 待核 " + sync.review +
+        " · 失败 " + sync.failed + "（可重试 " + sync.retryable + "）" : "")));
+  const controls = element("div", "");
+  controls.className = "draft-actions";
+  for (const op of ["status", "retry"]) {
+    if (op === "retry" && !(destination && sync?.retryable)) continue;
+    const button = action(op === "status" ? "核验批次状态" : "重试失败项", async event => {
+      if (event.detail > 1 || checking.has(id) || !button.isConnected ||
+          connection?.connection_id !== batch.connection_id) return;
+      checking.add(id);
+      const epoch = connectionEpoch;
+      const copies = [...document.querySelectorAll(".sync-result")].filter(node => node.dataset.request === id);
+      for (const copy of copies) {
+        copy.setAttribute("aria-busy", "true");
+        for (const control of copy.querySelectorAll("button")) control.disabled = true;
+      }
+      try {
+        const data = await zoteroPost(op, {request_id: id});
+        if (epoch === connectionEpoch) {
+          receipts.set(id, decodeSync(data.sync));
+          if (op === "retry") followReceipt(batch);
+        }
+      } catch {
+        receipts.delete(id);
+      } finally {
+        checking.delete(id);
+        if (connection?.connection_id === batch.connection_id) {
+          for (const copy of document.querySelectorAll(".sync-result")) {
+            if (copy.dataset.request !== id) continue;
+            const parent = copy.parentElement;
+            const next = document.createDocumentFragment();
+            renderReceipt(next, batch);
+            const focus = copy === box && document.activeElement === document.body;
+            copy.replaceWith(next);
+            if (focus) parent.querySelector(".sync-result button")?.focus();
+          }
+        }
+      }
+    });
+    button.disabled = checking.has(id);
+    controls.append(button);
+  }
+  box.append(controls);
+  container.append(box);
+}

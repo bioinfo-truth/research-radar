@@ -71,10 +71,80 @@ def respond(request, timeout):
     raise AssertionError
 
 
+def zotero_journey():
+    from tempfile import TemporaryDirectory
+    from cryptography.fernet import Fernet
+    from ..guest_zotero import GuestZotero, OAuth
+    from ..test_guest_zotero import Provider, Response, ORIGIN
+
+    class Consent(Provider):
+        attempts = 0
+
+        def open(self, request, **kwargs):
+            if request.full_url.endswith("/oauth/request"):
+                self.user = ("11", "22", "33")[self.attempts // 3]
+                self.attempts += 1
+            if 'oauth_verifier="invalid"' in request.headers.get("Authorization", ""):
+                return Response("", 403)
+            return super().open(request, **kwargs)
+
+    provider = Consent()
+    ids = [str(800001 + i) for i in range(17)]
+    rows = {i: dict(uid=i, title="Paper " + i, source="Synthetic") for i in ids}
+
+    def upstream(request, timeout):
+        args = parse_qs(request.data.decode())
+        if request.full_url == guest_pubmed.BASE + "esearch.fcgi":
+            if args["term"] == ["simulate-revocation"]:
+                provider.revoked.add("11")
+                return page([])
+            assert args["term"] == ["seventeen"] and args["datetype"] == ["crdt"]
+            assert args["mindate"] == ["2022/02/28"] and args["maxdate"] == ["2024/02/29"]
+            return page(ids)
+        assert request.full_url == guest_pubmed.BASE + "esummary.fcgi"
+        assert args["id"] == [",".join(ids)]
+        return summaries(ids, **rows)
+
+    with TemporaryDirectory() as tmp, patch("inbox.guest_zotero_api.build_opener", return_value=provider), \
+            patch.object(guest_pubmed, "build_opener") as opener:
+        opener.return_value.open.side_effect = upstream
+        service = GuestZotero(Path(tmp) / "state", Fernet.generate_key(), ORIGIN, OAuth("app", "fixture"))
+        with GuestServer(zotero=service) as server:
+            # Chromium permits Secure cookies on loopback. Only this test uses HTTP.
+            service.origin = "http://" + server.host
+            thread = threading.Thread(target=server.serve_forever)
+            thread.start()
+            try:
+                subprocess.run(["node", Path(__file__).with_name("guest_zotero_browser.cjs"),
+                                service.origin + "/"], check=True, timeout=90)
+            finally:
+                server.shutdown()
+                thread.join()
+        assert opener.return_value.open.call_count == 13 and provider.attempts == 7
+        assert len(provider.writes) == 36
+        assert not provider.libraries["33"]["items"] and not provider.libraries["33"]["collections"]
+        for user in ("11", "22"):
+            library = provider.libraries[user]
+            collection, = library["collections"]
+            assert collection["data"]["name"].startswith("待筛" + user + " · ")
+            assert len(library["items"]) == 17
+            assert {r["data"]["extra"] for r in library["items"]} == {"PMID: " + i for i in ids}
+            assert all(r["data"]["collections"] == [collection["key"]] for r in library["items"])
+        for request in provider.requests:
+            data = request.data or b""
+            assert b"private-local" not in data and b"seventeen" not in data
+        print("1280 + 360, 13 PubMed calls, 36 writes, 17 items per library")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--model-port", type=int)
-    port = parser.parse_args().model_port
+    parser.add_argument("--zotero", action="store_true")
+    args = parser.parse_args()
+    if args.zotero:
+        zotero_journey()
+        raise SystemExit
+    port = args.model_port
     with GuestServer(model_port=port) as server, patch.object(guest_pubmed, "build_opener") as opener:
         opener.return_value.open.side_effect = respond
         thread = threading.Thread(target=server.serve_forever)

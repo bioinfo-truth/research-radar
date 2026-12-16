@@ -290,16 +290,43 @@ function replaceQuery(view, query) {
   return true;
 }
 
-// A connector does not end the scope of a predicate. Accept only a simple
-// label or a whole local vocabulary entry as a subsequent list member.
-// The local helper also echoes unknown English phrases, so require no gaps.
-function standaloneMember(text) {
-  if (/^(?:\p{Script=Han}{1,2}|[a-z0-9]+)$/iu.test(text)) return true;
-  const local = suggestPubMed(text);
-  return !local.unresolved.length && local.concepts.length === 1 && local.concepts[0].source === text;
+// Validation only: these pairs already occur in guest_agent, its term
+// checks and the browser fixtures. Never supply a missing term or synonym.
+const checkedPhrases = new Map([
+  ["噪声", ["noise"]],
+  ["听力损失", ["hearing loss", "hearing impairment"]],
+  ["睡眠", ["sleep", "slumber"]],
+  ["儿童", ["children", "child"]],
+  ["炎症性肠病", ["inflammatory bowel disease", "IBD"]],
+  ["生活质量", ["quality of life"]],
+  ["非小细胞肺癌", ["non-small cell lung cancer"]],
+  ["不孕症", ["infertility"]],
+  ["睡眠不足", ["insufficient sleep"]],
+  ["无症状感染", ["asymptomatic infection"]],
+  ["non-invasive ventilation", ["non-invasive ventilation"]]
+]);
+
+function verifiedTerms(source) {
+  const exact = checkedPhrases.get(source);
+  if (exact) return exact;
+  for (const terms of checkedPhrases.values()) {
+    if (terms.some(term => term.toLowerCase() === source.toLowerCase())) return terms;
+  }
+  // The local helper also echoes unknown English phrases. Only trust a
+  // single complete vocabulary match, never a substring or fallback.
+  const local = suggestPubMed(source);
+  const [entry] = local.concepts;
+  if (!local.unresolved.length && local.concepts.length === 1 && entry.source === source) return entry.terms;
+  return [];
 }
 
-function clearPartialScope(topic, concepts, unresolved) {
+// A short reference such as a numbered item may be left for clarification.
+// Its shape alone never qualifies it for insertion into the query.
+function referenceLabel(text) {
+  return /^(?:[甲乙丙丁戊己庚辛壬癸A-Z]|[A-Z]?\d+)项?$/u.test(text);
+}
+
+function clearPartialScope(topic, concepts, unresolved, verified) {
   // Even a grounded label can contain a postposed instruction. Leave weak
   // affixes inside intact terms (e.g. 睡眠不足) to the existing grounder.
   if (unresolved.some(note => note.includes("否定范围不明确")) ||
@@ -315,14 +342,10 @@ function clearPartialScope(topic, concepts, unresolved) {
     const before = topic.slice(offset, start);
     const explicitExclusion = role === "excluded" && /^[\s,，、]*(?:排除|剔除|without|excluding)\s*$/i.test(before);
     if (!neutral.test(before) && !explicitExclusion) return false;
-    // Inspect the original member even if the model included a shared
-    // restriction in a core, optional or uncertain source span.
-    if (!explicitExclusion) {
-      // Neither carving a predicate into adjacent labels nor absorbing
-      // the whole coordination into one label establishes its scope.
-      if (offset && !before.trim()) return false;
-      if ((offset || /[与和及、]|\band\b/i.test(source)) && !standaloneMember(source)) return false;
-    }
+    // Position only determines the gap. Even the first member can be a
+    // complete instruction mislabeled as a core by the model.
+    if (offset && !before.trim()) return false;
+    if (!verified.get(source).length && !referenceLabel(source)) return false;
     offset = start + source.length;
   }
 
@@ -331,13 +354,16 @@ function clearPartialScope(topic, concepts, unresolved) {
   const omission = unresolved.find(note => note.startsWith("未覆盖「"));
   if (!omission) return neutral.test(tail);
   const extra = tail.match(/^(?:以及|与|和|及|and\b)\s*(.+?)\s*[。？！?!.]*$/i)?.[1];
-  return !!extra && standaloneMember(extra) && omission.startsWith("未覆盖「" + extra + "」") &&
+  return !!extra && omission.startsWith("未覆盖「" + extra + "」") &&
+    (referenceLabel(extra) || verifiedTerms(extra).length > 0) &&
     !/除|不|未|非|无|忽略|避免|去掉|\b(?:not?|non|without|except|exclu\w*|omit\w*)\b/i.test(extra);
 }
 
 function partialChoices(view) {
   const {concepts, unresolved, state} = view.result;
-  if (state !== "clarify" || !clearPartialScope(view.topic, concepts, unresolved)) return [];
+  if (state !== "clarify") return [];
+  const verified = new Map(concepts.map(({source}) => [source, verifiedTerms(source)]));
+  if (!clearPartialScope(view.topic, concepts, unresolved, verified)) return [];
   // Keep whole groups or omit them. Never salvage a synonym from a conflicting group.
   const key = word => word.trim().toLowerCase().replace(/\s+/g, " ");
   const blocked = new Set(concepts.filter(c => c.role !== "core")
@@ -345,7 +371,8 @@ function partialChoices(view) {
   return concepts.filter(({source, terms, role}) => role === "core" && view.topic.includes(source) &&
     !/^[A-Z]{2,8}$/.test(source) && terms.length &&
     ![source, ...terms].some(word => blocked.has(key(word))) &&
-    terms.every(term => /^[A-Za-z0-9][A-Za-z0-9 /'-]{0,79}$/.test(term) &&
+    terms.every(term => verified.get(source).some(word => key(word) === key(term)) &&
+      /^[A-Za-z0-9][A-Za-z0-9 /'-]{0,79}$/.test(term) &&
       /[A-Za-z]/.test(term) && !/\b(and|or|not)\b/i.test(term)));
 }
 

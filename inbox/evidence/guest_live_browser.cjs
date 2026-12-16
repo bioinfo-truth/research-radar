@@ -701,7 +701,29 @@ async function checkPartialScope(browser, width) {
   const base = [["睡眠", "sleep"], ["记忆", "memory"]];
   const chinese = [["噪声", "noise"], ["睡眠", "sleep"]];
   const english = [["noise", "noise"], ["sleep", "sleep"]];
+  const tag = ["甲项", "alpha", "", "uncertain"];
+  const positions = (source, term) => {
+    // Keep the other labels disjoint from the term under test. In particular,
+    // the grounder cannot resolve a separate 睡眠 inside an earlier 睡眠不足.
+    const row = [source, term];
+    const noise = ["噪声", "noise"], memory = ["记忆", "memory"];
+    return [
+      [source + "，研究噪声与记忆及甲项", [row, noise, memory, tag]],
+      ["噪声，" + source + "，记忆及甲项", [noise, row, memory, tag]],
+      ["研究噪声与记忆及甲项，" + source, [noise, memory, tag, row]]
+    ];
+  };
+  const intact = [["非小细胞肺癌", "non-small cell lung cancer"], ["不孕症", "infertility"],
+    ["睡眠不足", "insufficient sleep"], ["无症状感染", "asymptomatic infection"],
+    ["non-invasive ventilation", "non-invasive ventilation"]];
   const cases = [
+    ...["儿童和青少年都跳过", "儿童/青少年都跳过", "跳过儿童", "跳过", "skip children"]
+      .flatMap(source => positions(source, "children")),
+    // Neither a familiar source with a wrong translation nor a single
+    // matching synonym in a conflicting group should enable insertion.
+    ["睡眠不足与甲项", [["睡眠不足", "sleep"]]],
+    ["睡眠不足与甲项", [["睡眠不足", "insufficient sleep", "children"]]],
+    ["不孕症与甲项", [["不孕症", "pregnancy"]]],
     // A trailing restriction can govern every member, even when the last
     // phrase is swallowed by a model label and no omission is reported.
     ["噪声与睡眠，儿童和青少年都跳过", chinese],
@@ -737,10 +759,10 @@ async function checkPartialScope(browser, width) {
     ["睡眠与记忆，除儿童", base],
     ["睡眠与记忆，儿童除外，甲项", [...base, ["儿童除外", "children"]]],
     ["睡眠与工作记忆及甲项", [["睡眠", "sleep"], ["工作记忆", "working memory"]], "working memory"],
-    ...[["非小细胞肺癌", "non-small cell lung cancer"], ["不孕症", "infertility"],
-      ["睡眠不足", "insufficient sleep"], ["无症状感染", "asymptomatic infection"],
-      ["non-invasive ventilation", "non-invasive ventilation"]].map(([source, term]) =>
-      [source + "与甲项", [[source, term]], term])
+    ...intact.flatMap(([source, term]) => [
+      [source + "与甲项", [[source, term]], term],
+      ...positions(source, term).map(([topic, rows], index) => [topic, rows, term, index])
+    ])
   ];
   const replies = JSON.parse(require("node:child_process").execFileSync("python3", ["-B", "-c", `
 import json, sys
@@ -757,7 +779,7 @@ print(json.dumps([draft(topic, *(row(*pair) for pair in pairs))
   const editor = page.locator("#topic-query");
   const boxes = page.locator("#suggestions input");
   const apply = page.getByRole("button", {name: /填入部分草稿/});
-  for (const [topic, , term] of cases) {
+  for (const [topic, , term, position] of cases) {
     assert.equal(replies[index].state, "clarify", topic);
     await page.click("#create-topic");
     await page.fill("#topic-name", topic);
@@ -770,7 +792,8 @@ print(json.dumps([draft(topic, *(row(*pair) for pair in pairs))
       await editor.fill("手改");
       assert.equal(await page.innerText("#query-preview"), "手改");
     } else {
-      await boxes.last().check();
+      if (position !== undefined) assert.equal(await boxes.count(), 3, topic);
+      await (position === undefined ? boxes.last() : boxes.nth(position)).check();
       await apply.click();
       assert.equal(await editor.inputValue(), '"' + term + '"[tiab]');
     }
@@ -788,11 +811,11 @@ async function checkConsent(browser, width) {
   const apply = page.getByRole("button", {name: /填入部分草稿/});
   const boxes = page.locator("#suggestions input");
   const combined = page.locator("#save-search");
-  const topic = "甲、乙、丙、丁、戊，排除己";
+  const topic = "运动、听力损失、丙、丁、戊，排除己";
   const concepts = [
-    ["甲", "core", ["alpha"]], ["乙", "core", ["beta", "shared"]],
+    ["运动", "core", ["exercise"]], ["听力损失", "core", ["hearing loss", "hearing impairment"]],
     ["丙", "core", []], ["丁", "uncertain", ["delta"]],
-    ["戊", "core", ["bad OR syntax"]], ["己", "excluded", ["SHARED"]]
+    ["戊", "core", ["bad OR syntax"]], ["己", "excluded", ["HEARING IMPAIRMENT"]]
   ].map(([source, role, terms]) => ({source, role, terms, reason: role}));
   await page.route("**/api/pubmed/suggest", route => route.fulfill({json: {
     state: "clarify", concepts, unresolved: ["待核对丁"], candidates: []
@@ -810,7 +833,7 @@ async function checkConsent(browser, width) {
   assert.equal(await draft.inputValue(), "二");
   page.once("dialog", dialog => dialog.accept());
   await apply.click();
-  assert.equal(await draft.inputValue(), '"alpha"[tiab]');
+  assert.equal(await draft.inputValue(), '"exercise"[tiab]');
   await page.click("#undo-query");
   assert.equal(await draft.inputValue(), "二");
   await page.click("#create-topic");

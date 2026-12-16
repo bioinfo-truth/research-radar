@@ -364,13 +364,15 @@ function partialChoices(view) {
   if (state !== "clarify") return [];
   const verified = new Map(concepts.map(({source}) => [source, verifiedTerms(source)]));
   if (!clearPartialScope(view.topic, concepts, unresolved, verified)) return [];
-  // Keep whole groups or omit them. Never salvage a synonym from a conflicting group.
+  // Compare full alias sets on both sides, even when the model returned
+  // different synonyms. Keep the original groups untouched for the editor.
   const key = word => word.trim().toLowerCase().replace(/\s+/g, " ");
+  const conflictKeys = (source, terms) => [source, ...terms, ...verified.get(source)].map(key);
   const blocked = new Set(concepts.filter(c => c.role !== "core")
-    .flatMap(c => [c.source, ...c.terms]).map(key));
+    .flatMap(c => conflictKeys(c.source, c.terms)));
   return concepts.filter(({source, terms, role}) => role === "core" && view.topic.includes(source) &&
     !/^[A-Z]{2,8}$/.test(source) && terms.length &&
-    ![source, ...terms].some(word => blocked.has(key(word))) &&
+    !conflictKeys(source, terms).some(word => blocked.has(word)) &&
     terms.every(term => verified.get(source).some(word => key(word) === key(term)) &&
       /^[A-Za-z0-9][A-Za-z0-9 /'-]{0,79}$/.test(term) &&
       /[A-Za-z]/.test(term) && !/\b(and|or|not)\b/i.test(term)));

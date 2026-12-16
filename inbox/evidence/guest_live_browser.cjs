@@ -716,7 +716,31 @@ async function checkPartialScope(browser, width) {
   const intact = [["非小细胞肺癌", "non-small cell lung cancer"], ["不孕症", "infertility"],
     ["睡眠不足", "insufficient sleep"], ["无症状感染", "asymptomatic infection"],
     ["non-invasive ventilation", "non-invasive ventilation"]];
+  // Same question, different translations on either side of the exclusion.
+  // Select every available group to check the exact draft, including omissions.
+  const paired = [
+    ["听力损失", "hearing impairment", "hearing loss", "hearing loss"],
+    ["听力损失", "hearing loss", "hearing loss", "hearing loss"],
+    ["hearing loss", "hearing loss", "听力损失", "hearing impairment"],
+    ["hearing loss", "hearing loss", "听力损失", "hearing loss"],
+    ["睡眠", "slumber", "sleep", "sleep"],
+    ["睡眠", "sleep", "sleep", "sleep"],
+    ["听力损失", "hearing impairment", "睡眠", "sleep", true],
+    ["睡眠", "sleep", "听力损失", "hearing impairment", true]
+  ].map(([source, term, excluded, other, independent]) => [
+    "研究噪声与 " + source + " 及甲项，排除 " + excluded,
+    [["噪声", "noise"], [source, term], tag, [excluded, other, "", "excluded"]],
+    independent ? ["noise", term] : ["noise"]
+  ]);
   const cases = [
+    ...paired,
+    ...["optional", "uncertain"].map(role => [
+      "噪声与 hearing loss 及听力损失和甲项",
+      [["噪声", "noise"], ["hearing loss", "hearing loss"], ["听力损失", "hearing impairment", "", role], tag],
+      ["noise"]
+    ]),
+    ["hearing loss 及甲项，排除听力损失",
+      [["hearing loss", "hearing loss"], tag, ["听力损失", "hearing impairment", "", "excluded"]]],
     ...["儿童和青少年都跳过", "儿童/青少年都跳过", "跳过儿童", "跳过", "skip children"]
       .flatMap(source => positions(source, "children")),
     // Neither a familiar source with a wrong translation nor a single
@@ -786,7 +810,15 @@ print(json.dumps([draft(topic, *(row(*pair) for pair in pairs))
     await page.click("#generate");
     await page.locator("#suggestions .uncertain").waitFor();
     assert.equal(await editor.inputValue(), "");
-    if (!term) {
+    if (Array.isArray(term)) {
+      assert.equal(await boxes.count(), term.length, topic);
+      assert.equal(await page.locator("#suggestions input:checked").count(), 0);
+      for (const box of await boxes.all()) await box.check();
+      await apply.click();
+      const expected = term.map(word => '"' + word + '"[tiab]').join(" AND ");
+      assert.equal(await editor.inputValue(), expected);
+      assert.equal(await page.innerText("#query-preview"), expected);
+    } else if (!term) {
       assert.equal(await boxes.count(), 0, topic);
       assert.equal(await apply.count(), 0);
       await editor.fill("手改");

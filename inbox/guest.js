@@ -86,7 +86,9 @@ function resetSearch() {
   editor.hidden = true;
   searchForm.reset();
   if (live) clearDraft();
-  for (const id of ["#round", "#collection", "#search-state"]) find(id).replaceChildren();
+  find("#round").replaceChildren();
+  find("#collection").replaceChildren(...(live ? [find("#round")] : []));
+  find("#search-state").replaceChildren();
   listTopics();
 }
 
@@ -154,13 +156,26 @@ find("#save-topic").onclick = () => {
     displaySearch("保存" + problem);
     return;
   }
-  current.saved = current.input;
-  current.savedVersion = versionForInput();
-  persistSearch();
+  saveCurrent();
   displaySearch();
 };
 
+function saveCurrent() {
+  const {saved, savedVersion, last, version} = current;
+  current.saved = current.input;
+  current.savedVersion = versionForInput();
+  persistSearch();
+  if (live && !persistent) {
+    // A failed write must not enroll a draft in a later, unrelated save.
+    Object.assign(current, {saved, savedVersion, last, version});
+    listTopics();
+    return false;
+  }
+  return true;
+}
+
 searchForm.oninput = event => {
+  if (!fields.some(key => event.target.id === "topic-" + key)) return;
   if (live) editDraft(event.target);
   current.input = readInput();
   if (live && !current.saved) listTopics();
@@ -168,22 +183,33 @@ searchForm.oninput = event => {
 };
 
 searchForm.onsubmit = event => event.preventDefault();
-if (live) searchForm.querySelector(".primary").onclick = executeSearch;
-else searchForm.onsubmit = executeSearch;
+if (live) {
+  searchForm.querySelector(".primary").onclick = executeSearch;
+  find("#save-search").onclick = event => executeSearch(event, true);
+} else searchForm.onsubmit = executeSearch;
 
-async function executeSearch(event) {
+async function executeSearch(event, save = false) {
   event.preventDefault();
   const topic = current;
   // A fast response can finish between clicks of the same double-click.
   if (live && (event.detail > 1 || pending.has(topic))) return;
+  const preview = current.input;
   current.input = readInput();
   const problem = validation(current.input);
+  if (live && !problem && !same(preview, current.input)) {
+    displaySearch("条件有变，请核对预览后重新确认", false);
+    return;
+  }
   if (live && problem) {
     displaySearch(problem, false);
     find("#search-state").focus();
     return;
   }
   if (live && !confirmDraft()) return;
+  if (save && !saveCurrent()) {
+    displaySearch("保存失败，未发送检索请求", false);
+    return;
+  }
   const batch = {...current.input, topic_id: current.id, version: versionForInput(),
     batch_id: current.id + "-" + (current.batches.length + 1), source, date_basis: "crdt",
     executed_at: new Date().toISOString(), state: "failed", problem};
@@ -248,7 +274,10 @@ function displaySearch(message = "", rebuild = true) {
   const submit = searchForm.querySelector(".primary");
   submit.disabled = busy;
   if (live) {
-    submit.textContent = busy ? "检索中…" : "确认检索 PubMed";
+    const combined = find("#save-search");
+    combined.hidden = same(input, saved);
+    combined.disabled = busy;
+    submit.textContent = busy ? "检索中…" : saved ? "确认检索 PubMed" : "只查一次 · 确认检索 PubMed";
     previewDraft();
   }
   line.dataset.state = message ? "failed" : active?.state || "";
@@ -261,7 +290,7 @@ function displaySearch(message = "", rebuild = true) {
   }
   if (!rebuild) return;
   const collection = find("#collection");
-  collection.replaceChildren();
+  collection.replaceChildren(...(live ? [round] : []));
   if (!batches.length) return;
   const included = batches.filter(usable);
   const papers = collect(included);
@@ -280,7 +309,11 @@ function displaySearch(message = "", rebuild = true) {
       element("p", "仅汇总成功批次。待筛论文数不代表研究数或最终纳入数。"));
   }
   const downloads = exportButtons(papers, batches);
-  collection.append(downloads, paperList(papers), element("h3", "检索记录 · UTC"));
+  if (live) {
+    downloads.setAttribute("aria-label", "下载本课题全部批次");
+    collection.append(downloads, round, element("h3", "全部批次 · 去重题录"));
+  } else collection.append(downloads);
+  collection.append(paperList(papers), element("h3", "检索记录 · UTC"));
   for (const batch of [...batches].reverse()) {
     const record = element("details", "");
     const range = batch.start || batch.end ? batch.start + " 至 " + batch.end : "不限日期";

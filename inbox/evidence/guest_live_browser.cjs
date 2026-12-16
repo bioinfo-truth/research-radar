@@ -28,7 +28,7 @@ const responses = new Map([
 ]);
 
 async function open(browser, width, colorScheme, generations) {
-  const context = await browser.newContext({viewport: {width, height: 800}, colorScheme,
+  const context = await browser.newContext({viewport: {width, height: width === 1440 ? 900 : 800}, colorScheme,
     acceptDownloads: true, serviceWorkers: "block"});
   const page = await context.newPage();
   page.setDefaultTimeout(4000);
@@ -695,10 +695,175 @@ async function checkBoundaries(browser) {
   console.log("query length, summary deadline and cross-tab drafts passed");
 }
 
+async function checkConsent(browser, width) {
+  const {page, requests} = await open(browser, width, "light");
+  const name = page.locator("#topic-name");
+  const draft = page.locator("#topic-query");
+  const apply = page.getByRole("button", {name: /填入部分草稿/});
+  const boxes = page.locator("#suggestions input");
+  const combined = page.locator("#save-search");
+  const topic = "甲乙丙丁戊，排除己";
+  const concepts = [
+    ["甲", "core", ["alpha"]], ["乙", "core", ["beta", "shared"]],
+    ["丙", "core", []], ["丁", "uncertain", ["delta"]],
+    ["戊", "core", ["bad OR syntax"]], ["己", "excluded", ["SHARED"]]
+  ].map(([source, role, terms]) => ({source, role, terms, reason: role}));
+  await page.route("**/api/pubmed/suggest", route => route.fulfill({json: {
+    state: "clarify", concepts, unresolved: ["待核对丁"], candidates: []
+  }}));
+  await page.click("#create-topic");
+  await name.fill(topic);
+  await page.click("#generate");
+  await apply.waitFor();
+  assert.equal(await boxes.count(), 1);
+  await draft.fill("二");
+  await boxes.check();
+  page.removeAllListeners("dialog");
+  page.once("dialog", dialog => dialog.dismiss());
+  await apply.click();
+  assert.equal(await draft.inputValue(), "二");
+  page.once("dialog", dialog => dialog.accept());
+  await apply.click();
+  assert.equal(await draft.inputValue(), '"alpha"[tiab]');
+  await page.click("#undo-query");
+  assert.equal(await draft.inputValue(), "二");
+  await page.click("#create-topic");
+  assert.equal(await boxes.count(), 0);
+  await page.click("#manual");
+  await draft.fill("空");
+  await page.click("#editor .primary");
+  await page.locator("#collection details").waitFor();
+  assert.equal(requests.length, 1);
+  assert.equal(await page.evaluate(() => localStorage.getItem("research-radar-guest-pubmed-v1")), null);
+  requests.length = 0;
+  await page.locator("#saved-topics button").filter({hasText: topic}).click();
+  assert(await apply.isDisabled());
+  await name.fill("新题");
+  assert.equal(await boxes.count(), 0);
+  await name.press("Enter");
+  page.once("dialog", dialog => dialog.dismiss());
+  await combined.click();
+  await draft.fill(" 二 ");
+  await page.fill("#topic-start", "2025-01-01");
+  await combined.click();
+  await page.fill("#topic-end", "2025-01-03");
+  await draft.evaluate(el => { el.value = "空"; });
+  await combined.click();
+  assert.match(await page.innerText("#search-state"), /核对预览/);
+  await draft.fill(" 二 ");
+  await page.evaluate(() => {
+    Object.defineProperty(localStorage, "setItem", {
+      configurable: true, value: () => { throw new Error("quota"); }
+    });
+  });
+  await combined.click();
+  assert.match(await page.innerText("#search-state"), /保存失败.*未发送/);
+  assert.equal(await page.locator("#collection details").count(), 0);
+  assert.deepEqual(requests, []);
+  await page.evaluate(() => { delete localStorage.setItem; });
+  await combined.dblclick({delay: 75});
+  await page.locator("#collection details").first().waitFor();
+  assert.deepEqual(requests, [{query: "二", start: "2025-01-01", end: "2025-01-03"}]);
+  await page.reload();
+  await page.click("#saved-topics button");
+  assert.equal(await page.locator("#collection details").count(), 1);
+  assert.match(await page.innerText("#search-state"), /已保存 v1/);
+  await page.context().close();
+}
+
+// Same synthetic journey on both bundles. Count action clicks separately from text entry.
+async function checkJourney(browser, width, baseline = false) {
+  const {page, requests} = await open(browser, width, width === 360 ? "dark" : "light");
+  const topic = "睡眠与记忆及甲项";
+  const query = '("sleep"[tiab] OR "slumber"[tiab]) AND "memory"[tiab]';
+  const start = "2025-01-01", end = "2025-01-03";
+  const concepts = [
+    {role: "core", source: "睡眠", terms: ["sleep", "slumber"], reason: "核心"},
+    {role: "core", source: "记忆", terms: ["memory"], reason: "核心"},
+    {role: "uncertain", source: "甲项", terms: ["alpha"], reason: "歧义"}
+  ];
+  let generations = 0;
+  await page.route("**/api/pubmed/suggest", route => {
+    generations++;
+    return route.fulfill({json: {state: "clarify", concepts, candidates: [], unresolved: ["请确认甲项"]}});
+  });
+  responses.set(query, result(Array.from({length: 20}, (_, i) =>
+    ({...records[1], pmid: String(900112000 + i), title: "样例 " + i}))));
+  await page.click("#create-topic");
+  await page.fill("#topic-name", topic);
+  await page.click("#generate");
+  await page.getByText(/请确认甲项/).waitFor();
+  const draft = page.locator("#topic-query");
+  assert.equal(await draft.inputValue(), "");
+  if (baseline) {
+    await draft.fill(query);
+  } else {
+    const boxes = page.locator("#suggestions input");
+    assert.equal(await boxes.count(), 2);
+    const apply = page.getByRole("button", {name: /填入部分草稿/});
+    assert(await apply.isDisabled());
+    await boxes.first().check();
+    await boxes.last().check();
+    assert.equal(await draft.inputValue(), "");
+    await apply.click();
+    assert.equal(await draft.inputValue(), query);
+    assert.match(await page.innerText("#query-count"), /部分草稿/);
+    assert.equal(await page.inputValue("#topic-name"), topic);
+    assert(await page.getByText(/请确认甲项/).isVisible());
+  }
+  await page.fill("#topic-start", start);
+  await page.fill("#topic-end", end);
+  assert.equal(await page.innerText("#query-preview"), query);
+  if (baseline) await page.click("#save-topic");
+  assert.equal(requests.length, 0);
+  await page.click(baseline ? "#editor .primary" : "#save-search");
+  const history = page.locator("#collection details");
+  await history.first().waitFor();
+  assert.deepEqual(requests, [{query, start, end}]);
+  await page.click("#editor .primary");
+  await history.nth(1).waitFor();
+  assert.equal(generations, 1);
+  assert.deepEqual(requests, [{query, start, end}, {query, start, end}]);
+  assert.match(await page.innerText("#collection"), /实取 40 条 · 唯一待筛 20 篇/);
+  const all = page.locator("#collection > .exports");
+  const preceding = await all.evaluate(el => [...document.querySelectorAll("#editor li")]
+    .filter(row => row.getBoundingClientRect().top < el.getBoundingClientRect().top).length);
+  assert.equal(preceding, baseline ? 20 : 0);
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  const log = await csv(all, "检索记录");
+  const papers = await csv(all, "待筛题录");
+  assert.equal(log.length, 2);
+  assert.equal(papers.length, 20);
+  assert.notEqual(log[0].batch_id, log[1].batch_id);
+  for (const paper of papers) assert.equal(paper.batch_ids, log.map(row => row.batch_id).join("|"));
+  for (const [index, row] of log.entries()) {
+    assert.deepEqual([row.version, row.query, row.start, row.end, row.date_basis], ["1", query, start, end, "crdt"]);
+    const batch = history.nth(1 - index);
+    await batch.locator("summary").click();
+    assert.deepEqual(await csv(batch, "检索记录"), [row]);
+    assert.deepEqual(await csv(batch, "待筛题录"), papers.map(p => ({...p, batch_ids: row.batch_id})));
+  }
+  await page.reload();
+  await page.click("#saved-topics button");
+  assert.equal(await draft.inputValue(), query);
+  assert.match(await page.innerText("#search-state"), /已保存 v1/);
+  assert.deepEqual(await csv(all, "检索记录"), log);
+  assert.equal(requests.length, 2);
+  console.log({width, baseline, generations, searches: requests.length, preceding});
+  await page.context().close();
+}
+
 (async () => {
   const browser = await chromium.launch();
   try {
     console.log("Chromium", browser.version());
+    if (!integrated) {
+      const baseline = process.argv[3] === "--baseline";
+      for (const width of [1440, 360]) await checkJourney(browser, width, baseline);
+      assert.deepEqual(errors, []);
+      if (baseline) return;
+      for (const width of [1440, 360]) await checkConsent(browser, width);
+    }
     if (integrated && process.argv[4] === "--inference") {
       await checkTermScope(browser);
       await checkInference(browser, 1280, "light");

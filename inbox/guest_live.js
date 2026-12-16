@@ -10,7 +10,9 @@ let persistent = true;
 
 function store(next) {
   try {
-    localStorage.setItem(storageKey, JSON.stringify(next));
+    const serialized = JSON.stringify(next);
+    localStorage.setItem(storageKey, serialized);
+    if (localStorage.getItem(storageKey) !== serialized) throw new Error("save failed");
     persistent = true;
     find("#storage").textContent = "";
   } catch {
@@ -162,7 +164,7 @@ function liveOutcome(batch) {
     truncated: "已截断，请缩小检索范围或分段检索",
     partial: "部分完成，题录未取全，请缩小范围重试"
   };
-  return note[batch.state] + " · 命中 " + (batch.hit_count ?? "未知") +
+  return note[batch.state] + " · 上限 " + batch.limit + " 条 · 命中 " + (batch.hit_count ?? "未知") +
     " · 实取 " + batch.fetched_count + " 条 · 待筛 " + batch.unique_count + " 篇";
 }
 
@@ -233,6 +235,10 @@ function showDraft() {
 function editDraft(target) {
   const view = draftViews.get(current);
   if (target.id === "topic-name") {
+    if (view.topic !== undefined && view.topic !== target.value.trim()) {
+      view.result = undefined;
+      find("#suggestions").replaceChildren();
+    }
     stopGeneration(generation ? "课题已变更，已取消生成。" : "");
   }
   view.name = find("#topic-name").value;
@@ -255,7 +261,7 @@ function previewDraft() {
   const length = [...query].length;
   const count = find("#query-count");
   count.classList.toggle("over", length > 300);
-  count.textContent = length + " / 300 字" + (length > 300 ? " · 超限，请缩短" : "");
+  count.textContent = (view.partial ? "部分草稿 · 请核对遗漏和待确认项 · " : "") + length + " / 300 字" + (length > 300 ? " · 超限，请缩短" : "");
   find("#query-preview").textContent = query || "尚未填写检索式";
   find("#undo-query").hidden = !view.undo;
   const outdated = view.topic !== undefined && view.topic !== view.name.trim();
@@ -273,14 +279,61 @@ function confirmDraft() {
 function replaceQuery(view, query) {
   if (view.query && view.query !== query) {
     if (!confirm("替换当前检索式？可撤销本次替换。")) return false;
-    view.undo = {query: view.query, basis: view.basis};
+    view.undo = {query: view.query, basis: view.basis, partial: view.partial};
   }
   view.error = "";
+  view.partial = false;
   view.query = query;
   view.basis = view.name.trim();
   view.edited = false;
   find("#topic-query").value = query;
   return true;
+}
+
+function partialChoices(view) {
+  const {concepts, unresolved, state} = view.result;
+  if (state !== "clarify" || unresolved.some(note => note.includes("否定范围不明确"))) return [];
+  // Keep whole groups or omit them. Never salvage a synonym from a conflicting group.
+  const key = word => word.trim().toLowerCase().replace(/\s+/g, " ");
+  const blocked = new Set(concepts.filter(c => c.role !== "core")
+    .flatMap(c => [c.source, ...c.terms]).map(key));
+  return concepts.filter(({source, terms, role}) => role === "core" && view.topic.includes(source) &&
+    !/^[A-Z]{2,8}$/.test(source) && terms.length &&
+    ![source, ...terms].some(word => blocked.has(key(word))) &&
+    terms.every(term => /^[A-Za-z0-9][A-Za-z0-9 /'-]{0,79}$/.test(term) &&
+      /[A-Za-z]/.test(term) && !/\b(and|or|not)\b/i.test(term)));
+}
+
+function partialEditor(panel, view, choices) {
+  const apply = action("用所选词组填入部分草稿", () => {
+    if (draftViews.get(current) !== view || view.topic !== view.name.trim() || !apply.isConnected) return;
+    const selected = choices.filter((_, index) => boxes[index].checked);
+    if (!selected.length) return;
+    const query = selected.map(({terms}) => {
+      const parts = terms.map(term => '"' + term + '"[tiab]');
+      return parts.length === 1 ? parts[0] : "(" + parts.join(" OR ") + ")";
+    }).join(" AND ");
+    if (!replaceQuery(view, query)) return;
+    view.partial = true;
+    current.input = readInput();
+    displaySearch("", false);
+    find("#topic-query").focus();
+  });
+  apply.type = "button";
+  apply.disabled = true;
+  panel.append(element("h3", "在本机补稿 · 原题：" + view.topic),
+    element("p", "仅加入勾选的核心组，在题名或摘要中匹配。组内用 OR，组间用 AND。部分草稿可能遗漏条件，请对照上方待确认项再编辑。"));
+  const boxes = choices.map(({source, terms}) => {
+    const label = element("label", "");
+    label.className = "check";
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.onchange = () => { apply.disabled = !boxes.some(item => item.checked); };
+    label.append(box, source + " · " + terms.join(" OR "));
+    panel.append(label);
+    return box;
+  });
+  panel.append(apply);
 }
 
 function renderSuggestions(view) {
@@ -313,6 +366,8 @@ function renderSuggestions(view) {
     warning.className = "uncertain";
     panel.append(warning);
   }
+  const choices = partialChoices(view);
+  if (choices.length) partialEditor(panel, view, choices);
   const labels = {recommended: "推荐", broader: "拓宽", narrower: "收窄"};
   for (const {kind, query, reason} of candidates) {
     const card = element("article", "");

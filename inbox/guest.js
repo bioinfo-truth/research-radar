@@ -166,7 +166,7 @@ find("#save-topic").onclick = async () => {
     // A draft awaiting its first save must not dispatch as a one-off.
     saving.add(topic);
     displaySearch("", false);
-    const ok = await commitTopic(() => storeTopic(topic, changes));
+    const ok = await commitTopic(latest => storeTopic(latest, topic, changes));
     saving.delete(topic);
     if (current === topic) displaySearch(ok ? "" : "保存失败，请检查本机记录");
     return;

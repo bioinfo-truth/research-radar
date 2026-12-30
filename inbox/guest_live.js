@@ -22,8 +22,7 @@ function store(next) {
   }
 }
 
-function readHistory() {
-  const raw = localStorage.getItem(storageKey);
+function readHistory(raw = localStorage.getItem(storageKey)) {
   if (raw === null) return {searches: []};
   const saved = JSON.parse(raw);
   if (!Array.isArray(saved?.searches)) throw new Error("invalid history");
@@ -42,10 +41,120 @@ function load() {
 
 let state = load();
 
-// Serialize read/merge/write across tabs. HTTP-only legacy browsers can
-// still use the public search without Web Locks or personal sync.
-function withStorageLock(write) {
-  return navigator.locks ? navigator.locks.request(storageKey, write) : write();
+// Web Locks serialize writers, but another renderer's localStorage cache
+// can lag behind lock handoff. Keep ONLY a commit token in IndexedDB.
+// undefined = legacy history, null = cleared, otherwise a unique revision.
+function openHistoryClock() {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(storageKey, 1);
+    let expired = false;
+    function fail() {
+      expired = true;
+      clearTimeout(timer);
+      reject(new Error("clock unavailable"));
+    }
+    const timer = setTimeout(fail, 5000);
+    request.onupgradeneeded = () => request.result.createObjectStore("clock");
+    request.onerror = request.onblocked = fail;
+    request.onsuccess = () => {
+      clearTimeout(timer);
+      if (expired) request.result.close();
+      else resolve(request.result);
+    };
+  });
+}
+
+function clockTransaction(db, mode, value) {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction("clock", mode);
+    const clock = tx.objectStore("clock");
+    const read = mode === "readonly" ? clock.get("revision") : null;
+    // Keep the lock until the transaction really finishes, even on timeout.
+    const timer = setTimeout(() => {
+      try { tx.abort(); } catch { /* already committing */ }
+    }, 5000);
+    tx.onabort = () => {
+      clearTimeout(timer);
+      reject(new Error("clock aborted"));
+    };
+    tx.oncomplete = () => {
+      clearTimeout(timer);
+      resolve(read?.result);
+    };
+    if (!read) clock.put(value, "revision");
+  });
+}
+
+function matchesRevision(raw, revision) {
+  if (revision === null) return raw === null;
+  return JSON.parse(raw)?.revision === revision;
+}
+
+// Notifications only wake a reader. Neither the event payload nor elapsed
+// time proves freshness. The deadline can only reject, never permit a write.
+function synchronizedRaw(revision) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => finish(null, new Error("stale history")), 3000);
+    function finish(raw, error) {
+      clearTimeout(timer);
+      window.removeEventListener("storage", check);
+      if (error) reject(error);
+      else resolve(raw);
+    }
+    function check() {
+      try {
+        const raw = localStorage.getItem(storageKey);
+        if (matchesRevision(raw, revision)) finish(raw);
+      } catch (error) {
+        finish(null, error);
+      }
+    }
+    window.addEventListener("storage", check);
+    check();
+  });
+}
+
+function withStorageLock(write, mode = "write") {
+  const clear = mode === "clear";
+  // HTTP-only legacy browsers still support ordinary searches.
+  if (!navigator.locks) return write(clear ? null : readHistory());
+  return navigator.locks.request(storageKey, async () => {
+    const db = await openHistoryClock();
+    try {
+      const previous = await clockTransaction(db, "readonly");
+      // Explicit reset also works after an interrupted write left the
+      // two stores out of sync. It never merges or sends cached data.
+      const raw = clear ? localStorage.getItem(storageKey) : await synchronizedRaw(previous);
+      const latest = clear ? null : readHistory(raw);
+      if (mode === "read") return localStorage.getItem(storageKey) === raw && write(latest);
+      const next = clear ? null : crypto.getRandomValues(new Uint32Array(4)).join("-");
+      if (latest) latest.revision = next;
+
+      // Fence stale readers BEFORE publishing to localStorage. No await
+      // between the final snapshot check, write/readback and fetch start.
+      await clockTransaction(db, "readwrite", next);
+      let attempted = false, committed = false;
+      try {
+        if (!clear && localStorage.getItem(storageKey) !== raw) return false;
+        attempted = true;
+        // removeItem can be a no-op in a stale empty renderer. Force
+        // a change first if a previous writer published a nonempty token.
+        if (clear && previous != null && localStorage.getItem(storageKey) === null) {
+          localStorage.setItem(storageKey, JSON.stringify({searches: []}));
+        }
+        committed = write(latest);
+        return committed;
+      } finally {
+        // Quota failure, cancelled confirmation or invalidated draft.
+        // Never certify a changed snapshot on an ambiguous failure.
+        if (!committed && (!attempted || localStorage.getItem(storageKey) === raw)) {
+          await clockTransaction(db, "readwrite", previous);
+        }
+      }
+    } finally {
+      db.close();
+    }
+  });
 }
 
 function needsRecovery(batch) {
@@ -66,9 +175,8 @@ function mergeBatches(saved, local) {
 
 // Called under the storage lock. Stage saves and reservations together so
 // failed writes cannot enroll a draft or leave a phantom batch in memory.
-function storeTopic(topic, changes, reservation) {
+function storeTopic(latest, topic, changes, reservation) {
   if (drafts.get(topic.id) !== topic) return false;
-  const latest = readHistory();
   const saved = latest.searches.find(t => t.id === topic.id);
   if (!saved && (topic.saved || !changes)) return false;
   const batches = mergeBatches(saved?.batches || [], topic.batches);
@@ -89,10 +197,10 @@ function storeTopic(topic, changes, reservation) {
 }
 
 let resetEpoch = 0;
-async function commitTopic(write) {
+async function commitTopic(write, mode) {
   const epoch = resetEpoch;
   try {
-    return await withStorageLock(() => epoch === resetEpoch && write());
+    return await withStorageLock(latest => epoch === resetEpoch && write(latest), mode);
   } catch {
     find("#storage").textContent = "无法锁定或读取本机记录，请检查浏览器存储权限。";
     return false;
@@ -102,11 +210,11 @@ async function commitTopic(write) {
 function recordBatch(topic, batch) {
   // Both confirmation and read-only recovery update the same batch ID.
   // Only explicitly saved topics participate in cross-tab storage.
-  function update() {
+  function update(latest) {
     if (drafts.get(topic.id) !== topic) return;
     topic.batches = mergeBatches(topic.batches, [batch]);
-    if (topic.saved) storeTopic(topic);
-    else listTopics();
+    if (topic.saved) return storeTopic(latest, topic);
+    listTopics();
   }
   return topic.saved ? commitTopic(update) : update();
 }
@@ -123,7 +231,11 @@ find("#reset").onclick = async () => {
   try {
     // Invalidate queued callbacks immediately, before waiting for other tabs.
     resetEpoch++;
-    await withStorageLock(() => localStorage.removeItem(storageKey));
+    const removed = await withStorageLock(() => {
+      localStorage.removeItem(storageKey);
+      return localStorage.getItem(storageKey) === null;
+    }, "clear");
+    if (!removed) throw new Error("reset failed");
   } catch {
     find("#storage").textContent = "无法清除本机记录，请检查浏览器存储权限。";
     return;
@@ -231,16 +343,22 @@ async function searchLive(topic, batch, save) {
   displaySearch("", false);
   // Reserve the ID only for saved topics. A reload can then recover a
   // response that the server accepted but the browser never received.
-  if (!save && !(plan && topic.saved)) return sendSearch(topic, batch, plan, controller);
+  if (!save && (!topic.saved || (!plan && !navigator.locks))) {
+    return sendSearch(topic, batch, plan, controller);
+  }
 
   const changes = save ? {saved: topic.input, savedVersion: batch.version, last: topic.last} : null;
   let sent;
-  await commitTopic(() => {
-    if (plan && (destination !== plan || onlySearch.checked)) return;
-    if (!storeTopic(topic, changes, plan ? unconfirmed(batch) : null)) return;
+  const readOnly = !changes && !plan;
+  await commitTopic(latest => {
+    if (plan && (!navigator.locks || destination !== plan || onlySearch.checked)) return;
+    if (readOnly) {
+      if (drafts.get(topic.id) !== topic || !latest.searches.some(t => t.id === topic.id)) return;
+    } else if (!storeTopic(latest, topic, changes, plan ? unconfirmed(batch) : null)) return;
     // Start fetch before releasing the lock, but never hold it for the response.
     sent = sendSearch(topic, batch, plan, controller);
-  });
+    return true;
+  }, readOnly ? "read" : "write");
   if (sent) return sent;
   pending.delete(topic);
   if (current === topic) displaySearch("保存失败或批次未确认，未发送检索请求，请检查本机记录和同步目标");

@@ -20,7 +20,7 @@ function node(id = "") {
     value: "", children: [], append(...xs) { this.children.push(...xs); },
     replaceChildren(...xs) { this.children = xs; }, focus() {}, setAttribute() {}, reset() {}};
 }
-function origin(locks = true) {
+function origin(locks = true, split = false) {
   let raw = JSON.stringify({searches: [{id: "T", saved: input, last: input, version: 1,
     savedVersion: 1, batches: [old]}]});
   let exclusive = Promise.resolve(), owner, serial = 0;
@@ -30,33 +30,109 @@ function origin(locks = true) {
     clear() { raw = null; log("external clear"); },
     hold() { exclusive = new Promise(resolve => { env.release = resolve; }); }};
   const ids = () => env.rows().map(b => [b.batch_id, b.request_id, b.state, b.reason].join("/")).join(",");
+  // A transaction becomes visible to the next holder only on completion.
+  let revision, initialized = false;
+  const indexedDB = {
+    open() {
+      const request = {};
+      Promise.resolve().then(() => {
+        if (env.openFail) return request.onerror();
+        request.result = {
+          createObjectStore(store) {
+            if (store !== "clock") throw Error("wrong store");
+            initialized = true;
+          },
+          close() {},
+          transaction(store, mode) {
+            if (!initialized || store !== "clock") throw Error("no store");
+            const tx = {objectStore: () => ({
+              get() {
+                const read = {result: revision};
+                Promise.resolve().then(() => {
+                  log(owner, "marker read", String(revision));
+                  tx.oncomplete();
+                });
+                return read;
+              },
+              put(value) {
+                Promise.resolve().then(() => {
+                  if (env.abort || mode !== "readwrite") return tx.onabort();
+                  revision = value;
+                  log(owner, "marker commit", String(value));
+                  tx.oncomplete();
+                });
+              }
+            })};
+            return tx;
+          }
+        };
+        if (!initialized) request.onupgradeneeded();
+        request.onsuccess();
+      });
+      return request;
+    }
+  };
+  const pages = new Map(), timers = new Set();
+  env.expire = () => {
+    for (const timer of [...timers]) if (timer.ms < 60000) timer.fn();
+  };
+  env.snapshot = label => log(label, JSON.stringify({posts: env.requests.length, raw,
+    views: [...pages].map(([name, page]) => [name, page.raw, page.events.length])}));
+  function publish(name, value) {
+    raw = value;
+    if (!split) return;
+    for (const [id, page] of pages) {
+      if (name === id) page.raw = value;
+      else page.events.push(value);
+    }
+  }
+  env.deliver = name => {
+    const page = pages.get(name);
+    page.raw = raw;
+    for (const newValue of page.events.splice(0)) {
+      log(name, "deliver storage", String(newValue));
+      for (const listener of [...page.listeners]) listener({key, newValue, storageArea:page.storage});
+    }
+  };
   env.page = (name, draft = false) => {
     const nodes = {}, select = s => s === "input:invalid" ? null : nodes[s] ||= node(s.slice(1));
     select("#guest-search").querySelector = select;
     select("form").querySelector = select;
+    const page = {raw, events: [], listeners: new Set()};
+    pages.set(name, page);
     const api = {
+      indexedDB,
       draft, fixture: {...input},
       document: {querySelector: select, querySelectorAll: () => [], createElement: node,
         documentElement: {dataset: {}}},
-      window: {addEventListener() {}}, confirm: () => true,
+      window: {
+        addEventListener(type, listener) { if (type === "storage") page.listeners.add(listener); },
+        removeEventListener(type, listener) { page.listeners.delete(listener); }
+      }, confirm: () => true,
       crypto: {getRandomValues: a => a.fill(++serial), randomUUID: () => "req" + ++serial},
       AbortController: class { signal = {}; abort() { this.signal.aborted = true; } },
-      AbortSignal: {timeout() {}}, setTimeout() {}, clearTimeout() {},
+      AbortSignal: {timeout() {}}, setTimeout(fn, ms) {
+        const timer = {fn, ms};
+        timers.add(timer);
+        return timer;
+      },
+      clearTimeout(timer) { timers.delete(timer); },
       navigator: !locks ? {} : {locks: {request(k, fn) {
         if (k !== key || env.deny) return Promise.reject(Error("denied"));
         log(name, "queue", k);
-        const next = exclusive.then(() => {
+        const next = exclusive.then(async () => {
           owner = name;
           log(name, "enter");
-          try { return fn(); } finally { owner = null; log(name, "leave"); }
+          try { return await fn(); } finally { owner = null; log(name, "leave"); }
         });
         exclusive = next.catch(() => {});
         return next;
       }}},
-      localStorage: {
+      localStorage: page.storage = {
         getItem(k) {
           if (k !== key || env.readFail) throw Error("read");
-          const snapshot = raw;
+          const snapshot = split ? page.raw : raw;
+          if (split) log(name, "local", String(snapshot));
           log(name, "read", ids());
           // Pause A after capturing its snapshot. B can write now only without a lock.
           if (env.interrupt) {
@@ -70,10 +146,14 @@ function origin(locks = true) {
           if (k !== key || env.fail) throw Error("quota");
           if (locks && owner !== name) env.unlocked++;
           env.writes++;
-          if (!env.drop) raw = value;
+          if (!env.drop) publish(name, value);
           log(name, env.drop ? "dropped" : "write", ids());
         },
-        removeItem() { raw = null; log(name, "remove"); }
+        removeItem() {
+          if (locks && owner !== name) env.unlocked++;
+          if (!split || page.raw !== null) publish(name, null);
+          log(name, "remove");
+        }
       },
       fetch(path, options) {
         const body = JSON.parse(options.body), id = body.request_id;
@@ -99,6 +179,8 @@ function origin(locks = true) {
       destination = {preview_id:"preview"};
       const event = {detail:1, preventDefault() {}};
       return {
+        empty: () => drafts.size === 0 && current === null,
+        create() { find("#create-topic").onclick(); this.edit(); },
         edit() {
           find("#topic-query").value = "beta";
           searchForm.oninput({target:find("#topic-query")});
@@ -233,6 +315,113 @@ async function run(label, test) {
     check(e.requests.length === 1 && e.requests[0].path === "/api/pubmed/search" &&
       e.rows().length === 2 && e.rows()[1].state === "complete" && a.idle(), "ordinary without locks");
     check(e.topic().saved.query === "beta" && e.writes === 2, "save and writeback");
+  });
+  log("original", assertions, "failures", failures);
+  for (const sync of [true, false]) await run("C1 stale after cross reset sync=" + sync, async () => {
+    const e = origin(true, true), a = e.page("A"), b = e.page("B");
+    e.hold();
+    b.reset(); a.submit(false, sync);
+    e.snapshot("held");
+    e.release(); await drain();
+    e.snapshot("after handoff before notification");
+    check(!e.requests.length && !e.writes && !e.topic(), "no stale dispatch or revival");
+    e.deliver("A"); await drain(); e.deliver("B");
+    e.snapshot("after notification");
+    check(!e.requests.length && !e.topic() && a.empty() && b.empty() && a.idle() && b.idle(),
+      "both pages clear and idle");
+    a.create(); await a.save(); e.deliver("B");
+    b.create(); await b.save(); e.deliver("A");
+    e.snapshot("reuse");
+    check(e.writes === 2 && e.topic()?.saved.query === "beta", "both pages save after reset");
+  });
+  await run("C1 response after clear", async () => {
+    const e = origin(true, true), a = e.page("A"), b = e.page("B");
+    a.submit(); await drain();
+    e.deliver("B"); await b.reset();
+    e.requests[0].reply(); await drain();
+    e.snapshot("late reply before event");
+    e.deliver("A"); await drain();
+    check(e.requests.length === 1 && e.writes === 1 && !e.topic() && a.idle() && a.empty(),
+      "late success cannot restore cleared data");
+  });
+  for (const save of [false, true]) await run("C3 delayed save=" + save, async () => {
+    const e = origin(true, true), a = e.page("A"), b = e.page("B");
+    a.edit(); e.hold(); a.submit(save); b.submit(); e.release(); await drain();
+    e.snapshot("B stale on entry");
+    check(e.requests.length === 1 && e.requests[0].name === "A" && e.writes === 1,
+      "stale second page cannot publish over first reservation");
+    e.deliver("B"); await drain();
+    e.snapshot("reservations");
+    const r = e.requests;
+    const paired = rows => rows.length === 3 && JSON.stringify(rows[0]) === JSON.stringify(old) &&
+      r.length === 2 && new Set(r.map(x => x.id)).size === 2 &&
+      new Set(r.map(x => x.batch)).size === 2 && r.every((x, i) =>
+        x.name === ["A", "B"][i] && rows[i+1].batch_id === x.batch &&
+        rows[i+1].request_id === x.id && rows[i+1].query === ["beta", "alpha"][i]);
+    check(paired(e.rows()) && e.rows().slice(1).every(x => x.awaitingResponse) &&
+      e.topic().saved.query === (save ? "beta" : "alpha"), "both reservations and history retained");
+    r[1].reply(); await drain(); r[0].reply(); await drain();
+    e.snapshot("A stale on reverse writeback");
+    check(e.rows().length === 3 && e.rows()[1].awaitingResponse && e.rows()[2].reason === r[1].id,
+      "delayed first page cannot overwrite completed second batch");
+    e.deliver("A"); await drain(); e.deliver("B");
+    e.snapshot("reverse complete");
+    const rows = e.page("reload").rows();
+    check(paired(rows) && rows.slice(1).every(x => x.state === "complete" && x.reason === x.request_id)
+      && !e.unlocked && a.idle() && b.idle(), "reload after reverse writes preserves pairs");
+  });
+  for (const fault of ["openFail", "abort"]) await run("C3 " + fault, async () => {
+    const e = origin(true, true), a = e.page("A");
+    e[fault] = true;
+    a.submit(); await drain(); e.snapshot(fault);
+    check(!e.requests.length && !e.writes && a.idle() && a.message().includes("未发送"),
+      "marker failure rejects dispatch and releases busy");
+  });
+  await run("C3 stale timeout", async () => {
+    const e = origin(true, true), a = e.page("A"), b = e.page("B");
+    b.edit(); await b.save(); a.submit(); await drain();
+    e.snapshot("notification withheld");
+    e.expire(); await drain();
+    check(!e.requests.length && a.idle() && a.message().includes("未发送") &&
+      e.topic().saved.query === "beta", "timeout cannot authorize a stale write");
+    e.deliver("A"); a.submit(); await drain();
+    check(e.requests.length === 1 && e.requests[0].batch && e.topic().saved.query === "beta",
+      "fresh confirmation after timeout");
+  });
+  await run("C3 rollback", async () => {
+    const e = origin(true, true), a = e.page("A"), b = e.page("B");
+    e.fail = true; a.submit(); await drain();
+    e.fail = false; b.submit(); await drain();
+    check(a.idle() && e.requests.length === 1 && e.requests[0].name === "B" &&
+      e.rows().length === 2, "quota rollback allows next holder");
+  });
+  await run("C3 delayed status recovery", async () => {
+    const e = origin(true, true), a = e.page("A"), b = e.page("B");
+    a.edit(); a.submit(true); b.submit(); await drain();
+    e.deliver("B"); await drain();
+    const reload = e.page("reload");
+    for (const row of reload.rows().slice(1).reverse()) await reload.recover(row);
+    e.snapshot("recovered by reload");
+    for (const request of e.requests.slice().reverse()) {
+      request.reply(false); await drain();
+      e.deliver(request.name); await drain();
+    }
+    e.snapshot("after late failures");
+    check(e.requests.length === 2 && e.statuses.length === 2 && e.rows().length === 3 &&
+      e.requests.every((x, i) => e.statuses[1-i].request_id === x.id &&
+        e.statuses[1-i].recover && e.rows().some(y => y.request_id === x.id &&
+          y.batch_id === x.batch && y.reason === x.id && y.state === "complete")) &&
+      a.idle() && b.idle(), "reload reverse status and stale lost replies retain both");
+  });
+  await run("C1 stale empty reset", async () => {
+    const e = origin(true, true), a = e.page("A"), b = e.page("B");
+    await a.reset(); e.deliver("B");
+    a.create(); await a.save();
+    e.snapshot("B still sees empty");
+    await b.reset(); e.deliver("A");
+    e.snapshot("clear newer save");
+    check(!e.unlocked && !e.topic() && a.empty() && b.empty() && !e.requests.length,
+      "empty local cache cannot skip clearing newer save");
   });
   log("assertions", assertions, "failures", failures);
   finished = true;

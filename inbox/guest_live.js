@@ -6,6 +6,7 @@ const source = "PubMed";
 const storageKey = "research-radar-guest-pubmed-v1";
 const find = selector => document.querySelector(selector);
 const pending = new Map();
+const saving = new WeakSet();
 let persistent = true;
 
 function store(next) {
@@ -21,10 +22,17 @@ function store(next) {
   }
 }
 
+function readHistory() {
+  const raw = localStorage.getItem(storageKey);
+  if (raw === null) return {searches: []};
+  const saved = JSON.parse(raw);
+  if (!Array.isArray(saved?.searches)) throw new Error("invalid history");
+  return saved;
+}
+
 function load() {
   try {
-    const saved = JSON.parse(localStorage.getItem(storageKey));
-    if (Array.isArray(saved?.searches)) return saved;
+    return readHistory();
   } catch {
     persistent = false;
     find("#storage").textContent = "无法读取本机记录。";
@@ -56,23 +64,39 @@ function mergeBatches(saved, local) {
   return [...merged.values()];
 }
 
-function storeTopic(topic, appendOnly) {
-  // Re-read even on explicit save. A storage event may still be queued.
-  const latest = load();
+// Called under the storage lock. Stage saves and reservations together so
+// failed writes cannot enroll a draft or leave a phantom batch in memory.
+function storeTopic(topic, changes, reservation) {
+  if (drafts.get(topic.id) !== topic) return false;
+  const latest = readHistory();
   const saved = latest.searches.find(t => t.id === topic.id);
-  if (appendOnly && !saved) return; // Another tab cleared the browser history.
-  const {input, ...record} = topic;
-  if (saved) {
-    topic.batches = mergeBatches(saved.batches, topic.batches);
-    if (!appendOnly) Object.assign(saved, record);
-    saved.batches = topic.batches;
-    saved.version = Math.max(saved.version, topic.version);
-  } else {
-    latest.searches.push(record);
+  if (!saved && (topic.saved || !changes)) return false;
+  const batches = mergeBatches(saved?.batches || [], topic.batches);
+  if (reservation) {
+    if (batches.some(b => b.batch_id === reservation.batch_id ||
+        b.request_id === reservation.request_id)) return false;
+    batches.push(reservation);
   }
+  const version = Math.max(saved?.version || 0, topic.version);
+  if (saved) Object.assign(saved, changes, {batches, version});
+  else latest.searches.push({id: topic.id, last: topic.last, ...changes, batches, version});
   store(latest);
-  if (persistent) state = latest;
+  if (!persistent) return false;
+  state = latest;
+  Object.assign(topic, changes, {batches, version});
   listTopics();
+  return true;
+}
+
+let resetEpoch = 0;
+async function commitTopic(write) {
+  const epoch = resetEpoch;
+  try {
+    return await withStorageLock(() => epoch === resetEpoch && write());
+  } catch {
+    find("#storage").textContent = "无法锁定或读取本机记录，请检查浏览器存储权限。";
+    return false;
+  }
 }
 
 function recordBatch(topic, batch) {
@@ -81,10 +105,10 @@ function recordBatch(topic, batch) {
   function update() {
     if (drafts.get(topic.id) !== topic) return;
     topic.batches = mergeBatches(topic.batches, [batch]);
-    if (topic.saved) storeTopic(topic, true);
+    if (topic.saved) storeTopic(topic);
     else listTopics();
   }
-  return topic.saved ? withStorageLock(update) : update();
+  return topic.saved ? commitTopic(update) : update();
 }
 
 function refreshLive() {
@@ -94,10 +118,12 @@ function refreshLive() {
   resetSearch();
 }
 
-find("#reset").onclick = () => {
+find("#reset").onclick = async () => {
   if (!confirm("清除当前浏览器的全部 PubMed 实查课题、草稿和检索记录？")) return;
   try {
-    localStorage.removeItem(storageKey);
+    // Invalidate queued callbacks immediately, before waiting for other tabs.
+    resetEpoch++;
+    await withStorageLock(() => localStorage.removeItem(storageKey));
   } catch {
     find("#storage").textContent = "无法清除本机记录，请检查浏览器存储权限。";
     return;
@@ -194,7 +220,7 @@ function confirmedFailure(data) {
     /^[a-z0-9_]{1,64}$/i.test(data.reason);
 }
 
-async function searchLive(topic, batch) {
+async function searchLive(topic, batch, save) {
   const plan = destination && !onlySearch.checked ? destination : null;
   if (plan) {
     batch.request_id = crypto.randomUUID();
@@ -205,10 +231,22 @@ async function searchLive(topic, batch) {
   displaySearch("", false);
   // Reserve the ID only for saved topics. A reload can then recover a
   // response that the server accepted but the browser never received.
-  if (plan && topic.saved) {
-    topic.batches.push(unconfirmed(batch));
-    storeTopic(topic, true);
-  }
+  if (!save && !(plan && topic.saved)) return sendSearch(topic, batch, plan, controller);
+
+  const changes = save ? {saved: topic.input, savedVersion: batch.version, last: topic.last} : null;
+  let sent;
+  await commitTopic(() => {
+    if (plan && (destination !== plan || onlySearch.checked)) return;
+    if (!storeTopic(topic, changes, plan ? unconfirmed(batch) : null)) return;
+    // Start fetch before releasing the lock, but never hold it for the response.
+    sent = sendSearch(topic, batch, plan, controller);
+  });
+  if (sent) return sent;
+  pending.delete(topic);
+  if (current === topic) displaySearch("保存失败或批次未确认，未发送检索请求，请检查本机记录和同步目标");
+}
+
+async function sendSearch(topic, batch, plan, controller) {
   const timer = setTimeout(() => controller.abort(), 60000);
   try {
     const {query, start, end} = batch;

@@ -1,0 +1,239 @@
+// run.py supplies the production bundle verbatim. Each page has its own scope.
+const logs = [];
+let finished = false, failures = 0, assertions = 0;
+const log = (...args) => logs.push(args.join(" "));
+function check(value, label) {
+  assertions++;
+  log(value ? "PASS" : "FAIL", label);
+  if (!value) failures++;
+}
+async function drain() {
+  for (let i = 0; i < 40; ++i) await Promise.resolve();
+}
+const input = {name: "sample", query: "alpha", basis: "sample", start: "", end: ""};
+const old = {...input, batch_id: "old", state: "complete", items: [], hit_count: 0, fetched_count: 0};
+const key = "research-radar-guest-pubmed-v1";
+const result = id => ({source: "PubMed", state: "complete", hit_count: 0, fetched_count: 0,
+  limit: 10, items: [], reason: id});
+function node(id = "") {
+  return {id, dataset: {}, parentElement: {}, classList: {toggle() {}}, isConnected: true,
+    value: "", children: [], append(...xs) { this.children.push(...xs); },
+    replaceChildren(...xs) { this.children = xs; }, focus() {}, setAttribute() {}, reset() {}};
+}
+function origin(locks = true) {
+  let raw = JSON.stringify({searches: [{id: "T", saved: input, last: input, version: 1,
+    savedVersion: 1, batches: [old]}]});
+  let exclusive = Promise.resolve(), owner, serial = 0;
+  const env = {requests: [], statuses: [], writes: 0, unlocked: 0,
+    topic: () => JSON.parse(raw)?.searches[0],
+    rows: () => env.topic()?.batches || [],
+    clear() { raw = null; log("external clear"); },
+    hold() { exclusive = new Promise(resolve => { env.release = resolve; }); }};
+  const ids = () => env.rows().map(b => [b.batch_id, b.request_id, b.state, b.reason].join("/")).join(",");
+  env.page = (name, draft = false) => {
+    const nodes = {}, select = s => s === "input:invalid" ? null : nodes[s] ||= node(s.slice(1));
+    select("#guest-search").querySelector = select;
+    select("form").querySelector = select;
+    const api = {
+      draft, fixture: {...input},
+      document: {querySelector: select, querySelectorAll: () => [], createElement: node,
+        documentElement: {dataset: {}}},
+      window: {addEventListener() {}}, confirm: () => true,
+      crypto: {getRandomValues: a => a.fill(++serial), randomUUID: () => "req" + ++serial},
+      AbortController: class { signal = {}; abort() { this.signal.aborted = true; } },
+      AbortSignal: {timeout() {}}, setTimeout() {}, clearTimeout() {},
+      navigator: !locks ? {} : {locks: {request(k, fn) {
+        if (k !== key || env.deny) return Promise.reject(Error("denied"));
+        log(name, "queue", k);
+        const next = exclusive.then(() => {
+          owner = name;
+          log(name, "enter");
+          try { return fn(); } finally { owner = null; log(name, "leave"); }
+        });
+        exclusive = next.catch(() => {});
+        return next;
+      }}},
+      localStorage: {
+        getItem(k) {
+          if (k !== key || env.readFail) throw Error("read");
+          const snapshot = raw;
+          log(name, "read", ids());
+          // Pause A after capturing its snapshot. B can write now only without a lock.
+          if (env.interrupt) {
+            const start = env.interrupt;
+            env.interrupt = null;
+            start();
+          }
+          return snapshot;
+        },
+        setItem(k, value) {
+          if (k !== key || env.fail) throw Error("quota");
+          if (locks && owner !== name) env.unlocked++;
+          env.writes++;
+          if (!env.drop) raw = value;
+          log(name, env.drop ? "dropped" : "write", ids());
+        },
+        removeItem() { raw = null; log(name, "remove"); }
+      },
+      fetch(path, options) {
+        const body = JSON.parse(options.body), id = body.request_id;
+        log(name, "POST", path, JSON.stringify(body), "disk", ids());
+        if (path === "/api/zotero/status") {
+          env.statuses.push(body);
+          return Promise.resolve({ok: true, json: async () => ({status: 200, response: result(id)})});
+        }
+        const matches = env.rows().filter(row => row.request_id === id);
+        return new Promise(resolve => env.requests.push({id, name, path,
+          batch: matches.length === 1 && matches[0].batch_id,
+          reply(ok = true) {
+            log(name, "response", id, ok);
+            resolve({status: ok ? 200 : 502, json: async () => ok ? result(id) : null});
+          }}));
+      }
+    };
+    return Function(...Object.keys(api), product + `
+      current = draft ? {id:"D", input:fixture, batches:[], version:0} : drafts.get("T");
+      drafts.set(current.id, current);
+      openTopic(current);
+      connection = {connection_id:"synthetic"};
+      destination = {preview_id:"preview"};
+      const event = {detail:1, preventDefault() {}};
+      return {
+        edit() {
+          find("#topic-query").value = "beta";
+          searchForm.oninput({target:find("#topic-query")});
+        },
+        submit(save = false, sync = true) {
+          onlySearch.checked = !sync;
+          return (save ? find("#save-search") : searchForm.querySelector(".primary")).onclick(event);
+        },
+        save: () => find("#save-topic").onclick(),
+        reset: () => find("#reset").onclick(),
+        idle: () => !pending.size && (!current || !searchForm.querySelector(".primary").disabled),
+        message: () => find("#search-state").textContent,
+        rows: () => current.batches,
+        recover(batch) {
+          const root = document.createElement("div");
+          renderReceipt(root, batch);
+          return root.children[0].children[2].children[0].onclick(event);
+        }
+      };
+    `)(...Object.values(api));
+  };
+  return env;
+}
+async function pair(mode) {
+  const e = origin(), a = e.page("A"), b = e.page("B");
+  const combined = mode === "mixed" || mode === "saveFirst";
+  if (combined || mode === "save") b.edit();
+  const second = () => mode === "save" ? b.save() : b.submit(combined);
+  if (mode === "saveFirst") {
+    e.interrupt = () => a.submit();
+    second();
+  } else {
+    if (mode !== "serial") e.interrupt = second;
+    a.submit();
+  }
+  await drain();
+  if (mode === "serial") { second(); await drain(); }
+  const r = e.requests, count = mode === "save" ? 1 : 2;
+  check(r.length === count && new Set(r.map(x => x.name)).size === count, "one POST per confirmation");
+  check(r.every(x => x.batch && x.id && x.path.endsWith("/search-sync")) &&
+    new Set(r.map(x => x.batch)).size === count && new Set(r.map(x => x.id)).size === count,
+    "independent IDs durable at dispatch");
+  check(!e.unlocked, "all writes locked");
+  const reload = e.page("reload"), rows = reload.rows();
+  check(rows.length === count + 1 && r.every(x => rows.some(y => y.batch_id === x.batch &&
+    y.request_id === x.id && y.awaitingResponse)), "reload before any response retains original pairs");
+  check(JSON.stringify(rows[0]) === JSON.stringify(old), "existing history intact");
+  if (combined || mode === "save") check(e.topic().saved.query === "beta", "edited query saved");
+  if (mode === "save") return;
+  for (const row of rows.filter(x => x.request_id)) await reload.recover(row);
+  check(e.statuses.length === 2 && r.every(x => e.statuses.filter(s =>
+    s.request_id === x.id && s.recover).length === 1), "recover each original ID once");
+  const complete = () => e.rows().length === 3 && r.every(x => e.rows().some(y =>
+    y.request_id === x.id && y.batch_id === x.batch && y.reason === x.id &&
+    y.state === "complete" && !y.awaitingResponse));
+  check(complete(), "status writeback matches both batches");
+  r[1].reply(mode !== "mixed");
+  await drain();
+  r[0].reply(mode === "mixed");
+  await drain();
+  check(complete() && a.idle() && b.idle(), "reverse replies including lost response cannot downgrade");
+}
+async function run(label, test) {
+  log("---", label);
+  try { await test(); } catch (err) { failures++; log("ERROR", err, err.stack); }
+}
+(async () => {
+  for (const mode of ["both", "mixed", "saveFirst", "serial", "save"]) await run("T1/T2 " + mode, () => pair(mode));
+  await run("T2 reverse successes", async () => {
+    const e = origin(), a = e.page("A"), b = e.page("B");
+    e.interrupt = () => b.submit();
+    a.submit(); await drain();
+    const [first, second] = e.requests;
+    second.reply(); await drain();
+    check(e.rows().some(x => x.request_id === first.id && x.awaitingResponse) &&
+      e.rows().some(x => x.request_id === second.id && x.state === "complete"), "second first");
+    first.reply(); await drain();
+    check(e.rows().length === 3 && e.requests.every(x => e.rows().some(y =>
+      y.batch_id === x.batch && y.reason === x.id && y.state === "complete")), "both replies mapped");
+  });
+  await run("T2 interleaved", async () => {
+    const e = origin(), a = e.page("A"), b = e.page("B");
+    a.submit(); b.submit(); await drain();
+    const page = e.page("reload");
+    const [first, second] = e.requests;
+    second.reply(); await drain();
+    await page.recover(page.rows().find(x => x.request_id === first.id));
+    first.reply(false); await drain();
+    check(e.rows().length === 3 && e.requests.every(x => e.rows().some(y =>
+      y.batch_id === x.batch && y.reason === x.id && y.state === "complete")), "reply/status/late failure");
+  });
+  for (const fault of ["fail", "drop", "readFail", "deny", "clear", "reset", "draftFail", "plainFail", "plainClear"]) {
+    await run("T3 " + fault, async () => {
+      const e = origin(), a = e.page("A", fault === "draftFail");
+      a.edit();
+      e.hold();
+      const cleared = ["plainClear", "clear", "reset"].includes(fault);
+      if (!cleared) e[fault.endsWith("Fail") && fault !== "readFail" ? "fail" : fault] = true;
+      a.submit(!["drop", "plainFail", "plainClear"].includes(fault));
+      if (cleared && fault !== "reset") e.clear();
+      if (fault === "reset") a.reset();
+      e.release(); await drain();
+      check(!e.requests.length && a.idle(), "no dispatch, busy released");
+      if (cleared) check(!e.rows().length && !e.writes, "no resurrection");
+      if (fault !== "reset") check(a.message().includes("未发送"), "explicit failure " + a.message());
+    });
+  }
+  await run("T3 save pending", async () => {
+    const e = origin(), a = e.page("draft", true);
+    e.hold();
+    a.save(); a.submit(); await drain();
+    check(!e.requests.length, "no one-off while first save waits");
+    e.release(); await drain();
+    check(a.idle() && e.writes === 1, "save releases controls");
+  });
+  await run("T4 draft", async () => {
+    const e = origin(), a = e.page("draft", true);
+    a.submit(); await drain(); e.requests[0].reply(); await drain();
+    check(!e.writes && a.rows().length === 1 && a.idle(), "one-off remains in memory");
+  });
+  await run("T4 new save and search", async () => {
+    const e = origin(), a = e.page("draft", true);
+    a.submit(true, false); await drain();
+    e.requests[0].reply(); await drain();
+    check(e.writes === 2 && e.requests.length === 1 && a.idle() &&
+      a.rows()[0].state === "complete", "new draft saved and searched normally");
+  });
+  await run("T4 legacy", async () => {
+    const e = origin(false), a = e.page("ordinary");
+    a.edit(); await a.save();
+    a.submit(false, false); await drain(); e.requests[0].reply(); await drain();
+    check(e.requests.length === 1 && e.requests[0].path === "/api/pubmed/search" &&
+      e.rows().length === 2 && e.rows()[1].state === "complete" && a.idle(), "ordinary without locks");
+    check(e.topic().saved.query === "beta" && e.writes === 2, "save and writeback");
+  });
+  log("assertions", assertions, "failures", failures);
+  finished = true;
+})();

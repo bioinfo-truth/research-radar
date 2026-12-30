@@ -138,7 +138,6 @@ function validation({name, query, start, end}) {
 }
 
 function persistSearch() {
-  if (live) return storeTopic(current, false);
   state.searches = [...drafts.values()].filter(t => t.saved).map(({input, ...rest}) => rest);
   store(state, false);
   listTopics();
@@ -152,30 +151,31 @@ function versionForInput() {
   return current.version;
 }
 
-find("#save-topic").onclick = () => {
+find("#save-topic").onclick = async () => {
   current.input = readInput();
   const problem = validation(current.input);
   if (problem) {
     displaySearch("保存" + problem);
     return;
   }
-  saveCurrent();
-  displaySearch();
-};
-
-function saveCurrent() {
-  const {saved, savedVersion, last, version} = current;
+  if (live) {
+    const topic = current;
+    if (saving.has(topic)) return;
+    const input = topic.input;
+    const changes = {saved: input, savedVersion: versionForInput(), last: input};
+    // A draft awaiting its first save must not dispatch as a one-off.
+    saving.add(topic);
+    displaySearch("", false);
+    const ok = await commitTopic(() => storeTopic(topic, changes));
+    saving.delete(topic);
+    if (current === topic) displaySearch(ok ? "" : "保存失败，请检查本机记录");
+    return;
+  }
   current.saved = current.input;
   current.savedVersion = versionForInput();
   persistSearch();
-  if (live && !persistent) {
-    // A failed write must not enroll a draft in a later, unrelated save.
-    Object.assign(current, {saved, savedVersion, last, version});
-    listTopics();
-    return false;
-  }
-  return true;
-}
+  displaySearch();
+};
 
 searchForm.oninput = event => {
   if (!fields.some(key => event.target.id === "topic-" + key)) return;
@@ -195,7 +195,7 @@ async function executeSearch(event, save = false) {
   event.preventDefault();
   const topic = current;
   // A fast response can finish between clicks of the same double-click.
-  if (live && (event.detail > 1 || pending.has(topic))) return;
+  if (live && (event.detail > 1 || pending.has(topic) || saving.has(topic))) return;
   const preview = current.input;
   current.input = readInput();
   const problem = validation(current.input);
@@ -209,10 +209,6 @@ async function executeSearch(event, save = false) {
     return;
   }
   if (live && !confirmDraft()) return;
-  if (save && !saveCurrent()) {
-    displaySearch("保存失败，未发送检索请求", false);
-    return;
-  }
   const suffix = live ? crypto.getRandomValues(new Uint32Array(3)).join("-") : current.batches.length + 1;
   const batch = {...current.input, topic_id: current.id, version: versionForInput(),
     batch_id: current.id + "-" + suffix, source, date_basis: "crdt",
@@ -220,7 +216,7 @@ async function executeSearch(event, save = false) {
   if (problem) {
     if (problem.startsWith("未完成")) batch.state = "incomplete";
   } else if (live) {
-    return searchLive(topic, batch);
+    return searchLive(topic, batch, save);
   } else {
     searchDemo(batch);
   }
@@ -276,11 +272,11 @@ function displaySearch(message = "", rebuild = true) {
   const savedText = same(input, saved) ? "已保存 v" + current.savedVersion : "条件未保存";
   const busy = live && pending.has(current);
   const submit = searchForm.querySelector(".primary");
-  submit.disabled = busy;
+  submit.disabled = busy || (live && saving.has(current));
   if (live) {
     const combined = find("#save-search");
     combined.hidden = same(input, saved);
-    combined.disabled = busy;
+    combined.disabled = submit.disabled;
     submit.textContent = busy ? "检索中…" : saved ? "确认检索 PubMed" : "只查一次 · 确认检索 PubMed";
     previewDraft();
     renderReceipt(find("#z-receipt"), active);

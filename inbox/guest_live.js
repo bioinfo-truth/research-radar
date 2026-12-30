@@ -43,7 +43,9 @@ let state = load();
 
 // Web Locks serialize writers, but another renderer's localStorage cache
 // can lag behind lock handoff. Keep ONLY a commit token in IndexedDB.
-// undefined = legacy history, null = cleared, otherwise a unique revision.
+// undefined = legacy history, null = confirmed removal. An interrupted
+// reset must never authorize reads, even from an already empty renderer.
+const clearing = "clearing";
 function openHistoryClock() {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open(storageKey, 1);
@@ -86,6 +88,7 @@ function clockTransaction(db, mode, value) {
 }
 
 function matchesRevision(raw, revision) {
+  if (revision === clearing) throw new Error("reset interrupted");
   if (revision === null) return raw === null;
   return JSON.parse(raw)?.revision === revision;
 }
@@ -127,7 +130,7 @@ function withStorageLock(write, mode = "write") {
       const raw = clear ? localStorage.getItem(storageKey) : await synchronizedRaw(previous);
       const latest = clear ? null : readHistory(raw);
       if (mode === "read") return localStorage.getItem(storageKey) === raw && write(latest);
-      const next = clear ? null : crypto.getRandomValues(new Uint32Array(4)).join("-");
+      const next = clear ? clearing : crypto.getRandomValues(new Uint32Array(4)).join("-");
       if (latest) latest.revision = next;
 
       // Fence stale readers BEFORE publishing to localStorage. No await
@@ -137,12 +140,15 @@ function withStorageLock(write, mode = "write") {
       try {
         if (!clear && localStorage.getItem(storageKey) !== raw) return false;
         attempted = true;
-        // removeItem can be a no-op in a stale empty renderer. Force
-        // a change first if a previous writer published a nonempty token.
-        if (clear && previous != null && localStorage.getItem(storageKey) === null) {
-          localStorage.setItem(storageKey, JSON.stringify({searches: []}));
+        // A stale empty renderer can skip removeItem entirely. Force a
+        // real transition even if an older version left a null marker.
+        if (clear && localStorage.getItem(storageKey) === null) {
+          const empty = JSON.stringify({searches: []});
+          localStorage.setItem(storageKey, empty);
+          if (localStorage.getItem(storageKey) !== empty) return false;
         }
         committed = write(latest);
+        if (clear && committed) await clockTransaction(db, "readwrite", null);
         return committed;
       } finally {
         // Quota failure, cancelled confirmation or invalidated draft.
@@ -173,13 +179,19 @@ function mergeBatches(saved, local) {
   return [...merged.values()];
 }
 
+// Ordinary responses have no server-side recovery ID. Retain them in
+// this page until a verified merge succeeds or the topic is reset.
+const bufferedResults = new Map();
+
 // Called under the storage lock. Stage saves and reservations together so
 // failed writes cannot enroll a draft or leave a phantom batch in memory.
 function storeTopic(latest, topic, changes, reservation) {
   if (drafts.get(topic.id) !== topic) return false;
   const saved = latest.searches.find(t => t.id === topic.id);
   if (!saved && (topic.saved || !changes)) return false;
-  const batches = mergeBatches(saved?.batches || [], topic.batches);
+  const local = bufferedResults.has(topic)
+    ? mergeBatches(topic.batches, bufferedResults.get(topic)) : topic.batches;
+  const batches = mergeBatches(saved?.batches || [], local);
   if (reservation) {
     if (batches.some(b => b.batch_id === reservation.batch_id ||
         b.request_id === reservation.request_id)) return false;
@@ -190,6 +202,7 @@ function storeTopic(latest, topic, changes, reservation) {
   else latest.searches.push({id: topic.id, last: topic.last, ...changes, batches, version});
   store(latest);
   if (!persistent) return false;
+  bufferedResults.delete(topic);
   state = latest;
   Object.assign(topic, changes, {batches, version});
   listTopics();
@@ -207,7 +220,22 @@ async function commitTopic(write, mode) {
   }
 }
 
+async function flushResults(topic) {
+  // Retrying storage must never repeat fetch. A prior save may have
+  // drained the buffer, or reset may have invalidated the topic.
+  await commitTopic(latest => bufferedResults.has(topic) && storeTopic(latest, topic));
+  if (bufferedResults.has(topic)) {
+    find("#storage").textContent = "检索结果暂存本页，等待本机记录同步，请先导出。";
+  }
+}
+
 function recordBatch(topic, batch) {
+  if (topic.saved && !batch.request_id && navigator.locks && drafts.get(topic.id) === topic) {
+    const results = mergeBatches(bufferedResults.get(topic) || [], [batch]);
+    bufferedResults.set(topic, results);
+    topic.batches = mergeBatches(topic.batches, results);
+    return flushResults(topic);
+  }
   // Both confirmation and read-only recovery update the same batch ID.
   // Only explicitly saved topics participate in cross-tab storage.
   function update(latest) {
@@ -219,11 +247,22 @@ function recordBatch(topic, batch) {
   return topic.saved ? commitTopic(update) : update();
 }
 
-function refreshLive() {
+function refreshLive(restore = false) {
+  // A BFCache resume rebuilds the draft objects but is not a reset.
+  const retained = restore ? [...bufferedResults] : [];
   for (const controller of pending.values()) controller.abort();
   pending.clear();
+  if (bufferedResults.size) find("#storage").textContent = "";
+  bufferedResults.clear();
   state = load();
   resetSearch();
+  for (const [prior, results] of retained) {
+    const topic = drafts.get(prior.id);
+    if (!topic) continue;
+    bufferedResults.set(topic, results);
+    topic.batches = mergeBatches(topic.batches, results);
+    flushResults(topic);
+  }
 }
 
 find("#reset").onclick = async () => {
@@ -231,6 +270,7 @@ find("#reset").onclick = async () => {
   try {
     // Invalidate queued callbacks immediately, before waiting for other tabs.
     resetEpoch++;
+    find("[role=status]").textContent = "";
     const removed = await withStorageLock(() => {
       localStorage.removeItem(storageKey);
       return localStorage.getItem(storageKey) === null;
@@ -258,6 +298,13 @@ window.addEventListener("storage", event => {
       drafts.set(saved.id, {...saved, input: saved.saved});
       continue;
     }
+    const results = bufferedResults.get(local);
+    if (results) {
+      // Preserve uncommitted results through the view refresh. The
+      // locked retry rechecks both the marker and saved topic identity.
+      saved.batches = mergeBatches(saved.batches, results);
+      flushResults(local);
+    }
     if (pending.has(local)) {
       local.batches = mergeBatches(saved.batches, local.batches);
       if (local === current) displaySearch();
@@ -278,7 +325,7 @@ window.addEventListener("storage", event => {
   }
   listTopics();
 });
-window.addEventListener("pageshow", event => { if (event.persisted) refreshLive(); });
+window.addEventListener("pageshow", event => { if (event.persisted) refreshLive(true); });
 
 function validPmid(value) {
   return typeof value === "string" && /^[1-9]\d{0,11}$/.test(value);

@@ -25,6 +25,7 @@ function origin(locks = true, split = false) {
     savedVersion: 1, batches: [old]}]});
   let exclusive = Promise.resolve(), owner, serial = 0;
   const env = {requests: [], statuses: [], writes: 0, unlocked: 0,
+    absent: () => raw === null,
     topic: () => JSON.parse(raw)?.searches[0],
     rows: () => env.topic()?.batches || [],
     clear() { raw = null; log("external clear"); },
@@ -59,6 +60,16 @@ function origin(locks = true, split = false) {
                   if (env.abort || mode !== "readwrite") return tx.onabort();
                   revision = value;
                   log(owner, "marker commit", String(value));
+                  if (env.exitOnCommit === owner) {
+                    // Renderer dies after the IDB commit. No JS continuation,
+                    // no finally/rollback. The browser releases its Web Lock.
+                    log(owner, "exit before localStorage removal");
+                    pages.delete(owner);
+                    owner = null;
+                    env.exitOnCommit = null;
+                    exclusive = Promise.resolve();
+                    return;
+                  }
                   tx.oncomplete();
                 });
               }
@@ -77,7 +88,7 @@ function origin(locks = true, split = false) {
     for (const timer of [...timers]) if (timer.ms < 60000) timer.fn();
   };
   env.snapshot = label => log(label, JSON.stringify({posts: env.requests.length, raw,
-    views: [...pages].map(([name, page]) => [name, page.raw, page.events.length])}));
+    revision, views: [...pages].map(([name, page]) => [name, page.raw, page.events.length])}));
   function publish(name, value) {
     raw = value;
     if (!split) return;
@@ -94,6 +105,11 @@ function origin(locks = true, split = false) {
       for (const listener of [...page.listeners]) listener({key, newValue, storageArea:page.storage});
     }
   };
+  env.resume = name => {
+    const page = pages.get(name);
+    page.raw = raw;
+    page.resume({persisted:true});
+  };
   env.page = (name, draft = false) => {
     const nodes = {}, select = s => s === "input:invalid" ? null : nodes[s] ||= node(s.slice(1));
     select("#guest-search").querySelector = select;
@@ -106,7 +122,10 @@ function origin(locks = true, split = false) {
       document: {querySelector: select, querySelectorAll: () => [], createElement: node,
         documentElement: {dataset: {}}},
       window: {
-        addEventListener(type, listener) { if (type === "storage") page.listeners.add(listener); },
+        addEventListener(type, listener) {
+          if (type === "storage") page.listeners.add(listener);
+          if (type === "pageshow") page.resume = listener;
+        },
         removeEventListener(type, listener) { page.listeners.delete(listener); }
       }, confirm: () => true,
       crypto: {getRandomValues: a => a.fill(++serial), randomUUID: () => "req" + ++serial},
@@ -165,20 +184,25 @@ function origin(locks = true, split = false) {
         const matches = env.rows().filter(row => row.request_id === id);
         return new Promise(resolve => env.requests.push({id, name, path,
           batch: matches.length === 1 && matches[0].batch_id,
-          reply(ok = true) {
+          reply(ok = true, response = result(id)) {
             log(name, "response", id, ok);
-            resolve({status: ok ? 200 : 502, json: async () => ok ? result(id) : null});
+            resolve({status: ok ? 200 : 502, json: async () => ok ? response : null});
           }}));
       }
     };
     return Function(...Object.keys(api), product + `
-      current = draft ? {id:"D", input:fixture, batches:[], version:0} : drafts.get("T");
-      drafts.set(current.id, current);
-      openTopic(current);
+      current = draft ? {id:"D", input:fixture, batches:[], version:0} :
+        drafts.get("T") || drafts.values().next().value || null;
+      if (current) {
+        drafts.set(current.id, current);
+        openTopic(current);
+      }
       connection = {connection_id:"synthetic"};
       destination = {preview_id:"preview"};
       const event = {detail:1, preventDefault() {}};
       return {
+        cleared: () => find("[role=status]").textContent === "已清除本机实查记录。",
+        warning: () => find("#storage").textContent,
         empty: () => drafts.size === 0 && current === null,
         create() { find("#create-topic").onclick(); this.edit(); },
         edit() {
@@ -423,6 +447,71 @@ async function run(label, test) {
     check(!e.unlocked && !e.topic() && a.empty() && b.empty() && !e.requests.length,
       "empty local cache cannot skip clearing newer save");
   });
+  log("previous", assertions, "failures", failures);
+  await run("R2 interrupted reset and stale empty retry", async () => {
+    const e = origin(true, true), a = e.page("A"), b = e.page("B");
+    await a.reset(); e.deliver("B");
+    a.create(); await a.save();
+    const prior = e.topic().id;
+    const c = e.page("C");
+    e.snapshot("A saved while B sees empty");
+    e.exitOnCommit = "A";
+    a.reset(); await drain();
+    e.snapshot("interrupted");
+    check(e.topic()?.id === prior && !e.exitOnCommit && b.empty(), "history remains at crash point");
+    c.submit(); await drain(); e.expire(); await drain();
+    check(c.idle() && !e.requests.length, "another reader cannot send during interrupted clear");
+    await b.reset(); e.deliver("C"); await drain();
+    e.snapshot("B reset returned");
+    const fresh = e.page("fresh");
+    check(e.absent() && fresh.empty() && c.empty() && b.cleared() && b.empty() && b.idle(),
+      "successful retry really deleted history for a fresh page");
+    b.create(); await b.save(); e.deliver("fresh");
+    e.snapshot("B saved again");
+    check(e.topic()?.id && e.topic().id !== prior && e.topic().saved.query === "beta" &&
+      !fresh.empty() && !e.requests.length && !e.unlocked, "can save again without stale sends");
+  });
+  for (const clear of ["none", "before", "queued", "local", "resume", "duplicate"]) {
+    await run("R2 ordinary reply timeout clear=" + clear, async () => {
+      const e = origin(true, true), a = e.page("A"), b = e.page("B");
+      a.submit(false, false); await drain();
+      b.edit(); await b.save();
+      const paper = {pmid:"123", title:"synthetic", authors:"", journal:"", year:"", doi:""};
+      const valid = row => row?.state === "complete" && row.query === "alpha" &&
+        !row.request_id && row.items[0]?.pmid === "123";
+      e.requests[0].reply(true, {...result("ordinary"), hit_count:1, fetched_count:1, items:[paper]});
+      await drain(); e.snapshot("response blocked on stale view");
+      e.expire(); await drain();
+      const retained = a.rows().find(valid);
+      log("local after timeout", JSON.stringify(a.rows()), a.warning());
+      check(a.idle() && retained && a.warning().includes("暂存") && e.rows().length === 1 && e.topic().saved.query === "beta",
+        "successful ordinary result retained locally without overwriting B");
+      if (clear === "resume") { e.resume("A"); await drain(); }
+      if (clear === "duplicate") await b.save();
+      if (clear === "before") await b.reset();
+      if (clear === "local") await a.reset();
+      if (clear === "queued") { e.hold(); b.reset(); }
+      e.deliver("A"); await drain();
+      if (clear === "queued") {
+        e.release(); await drain(); e.deliver("A"); await drain();
+      }
+      e.deliver("B"); await drain();
+      e.snapshot("notification processed");
+      const fresh = e.page("fresh");
+      if (["none", "resume", "duplicate"].includes(clear)) {
+        const rows = fresh.rows();
+        check(e.writes === (clear === "duplicate" ? 3 : 2) && rows.length === 2 &&
+          JSON.stringify(rows[0]) === JSON.stringify(old) &&
+          valid(rows[1]) && rows[1].batch_id === retained?.batch_id && e.topic().saved.query === "beta",
+          "fresh history has original result exactly once alongside B save");
+      } else {
+        check(e.absent() && a.empty() && b.empty() && fresh.empty() && e.writes === 1,
+          "reset discards buffered reply without resurrection");
+      }
+      check(a.idle() && e.requests.length === 1 && e.requests[0].path === "/api/pubmed/search" &&
+        !e.statuses.length && !e.unlocked, "no resubmission or status request");
+    });
+  }
   log("assertions", assertions, "failures", failures);
   finished = true;
 })();

@@ -261,7 +261,7 @@ class GuestZotero:
                 self.current(s, batch)
                 self.schedule(sid, epoch, rid, batch)
             sync = receipt(batch, (sid, rid) in self.running)
-            if s["topics"][batch["topic"]]["revision"] != batch["revision"]:
+            if not self.writable(s, batch):
                 sync["retryable"] = 0
             result = dict(sync=sync)
             if recover:
@@ -269,10 +269,13 @@ class GuestZotero:
             return 200, result, None
 
     @staticmethod
-    def current(s, batch):
+    def writable(s, batch):
         target = s["topics"][batch["topic"]]
-        check(target["enabled"] and target["revision"] == batch["revision"])
-        return target
+        return target["enabled"] and target["revision"] == batch["revision"]
+
+    def current(self, s, batch):
+        check(self.writable(s, batch))
+        return s["topics"][batch["topic"]]
 
     def search(self, sid, epoch, rid, fields):
         check(fields.keys() == {"query", "start", "end", "request_id", "topic_id", "preview_id"})
@@ -281,16 +284,27 @@ class GuestZotero:
         fingerprint = self.digest(fields)
         with self.session(sid, epoch) as s:
             batches = s["batches"]
-            if rid in batches:
+            duplicate = rid in batches
+            if duplicate:
                 batch = batches[rid]
                 check(batch["fingerprint"] == fingerprint and "response" in batch)
                 self.current(s, batch)
-                return batch["status"], dict(batch["response"], sync=receipt(batch, (sid, rid) in self.running))
-            preview = s["previews"].pop(fields["preview_id"], None)
-            check(preview and preview["expires"] > self.clock() and preview["topic"] == fields["topic_id"])
-            self.current(s, preview)
-            check(len(batches) < 32)
-            batches[rid] = dict(preview, fingerprint=fingerprint)
+            else:
+                preview = s["previews"].pop(fields["preview_id"], None)
+                check(preview and preview["expires"] > self.clock() and preview["topic"] == fields["topic_id"])
+                self.current(s, preview)
+                check(len(batches) < 32)
+                batches[rid] = dict(preview, fingerprint=fingerprint)
+        if duplicate:
+            # Verify outside the session lock, then recheck the binding and
+            # revision in case the connection or settings changed during I/O.
+            self.verified(sid, epoch)
+            with self.session(sid, epoch) as s:
+                batch = s["batches"][rid]
+                self.current(s, batch)
+                sync = receipt(batch, (sid, rid) in self.running)
+                return batch["status"], dict(batch["response"], sync=sync)
+
         status, response = guest_pubmed.handle_search(body)
         count = len(response["items"]) if status == 200 else 0
         sync = receipt(dict(results=["failed"] * count), False)
@@ -303,9 +317,14 @@ class GuestZotero:
                 occurrences = Counter(dois)
                 results = ["review" if d and occurrences[d] > 1 else "pending" for d in dois]
                 batch.update(status=status, response=response, results=results)
-                self.current(s, batch)
-                self.schedule(sid, epoch, rid, batch)
+                # A settings change invalidates writes, not the session's
+                # response. Raising here would roll back the batch update.
+                writable = self.writable(s, batch)
+                if writable and "pending" in results:
+                    self.schedule(sid, epoch, rid, batch)
                 sync = receipt(batch, (sid, rid) in self.running)
+                if not writable:
+                    sync["retryable"] = 0
         except Exception:
             # Losing authorization or recovery storage cannot discard PubMed results.
             sync["retryable"] = 0

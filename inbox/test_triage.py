@@ -61,6 +61,25 @@ class TriageTest(unittest.TestCase):
                                                 model_version=model.version if model else None)
         return next(paper for paper in papers if paper["pmid"] == pmid)
 
+    def test_today_cold_inbox_matches_normal_tiers_without_caching(self):
+        self.pubmed(self.paper("1", PRIMARY), self.paper("2", BACKGROUND))
+
+        def dump():
+            with self.store.connection() as db:
+                return list(db.iterdump())
+
+        before = dump()
+        for _ in range(2):
+            html = page(self.store, "all", "test", history=True, origin="topic=1&group=new&work=1")
+            for label, count in (("优先阅读", 1), ("背景", 1), ("待核", 0)):
+                self.assertIn(f"{label} <span>{count}</span>", html)
+            self.assertEqual(dump(), before)
+        cold = self.store.view("all", history=True, refresh=False)[2]
+        self.assertEqual(dump(), before)
+        warm = self.store.view("all", history=True)[2]
+        self.assertEqual({p["id"]: effective_tier(p) for p in cold},
+                         {p["id"]: effective_tier(p) for p in warm})
+
     def test_rules_and_model_distinguish_uncertainty_from_negative(self):
         self.assertEqual(_concepts(TOPIC["query"]), [["exercise", "aerobic training"], ["asthma"]])
         self.assertFalse(_concepts("A AND B OR C"))
@@ -126,6 +145,9 @@ class TriageTest(unittest.TestCase):
         self.assertFalse(self.store.screen_one(model))
         self.assertEqual(effective_tier(self.read("2", model)), "background")
         self.assertEqual(self.read("2", model)["triage"]["error"], "bad fixture")
+        html = page(self.store, "all", "fixture", model_version=model.version)
+        for text in ("bad fixture", "重试失败的初筛", 'action="/decision"', "当前可读题录未提供摘要"):
+            self.assertIn(text, html)
         self.store = Store(self.path)
         self.store.retry_triage(1, model.version)
         model = Model(lambda _: {"r": "D", "c": "R", "h": "U"})

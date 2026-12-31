@@ -8,22 +8,39 @@ from .monitor_schema import RECEIPT_IDENTITY_COMPATIBLE, RECEIPT_RECOMMENDATION
 from .monitor_sources import utc_day
 
 
-def _coverage(db, day):
+# Weekly snapshots require a full UTC completion timestamp for both
+# coverage and hits. Undated successes can only establish an attempt.
+FINISHED = "CASE WHEN length(r.finished_at)>=19 THEN datetime(r.finished_at) END"
+
+JOURNAL_RECEIPTS = f"""SELECT r.*, {FINISHED} AS completed, count(ri.item_id) AS stored,
+            count(CASE WHEN ri.reason!='' AND ri.exclusion_reason='' THEN 1 END) AS stored_hits
+        FROM monitor_source source JOIN monitor_run r ON r.source_id=source.id
+        LEFT JOIN monitor_run_item ri ON ri.run_id=r.id
+        WHERE source.kind='journal' AND r.start>=source.initial_start"""
+
+
+def counts_match(run):
+    return (run["checked"], run["matched"]) == (run["stored"], run["stored_hits"])
+
+
+def _coverage(db, day, *, since=None, cutoff=None):
+    since = since or day
     sources = {row["id"]: dict(row, prior_gaps=[], attempts=[]) for row in db.execute(
         """SELECT id,name,initial_start FROM monitor_source
            WHERE kind='journal' AND initial_start<=? ORDER BY name,id""", (day,))}
     archived = defaultdict(list)
-    for row in db.execute("""SELECT r.*, count(ri.item_id) AS stored,
-            count(CASE WHEN ri.reason!='' AND ri.exclusion_reason='' THEN 1 END) AS stored_hits
-        FROM monitor_source source JOIN monitor_run r ON r.source_id=source.id
-        LEFT JOIN monitor_run_item ri ON ri.run_id=r.id
-        WHERE source.kind='journal' AND r.start>=source.initial_start
-          AND (r.start=? OR (r.start<? AND r.state='succeeded'))
+    for row in db.execute(f"""{JOURNAL_RECEIPTS}
+          AND (r.start BETWEEN ? AND ? OR (r.start<? AND r.state='succeeded'))
           AND r.end=date(r.start,'+1 day')
-        GROUP BY r.id ORDER BY r.start,r.id""", (day, day)):
-        if row["start"] == day:
-            sources[row["source_id"]]["attempts"].append(dict(row))
-        if row["state"] == "succeeded":
+          AND (? IS NULL OR coalesce({FINISHED},datetime(r.started_at)) < ?)
+        GROUP BY r.id ORDER BY r.start,r.id""", (since, day, since, cutoff, cutoff)):
+        attempt = dict(row)
+        completed = attempt.pop("completed")
+        if cutoff is not None and not completed:
+            attempt["unverified"] = True
+        if row["start"] >= since:
+            sources[row["source_id"]]["attempts"].append(attempt)
+        if row["state"] == "succeeded" and not attempt.get("unverified"):
             archived[row["source_id"]].append(row)
 
     for source_id, source in sources.items():
@@ -33,7 +50,7 @@ def _coverage(db, day):
         cursor = source["initial_start"]
         for start, runs in by_day.items():
             run = runs[0]
-            if len(runs) != 1 or (run["checked"], run["matched"]) != (run["stored"], run["stored_hits"]):
+            if len(runs) != 1 or not counts_match(run):
                 continue
             if start == day:
                 source["complete"] = True
@@ -47,10 +64,10 @@ def _coverage(db, day):
     return list(sources.values())
 
 
-def _hits(db, day):
+def _hits(db, day, *, cutoff=None):
     # Re-evaluations and recommendation creation order do not establish a
     # collection window. The archived judgment and identifiers must support it.
-    return db.execute(f"""SELECT r.start,r.source_id,r.source_name,r.profile_version,
+    return db.execute(f"""SELECT r.id AS run_id,i.id AS item_id,r.start,r.source_id,r.source_name,r.profile_version,
                ri.payload,ri.reason,s.title AS assessed_title,
                doi.value AS doi,pmid.value AS pmid,rec.id AS recommendation_id,
                CASE WHEN r.source_id=i.source_id AND json_extract(ri.payload,'$.kind')='paper'
@@ -63,7 +80,8 @@ def _hits(db, day):
         {RECEIPT_RECOMMENDATION}
         WHERE source.kind='journal' AND r.state='succeeded' AND r.start BETWEEN source.initial_start AND ?
           AND r.end=date(r.start,'+1 day') AND ri.reason!='' AND ri.exclusion_reason=''
-        ORDER BY r.start,r.source_id,r.id,i.id""", (day,))
+          AND (? IS NULL OR {FINISHED} < ?)
+        ORDER BY r.start,r.source_id,r.id,i.id""", (day, cutoff, cutoff))
 
 
 def journal_window_receipt(store, day):

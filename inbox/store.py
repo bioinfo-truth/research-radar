@@ -28,7 +28,14 @@ PUBMED_URL = "https://pubmed.ncbi.nlm.nih.gov/{}/"
 TASK_STATES = ("queued", "running", "complete", "empty", "incomplete", "truncated", "failed")
 TRACKING_INTERVAL = 24 * 60 * 60
 CLASSIFICATION_RULE_SCHEMA = 17
-SCHEMA_VERSION = 32
+SCHEMA_VERSION = 35
+
+# Compare the exact topic membership, including intervening changes back to
+# the same decision and identity merges that keep the original work id.
+READING_REVISION = """printf('%d.%d.%d.%d.%d.%s',tw.topic_id,tw.work_id,
+    (SELECT max(id) FROM reading_event WHERE topic_id=tw.topic_id AND work_id=tw.work_id),
+    (SELECT count(*) FROM work_alias WHERE work_id=tw.work_id),tw.reading_conflict,tw.decision)"""
+
 LEGACY_TOPIC_IDS = (1, 2)
 DOI_PATTERN = re.compile(r"10\.\d{4,9}/\S+")
 TRIAGE_RECENCY = "r.created_at, r.rowid"
@@ -246,6 +253,20 @@ SCHEMA = (
         decision TEXT NOT NULL,
         created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     )""",
+    """CREATE TABLE IF NOT EXISTS reading_action (
+        id INTEGER PRIMARY KEY,
+        topic_id INTEGER NOT NULL,
+        changes TEXT NOT NULL,
+        undo_of INTEGER UNIQUE REFERENCES reading_action,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )""",
+    """CREATE TABLE IF NOT EXISTS reading_note (
+        id INTEGER PRIMARY KEY,
+        topic_id INTEGER NOT NULL,
+        work_id INTEGER NOT NULL REFERENCES work,
+        body TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )""",
     """CREATE TABLE IF NOT EXISTS triage_revision (
         id INTEGER PRIMARY KEY,
         work_id INTEGER NOT NULL REFERENCES work,
@@ -309,6 +330,16 @@ SCHEMA = (
         PRIMARY KEY (topic_id, work_id)
     )""",
     """CREATE INDEX IF NOT EXISTS topic_work_by_work ON topic_work (work_id, decision)""",
+    """CREATE TABLE IF NOT EXISTS weekly_report (
+        topic_id INTEGER NOT NULL REFERENCES topic_identity,
+        monday TEXT NOT NULL,
+        reader INTEGER NOT NULL CHECK(reader IN (0,1)),
+        revision INTEGER NOT NULL,
+        cutoff TEXT NOT NULL,
+        input_id TEXT NOT NULL,
+        payload TEXT NOT NULL,
+        PRIMARY KEY(topic_id,monday,reader,revision)
+    )""",
     """CREATE TABLE IF NOT EXISTS analysis_input (
         id TEXT PRIMARY KEY, topic_id INTEGER NOT NULL, document TEXT NOT NULL
     )""",
@@ -351,24 +382,27 @@ OBSERVATION_FROM_PATHS = """(
     )
 )"""
 
-OBSERVATIONS_BY_TOPIC = """
-    SELECT topic_id,work_id,CASE WHEN count(*)=count(observed) THEN min(observed) END AS observed
-    FROM (
+TOPIC_EVENT_SQL = """
         SELECT topic.topic_id, discovery.work_id,
                CASE WHEN run.state='complete' AND length(run.finished_at)>=19
-                    THEN datetime(run.finished_at) END AS observed
+                    THEN datetime(run.finished_at) END AS observed,
+               'search' AS kind, run.id AS run_id, NULL AS seed_id, NULL AS source, NULL AS direction
         FROM discovery JOIN run ON run.id=discovery.run_id JOIN topic USING(version)
         UNION ALL
         SELECT topic.topic_id, path.work_id,
-               CASE WHEN length(task.finished_at)>=19 THEN datetime(task.finished_at) END
+               CASE WHEN length(task.finished_at)>=19 THEN datetime(task.finished_at) END,
+               'citation', path.run_id, path.seed_id, path.source, path.direction
         FROM {paths} path JOIN citation_run ON citation_run.id=path.run_id JOIN topic USING(version)
         LEFT JOIN citation_task task ON (task.run_id, task.seed_id, task.source, task.direction)
                                      = (path.run_id, path.seed_id, path.source, path.direction)
         UNION ALL
-        SELECT topic_id,work_id,selected_at FROM topic_selection
-    ) GROUP BY topic_id,work_id
+        SELECT topic_id,work_id,selected_at,'selection',NULL,NULL,NULL,NULL FROM topic_selection
 """
-TOPIC_OBSERVATIONS = OBSERVATIONS_BY_TOPIC.format(paths="citation_path")
+TOPIC_OBSERVATION_ROWS = TOPIC_EVENT_SQL.format(paths="citation_path")
+TOPIC_OBSERVATIONS = f"""
+    SELECT topic_id,work_id,CASE WHEN count(*)=count(observed) THEN min(observed) END AS observed
+    FROM ({TOPIC_OBSERVATION_ROWS}) GROUP BY topic_id,work_id
+"""
 
 LEGACY_MEMBERSHIP_COLUMNS = (
     "topic_id", "work_id", "decision", "reading_conflict", "first_topic_run", "first_tracking_run",
@@ -533,6 +567,7 @@ class Store:
                 db.execute(f"""UPDATE work SET first_observation_unknown=1
                                WHERE created_at='' OR {OBSERVATION_FROM_PATHS} IS NULL""")
             additions = {
+                "seed": {"tracking_revision": "INTEGER NOT NULL DEFAULT 0"},
                 "staging": {"doi": "TEXT", "publication_types": "TEXT NOT NULL DEFAULT '[]'"},
                 "topic": {"topic_id": "INTEGER NOT NULL DEFAULT 1 CHECK (topic_id IN (1, 2))"},
                 "work": {"first_topic_run": "INTEGER REFERENCES run",
@@ -590,6 +625,8 @@ class Store:
                 cls._migrate_topic_identities(db)
             for view, query in READER_VIEWS.items():
                 db.execute(f"CREATE VIEW IF NOT EXISTS {view} AS {query}")
+            db.execute("CREATE INDEX IF NOT EXISTS reading_revision ON reading_event(topic_id,work_id,id)")
+            db.execute("CREATE INDEX IF NOT EXISTS reading_notes ON reading_note(topic_id,work_id,id)")
             if db.execute("PRAGMA foreign_key_check").fetchone():
                 raise ValueError("收件箱升级后的外键校验失败。")
             db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
@@ -783,7 +820,8 @@ class Store:
             topic = self.topic(db)
             version = topic["version"] if topic else None
             seeds = [dict(row, tracking=bool(row["tracking"])) for row in
-                     db.execute("SELECT * FROM seed WHERE version=? ORDER BY id", (version,))]
+                     db.execute("""SELECT id,version,pmid,doi,title,direction,reason,url,tracking,tracking_reason,created_at
+                                   FROM seed WHERE version=? ORDER BY id""", (version,))]
             return {"topic_id": self.topic_id, "version": version, "seeds": seeds}
 
     def _apply_seed_request(self, request_key, expected_version, operation, values, apply):
@@ -855,26 +893,28 @@ class Store:
                 return []
             return db.execute("SELECT * FROM seed WHERE version=? ORDER BY id", (version,)).fetchall()
 
-    def set_tracking(self, seed_id, version, enabled, reason=""):
+    def set_tracking(self, seed_id, version, enabled, reason="", *, expected_revision=None):
         reason = reason.strip()
         with self.connection(write=True) as db:
             topic = self.topic(db)
             if not topic or topic["version"] != version:
                 raise ValueError("主题版本已更新，请重新打开后设置跟踪。")
-            self._update_seed_tracking(db, seed_id, version, enabled, reason)
+            self._update_seed_tracking(db, seed_id, version, enabled, reason, expected_revision)
 
     @staticmethod
-    def _update_seed_tracking(db, seed_id, version, enabled, reason):
+    def _update_seed_tracking(db, seed_id, version, enabled, reason, expected_revision=None):
         seed = db.execute("SELECT * FROM seed WHERE id=? AND version=?", (seed_id, version)).fetchone()
         if seed is None:
             raise ValueError("找不到当前版本中的课题种子。")
+        if expected_revision is not None and seed["tracking_revision"] != expected_revision:
+            raise ValueError("跟踪设置已改变，请刷新后重试。")
         if enabled:
             reason = reason or seed["tracking_reason"]
             if not reason or len(reason.encode()) > 2000:
                 raise ValueError("长期跟踪需要 1 至 2000 字节的跟踪理由。")
         else:
             reason = seed["tracking_reason"]
-        db.execute("UPDATE seed SET tracking=?,tracking_reason=? WHERE id=?",
+        db.execute("UPDATE seed SET tracking=?,tracking_reason=?,tracking_revision=tracking_revision+1 WHERE id=?",
                    (int(enabled), reason, seed_id))
         return seed_id
 
@@ -1122,7 +1162,7 @@ class Store:
                    (target_id, other_id))
         db.execute("DELETE FROM topic_selection WHERE work_id=?", (other_id,))
         merge_work_recommendations(db, target_id, other_id)
-        for table in ("reading_event", "triage_revision", "triage_result"):
+        for table in ("reading_note", "reading_event", "triage_revision", "triage_result"):
             db.execute(f"UPDATE OR IGNORE {table} SET work_id=? WHERE work_id=?", (target_id, other_id))
             db.execute(f"DELETE FROM {table} WHERE work_id=?", (other_id,))
         db.execute("UPDATE classification_revision SET work_id=? WHERE work_id=?", (target_id, other_id))
@@ -1371,26 +1411,90 @@ class Store:
         if decision not in ("pending", "included", "skipped"):
             raise ValueError("无效筛选决定。")
         with self.connection(write=True) as db:
-            work = self._work(db, int(work_id))
-            membership = self._membership(db, work["id"])
-            if membership["decision"] == decision and not membership["reading_conflict"]:
-                return
-            was_included = self.is_included(db, work["id"], resolved=True)
-            self._remember_reading(db, membership)
-            db.execute("INSERT INTO reading_event(work_id,origin_id,decision,topic_id) VALUES (?,?,?,?)",
-                       (work["id"], int(work_id), decision, self.topic_id))
-            db.execute("UPDATE topic_work SET decision=?,reading_conflict=0 WHERE topic_id=? AND work_id=?",
-                       (decision, self.topic_id, work["id"]))
-            if self.topic_id == 1:
-                self._sync_legacy_a(db, work["id"])
-            if decision == "included" and zotero_library:
-                if not was_included or not db.execute(
-                        "SELECT 1 FROM zotero_sync WHERE work_id=? AND library=? AND state!='paused'",
-                        (work["id"], zotero_library)).fetchone():
-                    self._queue_zotero(db, work["id"], zotero_library, False)
-            elif not self.is_included(db, work["id"]):
-                db.execute("""UPDATE zotero_sync SET state='paused', revision=revision+1, fetch_pdf=0
-                              WHERE work_id=? AND state!='paused'""", (work["id"],))
+            self._decide(db, work_id, decision, zotero_library)
+
+    def _decide(self, db, work_id, decision, zotero_library, *, conflict=0):
+        work = self._work(db, int(work_id))
+        membership = self._membership(db, work["id"])
+        if not conflict and membership["decision"] == decision and not membership["reading_conflict"]:
+            return
+        was_included = self.is_included(db, work["id"], resolved=True)
+        self._remember_reading(db, membership)
+        db.execute("INSERT INTO reading_event(work_id,origin_id,decision,topic_id) VALUES (?,?,?,?)",
+                   (work["id"], int(work_id), decision, self.topic_id))
+        db.execute("UPDATE topic_work SET decision=?,reading_conflict=? WHERE topic_id=? AND work_id=?",
+                   (decision, conflict, self.topic_id, work["id"]))
+        if self.topic_id == 1:
+            self._sync_legacy_a(db, work["id"])
+        if decision == "included" and zotero_library and not conflict:
+            if not was_included or not db.execute(
+                    "SELECT 1 FROM zotero_sync WHERE work_id=? AND library=? AND state!='paused'",
+                    (work["id"], zotero_library)).fetchone():
+                self._queue_zotero(db, work["id"], zotero_library, False)
+        elif not self.is_included(db, work["id"]):
+            db.execute("""UPDATE zotero_sync SET state='paused', revision=revision+1, fetch_pdf=0
+                          WHERE work_id=? AND state!='paused'""", (work["id"],))
+
+    def _reading_state(self, db, work):
+        row = db.execute(f"""SELECT decision,reading_conflict,{READING_REVISION} AS revision
+                             FROM topic_work tw WHERE topic_id=? AND work_id=?""",
+                         (self.topic_id, work)).fetchone()
+        if not row:
+            raise ValueError("文献不属于当前课题。")
+        return row
+
+    def apply_reading(self, revisions=(), decision=None, *, undo=None, zotero_library=None):
+        """Validate the whole selection in the same transaction as its events and outbox."""
+        stale = "阅读决定或文献已变化，未保存。请刷新后重试。"
+        with self.connection(write=True) as db:
+            if undo is not None:
+                row = db.execute("""SELECT changes FROM reading_action WHERE topic_id=? AND id=?
+                                    AND undo_of IS NULL AND NOT EXISTS
+                                    (SELECT 1 FROM reading_action WHERE undo_of=?)""",
+                                 (self.topic_id, undo, undo)).fetchone()
+                if not row:
+                    raise ValueError(stale)
+                requests = [(item["revision"], item["before"], item["conflict"])
+                            for item in json.loads(row["changes"])]
+            else:
+                if decision not in ("included", "skipped", "pending") or not 1 <= len(revisions) <= 100:
+                    raise ValueError("请选择 1 至 100 篇文献和有效决定。")
+                requests = [(rev, decision, 0) for rev in revisions]
+            changes = []
+            seen = set()
+            for revision, target, conflict in requests:
+                match = re.fullmatch(r"[0-9]+\.([0-9]{1,19})\..+", revision)
+                if not match or int(match[1]) >= 2**63 or match[1] in seen:
+                    raise ValueError("无效或重复的文献。")
+                seen.add(match[1])
+                work = int(match[1])
+                state = self._reading_state(db, work)
+                if state["revision"] != revision:
+                    raise ValueError(stale)
+                if state["decision"] == target and state["reading_conflict"] == conflict:
+                    continue
+                self._decide(db, work, target, zotero_library, conflict=conflict)
+                changes.append(dict(work=work, before=state["decision"], conflict=state["reading_conflict"],
+                                    after=target, restored_conflict=conflict,
+                                    revision=self._reading_state(db, work)["revision"]))
+            if not changes:
+                raise ValueError("所选文献已是该状态，没有更改。")
+            return db.execute("INSERT INTO reading_action(topic_id,changes,undo_of) VALUES (?,?,?)",
+                              (self.topic_id, json.dumps(changes), undo)).lastrowid
+
+    def reading_actions(self):
+        with self.connection() as db:
+            return [dict(row, changes=json.loads(row["changes"])) for row in db.execute("""
+                SELECT a.*,u.id AS undone FROM reading_action a LEFT JOIN reading_action u ON u.undo_of=a.id
+                WHERE a.topic_id=? ORDER BY a.id DESC LIMIT 20""", (self.topic_id,))]
+
+    def add_note(self, work, body):
+        if not 0 < work < 2**63 or not 1 <= len(body.strip()) <= 2000:
+            raise ValueError("请填写 1 至 2000 字的笔记。")
+        with self.connection(write=True) as db:
+            self._membership(db, work)
+            db.execute("INSERT INTO reading_note(topic_id,work_id,body) VALUES (?,?,?)",
+                       (self.topic_id, work, body.strip()))
 
     @staticmethod
     def _merge_zotero(db, target_id, other_id):
@@ -2133,8 +2237,8 @@ class Store:
             return list(papers.values())
 
     def view(self, decision, *, history=False, model_version=None, zotero_library=None, with_citations=False,
-             citation_detail=None):
-        if not self.read_only:
+             citation_detail=None, refresh=True):
+        if refresh and not self.read_only:
             self.refresh_triage(history=history)
         with self.connection() as db:
             if self.read_only and citation_detail is not None and not db.execute(
@@ -2153,9 +2257,20 @@ class Store:
                                  observed.version AS reader_version"""
                              if self.read_only else
                              "NULL AS reader_arrival,NULL AS reader_run,NULL AS reader_version")
+            # Recommendation snapshots are owner-only. Never expose monitor data via a shared work.
+            summary = "NULL" if self.read_only else """(
+                SELECT s.summary FROM discovery_recommendation r
+                JOIN monitor_item i ON i.recommendation_id=r.id
+                JOIN monitor_assessment_snapshot s ON s.item_id=i.id
+                WHERE r.work_id=tw.work_id AND trim(s.summary)!='' ORDER BY s.id DESC LIMIT 1)"""
+            revision = "NULL" if self.read_only else READING_REVISION
             rows = db.execute(
                 f"""WITH observed AS ({self._observations})
-                   SELECT tw.decision, tw.reading_conflict,
+                   SELECT tw.decision, tw.reading_conflict, {revision} AS reading_revision,
+                          {summary} AS abstract,
+                          (SELECT group_concat(body, char(10)) FROM
+                            (SELECT body FROM reading_note WHERE topic_id=tw.topic_id
+                             AND work_id=tw.work_id ORDER BY id)) AS notes,
                           tw.first_topic_run,tw.first_tracking_run,{reader_fields},
                           work.id,work.title,work.date,work.date_basis,work.sort_date,work.journal,work.url,
                           work.identity,work.identity_note,work.created_at,work.reader_merge_review,
@@ -2259,7 +2374,7 @@ class Store:
                     path["relation"] = citation.relations.get((*seed_direction(row), row["work_id"]))
                 discoveries.setdefault(row["work_id"], []).append(path)
             papers = []
-            screening = self._triage_for_view(db, topic, model_version, uncached=rows if self.read_only else ())
+            screening = self._triage_for_view(db, topic, model_version, uncached=rows if self.read_only or not refresh else ())
             for row in rows:
                 paper = classified_work(row)
                 if zotero_library:

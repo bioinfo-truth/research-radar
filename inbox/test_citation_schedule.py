@@ -39,8 +39,9 @@ class TimerFixture:
                           TimersCalendar=[["OnCalendar", "*-*-* 08:00:00 Asia/Hong_Kong", self.next_usec]],
                           TimersMonotonic=[], OnClockChange=False, OnTimezoneChange=False,
                           NextElapseUSecRealtime=self.next_usec)
-        self.unit = dict(ActiveState="active", SubState="waiting", LoadState="loaded", NeedDaemonReload=False,
+        self.unit = dict(Id=TIMER, Names=[TIMER], ActiveState="active", SubState="waiting", LoadState="loaded", NeedDaemonReload=False,
                          UnitFileState="enabled")
+        self.service_unit = self.unit | dict(Id=SERVICE, Names=[SERVICE], UnitFileState="static")
         self.service = dict(Type="oneshot", ExecStart=[["/usr/bin/python3", ["/usr/bin/python3", str(self.runner)]]],
                             Environment=[f"RADAR_DB={path}"], EnvironmentFiles=[], UnsetEnvironment=[],
                             ExecCondition=[], ExecStartPre=[], RootDirectory="", RootImage="", BindPaths=[],
@@ -71,7 +72,7 @@ class TimerFixture:
             source = {
                 ("/timer", "Unit"): self.unit,
                 ("/timer", "Timer"): self.timer,
-                ("/service", "Unit"): self.unit | {"UnitFileState": "static"},
+                ("/service", "Unit"): self.service_unit,
                 ("/service", "Service"): self.service,
             }[path, value.rsplit(".", 1)[1]]
             result = {key: {"data": field} for key, field in source.items()}
@@ -283,3 +284,99 @@ class CitationScheduleTest(unittest.TestCase):
         self.assertNotIn("下次计划", page)
         self.assertNotIn('action="/citations"', page)
         self.assertEqual(self.commands.call_count, calls)
+
+    def test_inconsistent_or_malformed_timer_never_promises_a_run(self):
+        binding = self.timer.binding
+        for state in ("disabled", "masked", "masked-runtime", "bad"):
+            with self.subTest(state=state), patch.dict(self.timer.unit, UnitFileState=state):
+                self.assertIsNone(binding.read(self.path, eligible=True).next_due)
+        with self.subTest(clock="wrong"), patch.dict(self.timer.timer, NextElapseUSecRealtime=self.timer.next_usec + 3600000000):
+            self.assertIsNone(binding.read(self.path, eligible=True).next_due)
+        original = self.timer.read
+
+        def wrong_unit(*args):
+            return original(*args).replace(TIMER, "another.timer")
+
+        with self.subTest(unit="wrong"), patch("inbox.citation_schedule.read_command", side_effect=wrong_unit):
+            self.assertEqual(binding.read(self.path, eligible=True).state, "unavailable")
+        with patch("inbox.citation_schedule.read_command",
+                   side_effect=['{"data":[[["rr-fixture.timer","","","","","","/timer"]]]}', '{"data":[null]}']):
+            self.assertEqual(binding.read(self.path, eligible=True).state, "unavailable")
+
+    def test_new_dual_source_observation_then_replay(self):
+        from .citation_history import CitationHistory
+        import time
+
+        pmid = "900002001"
+        self.pmids.insert(0, pmid)
+        new = self.collect_round(self.store)
+        work = self.store.work_id(pmid)
+
+        def sighting(run):
+            with self.store.connection() as db:
+                history = CitationHistory(db, 1)
+                relation, = history.by_run[run][work]
+                paths = db.execute(
+                    "SELECT source FROM citation_path WHERE work_id=? AND run_id=? ORDER BY source",
+                    (work, run)).fetchall()
+                self.assertEqual([row[0] for row in paths], ["europepmc", "openalex"])
+                self.assertEqual(relation["sources"], ["europepmc", "openalex"])
+                self.assertEqual(len(history.by_run[run]), 42)
+                return relation
+
+        first = sighting(new)
+        self.assertEqual((first["status"], first["first_run"]), ("later", new))
+        self.assertTrue(first["first_seen"])
+        with self.store.connection() as db:
+            created = db.execute("SELECT strftime('%s',created_at) FROM citation_run WHERE id=?", (new,)).fetchone()
+        self.timer.trigger(new, int(created[0]))
+        server = self.server()
+        page = self.fetch(server)
+        self.assertIn("轮次 #1</a> · 跨源去重 41 篇 · 首次入题 36 篇", page)
+        self.assertIn(f"轮次 #{new}</a> · 完成 · 该轮计划", page)
+        self.assertIn("去重 42 篇 · 首次入题 1 篇", page)
+        self.assertNotIn("定期前向引文已暂停", page)
+        time.sleep(1.05)  # SQLite records task observations at second resolution.
+        replay = self.collect_round(self.store)
+        again = sighting(replay)
+        self.assertEqual(again["status"], "seen")
+        self.assertEqual((again["first_run"], again["first_seen"]), (new, first["first_seen"]))
+        self.assertEqual(self.store.work_id(pmid), work)
+        self.assertEqual(self.store.citation_runs(run_id=replay)[0]["first_intakes"], 0)
+        self.assertGreater(min(t["finished_at"] for t in self.store.citation_tasks(replay)), first["first_seen"])
+        self.assertIn(f"轮次 #{new}</a> · 完成 · 该轮计划", self.fetch(server))
+
+    def assert_unverified_page(self, server):
+        section = self.fetch(server).split('id="external-citation-schedule"', 1)[1].split('</section>', 1)[0]
+        self.assertIn("跨源去重 41 篇 · 首次入题 36 篇", section)
+        self.assertIn("当前无法核实外部单篇排期", section)
+        self.assertNotIn("下次计划", section)
+        self.assertNotIn("排期生效", section)
+
+    def test_actual_unit_identity_on_page(self):
+        server = self.server()
+        for unit, suffix in ((self.timer.unit, "timer"), (self.timer.service_unit, "service")):
+            other = "other." + suffix
+            for fields in (dict(Id=other, Names=[other]), dict(Id=other), dict(Names=[other]),
+                           dict(Names=None), dict(Names=unit["Id"])):
+                with self.subTest(unit=suffix, fields=fields), patch.dict(unit, fields):
+                    self.assert_unverified_page(server)
+        self.assertIn("每日 08:00（Asia/Hong_Kong）", self.fetch(server))
+
+    def test_unknown_properties_on_page(self):
+        server = self.server()
+        for group, key, wrong in (
+                ("service", "EnvironmentFiles", False), ("unit", "NeedDaemonReload", 0),
+                ("service_unit", "NeedDaemonReload", ""), ("service_unit", "UnitFileState", []),
+                ("service", "RootDirectory", []), ("service", "UnsetEnvironment", ""),
+                ("timer", "TimersMonotonic", False), ("timer", "OnClockChange", 0),
+                ("timer", "OnTimezoneChange", []), ("timer", "NextElapseUSecRealtime", float(self.timer.next_usec))):
+            target = getattr(self.timer, group)
+            for value in (None, wrong, "missing"):
+                with self.subTest(group=group, key=key, value=value), patch.dict(target):
+                    if value == "missing":
+                        del target[key]
+                    else:
+                        target[key] = value
+                    self.assert_unverified_page(server)
+        self.assertIn(f"下次计划 {self.timer.next_due:%Y-%m-%d %H:%M %Z}", self.fetch(server))

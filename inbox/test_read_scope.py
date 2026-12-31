@@ -23,6 +23,7 @@ from .__main__ import InboxServer
 from .citations import CitationError
 from .maintenance import verify_migration_facts
 from .standards_web import STANDARD_DIRECTIONS, STANDARDS_PAGES
+from .test_classification import decision_revision
 from .store import SCHEMA_VERSION, Store
 from .test_citations import FakeCitations, record
 from .test_inbox import Provider
@@ -292,6 +293,73 @@ class ReadScopeTest(unittest.TestCase):
             with Store(self.path, read_only=True).connection(write=True) as db:
                 db.execute("DELETE FROM topic_work")
 
+    def test_reading_batch_undo_replay_and_scope(self):
+        owner = self.launch("--offline")
+        a = self.html(owner, "/?scope=history")
+        b = self.html(owner, "/?topic=2&scope=history")
+        csrf = re.search(r'name="csrf" value="([^"]+)"', a)[1]
+        private = decision_revision(a, 1, self.private[1])
+        shared = decision_revision(a, 1, self.shared)
+        foreign = decision_revision(b, 2, self.private[2])
+
+        def post(path="/batch", topic=1, **values):
+            fields = urlencode(dict(csrf=csrf, topic=topic, **values), doseq=True)
+            return self.request(owner, path, data=fields,
+                                headers={"Content-Type": "application/x-www-form-urlencoded"})[0]
+
+        before = self.snapshot()
+        for bad in ([private, foreign], [shared, shared], [private, foreign.replace("2.", "1.", 1)]):
+            self.assertEqual(post(revision=bad, decision="skipped"), 400)
+            self.assertEqual(before, self.snapshot())
+        self.assertEqual(post("/decision", work=self.shared, decision="skipped"), 400)
+        self.assertEqual(post("/decision", work=self.private[1], revision=shared, decision="skipped"), 400)
+        self.assertEqual(before, self.snapshot())
+        batch = dict(revision=[private, shared], decision="skipped")
+        self.assertEqual(post(**batch), 303)
+        action, = self.store.reading_actions()
+        self.assertEqual(len(action["changes"]), 2)
+        self.assertEqual(self.works(self.html(owner, "/?filter=skipped")), {self.shared, self.private[1]})
+        saved = self.snapshot()
+        self.assertEqual(post(**batch), 400)
+        self.assertEqual(post("/undo", topic=2, action=action["id"]), 400)
+        self.assertEqual(saved, self.snapshot())
+        self.assertEqual(post("/undo", action=action["id"]), 303)
+        self.assertEqual(self.works(self.html(owner, "/?filter=included")), {self.shared})
+        self.assertEqual(self.works(self.html(owner, "/?filter=pending")), {self.private[1]})
+        self.assertEqual(self.works(self.html(owner, "/?topic=2&filter=skipped")), {self.shared})
+        restored = self.snapshot()
+        self.assertEqual(post("/undo", action=action["id"]), 400)
+        self.assertEqual(post(**batch), 400)  # same decisions again, different revisions
+        self.assertEqual(restored, self.snapshot())
+
+        a = self.html(owner, "/")
+        revisions = [decision_revision(a, 1, w) for w in (self.private[1], self.shared)]
+        self.assertEqual(post(revision=revisions, decision="skipped"), 303)
+        latest = self.store.reading_actions()[0]
+        self.store.decide(self.shared, "pending")
+        self.store.decide(self.shared, "skipped")
+        concurrent = self.snapshot()
+        self.assertEqual(post("/undo", action=latest["id"]), 400)
+        self.assertEqual(concurrent, self.snapshot())
+
+    def test_search_and_notes_follow_reader_scope(self):
+        self.store.add_note(self.shared, "<synthetic-A>")
+        self.store.for_topic(2).add_note(self.shared, "synthetic-B")
+        before = self.snapshot()
+        reader = self.launch("--offline", "--read-only-topic", "1")
+        page = self.html(reader, "/?scope=history")
+        self.assertIn("&lt;synthetic-A&gt;", page)
+        self.assertNotIn("synthetic-B", page)
+        self.assertNotIn('action="/undo"', page)
+        matches = json.loads(self.html(reader, "/search"))
+        self.assertEqual(len(matches), 2)
+        self.assertTrue(all(m["topic"] == 1 for m in matches))
+        self.assertEqual(json.loads(self.html(reader, "/search?q=" + PRIVATE[2])), [])
+        self.unavailable(reader, "/search?topic=2", "/?topic=2", f"/fulltext/{self.private[2]}")
+        for path in ("/decision", "/batch", "/undo", "/note"):
+            self.assertEqual(self.request(reader, path, data="topic=1")[0], 403)
+        self.assertEqual(before, self.snapshot())
+
     def test_readers_view_one_topic_and_cannot_write(self):
         routes = (
             "/topic", "/demo", "/backfill", "/incremental", "/retry", "/seed", "/seed-tracking", "/citations",
@@ -402,7 +470,8 @@ class ReadScopeTest(unittest.TestCase):
         for path in ("/recommendations", "/monitoring", "/monitoring/zotero"):
             self.assertEqual(self.request(owner, path)[0], 200)
         csrf = re.search(r'name="csrf" value="([^"]+)"', b)[1]
-        fields = urlencode({"csrf": csrf, "topic": 2, "work": self.shared, "decision": "pending"})
+        fields = urlencode({"csrf": csrf, "topic": 2, "work": self.shared, "decision": "pending",
+                            "revision": decision_revision(b, 2, self.shared)})
         headers = {"Content-Type": "application/x-www-form-urlencoded"}
         before = self.snapshot()
         self.assertEqual(self.request(reader, "/decision", data=fields, headers=headers)[0], 403)

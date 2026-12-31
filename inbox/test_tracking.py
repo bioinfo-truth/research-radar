@@ -754,7 +754,8 @@ collect_citations(store, paged_client(), store.claim_citation())
             states = []
             try:
                 for tracking, reason in ((0, ""), (1, "Restored by the fixture")):
-                    data = urlencode(dict(fields, tracking=tracking, tracking_reason=reason)).encode()
+                    data = urlencode(dict(fields, tracking=tracking, tracking_reason=reason,
+                                          tracking_revision=trial.seeds()[0]["tracking_revision"])).encode()
                     with opener.open(base + "/seed-tracking", data=data, timeout=5) as response:
                         html = response.read().decode()
                         self.assertIn("arrival=tracking", response.url)

@@ -82,6 +82,10 @@ def work_ids(html):
     return [int(work) for work in re.findall(r'id="work-(\d+)"', html)]
 
 
+def decision_revision(html, topic, work):
+    return re.search(rf'name="revision" value="({topic}\.{work}\.[^"]+)"', html)[1]
+
+
 def form_snapshot(html, work):
     editor = re.search(rf'<form action="/classification"[^>]*>(?:(?!</form>).)*'
                        rf'name="work" value="{work}"(.*?)</form>', html, re.S)[1]
@@ -851,6 +855,7 @@ class ClassificationTest(unittest.TestCase):
         with offline_inbox(self.path) as base:
             _, html = self.post(base, "/decision", {
                 "csrf": re.search(r'name="csrf" value="([^"]+)"', self.get(base, "/"))[1],
+                "revision": decision_revision(self.get(base, "/?topic=2&scope=history"), 2, self.meta),
                 "topic": 2, "scope": "history", "work": self.meta, "decision": "pending"})
             self.assertIn("分类待核 · 临床 · 荟萃分析（人工修订）", html)
             for url in ("/?filter=included", "/?topic=2&filter=pending"):

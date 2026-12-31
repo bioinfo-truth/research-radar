@@ -16,22 +16,23 @@ RULE_GROUPS = (("core", "核心兴趣"), ("exploratory", "探索兴趣"), ("excl
 WINDOW_GROUPS = (("first", "首次命中"), ("repeat", "此前已命中"), ("unknown", "历史不足"))
 
 
-def _window_url(day):
-    return f"/monitoring/journal-window?day={day}"
+def _window_url(day, navigation):
+    link = navigation.link("/monitoring/journal-window")
+    separator = "&amp;" if navigation.return_url else "?"
+    return f"{link}{separator}day={day}"
 
 
-def _page(title, body, message, error):
+def _page(title, body, message, error, navigation):
     alert = f'<p role="status" class="notice {"error" if error else ""}">{escape(message)}</p>' if message else ""
     return f"""<!doctype html>
 <html lang="zh-Hans"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Research Radar · {title}</title><link rel="stylesheet" href="/style.css"></head>
-<body><main class="shell"><nav class="scope-nav" aria-label="收件箱入口">
-<a href="/">主题总览</a><a href="/recommendations">相关推荐</a><a href="/monitoring">监测与配置</a></nav>
+<title>Research Radar · {title}</title><script src="/theme.js"></script><link rel="stylesheet" href="/style.css"></head>
+<body>{navigation.header("相关推荐" if title == "相关推荐" else "监测与配置")}<main class="shell">
 <h1>{title}</h1>{alert}{body}</main></body></html>"""
 
 
-def _sources(sources, kind):
+def _sources(sources, kind, navigation):
     entries = []
     for source in sources:
         if source["kind"] != kind:
@@ -52,7 +53,7 @@ def _sources(sources, kind):
                     counts += f' · 排除 {run["excluded"]}'
             day = f'[{run["start"]}, {run["end"]}) UTC'
             if kind == "journal":
-                day = f'<a href="{_window_url(run["start"])}">{day}</a>'
+                day = f'<a href="{_window_url(run["start"], navigation)}">{day}</a>'
             rows.append(f'<li>#{run["id"]} {day} · v{run["profile_version"]}'
                         f' · {outcome}{detail} · {counts}</li>')
         history = (f'<details open><summary>检查回执（检查／命中／人工复核／保留）</summary><ul>'
@@ -110,7 +111,7 @@ def _publication_dates(payload):
             if online or printed else [f'发表日期 {payload["date"]}' if payload.get("date") else ""])
 
 
-def _recommendation(rec, topics, csrf):
+def _recommendation(rec, topics, csrf, action_url):
     fields = (hidden("csrf", csrf) + hidden("recommendation", rec["id"])
               + hidden("profile", rec["profile_version"])
               + hidden("assessment", rec["assessment_token"])
@@ -150,7 +151,7 @@ def _recommendation(rec, topics, csrf):
             select = ""
             if (rec["state"] != "removed" and rec["work_identity"] == "resolved" and
                     (not membership or membership["selected_at"] is None)):
-                select = (f'<form action="/recommendation-action" method="post">{fields}'
+                select = (f'<form action="{action_url}" method="post">{fields}'
                           f'{hidden("action", "select")}{hidden("topic", topic_id)}'
                           f'<button class="quiet compact">选入 {escape(topic)}</button></form>')
             topic_rows.append(f'<li>{escape(topic)}{status}{select}</li>')
@@ -189,11 +190,11 @@ def _recommendation(rec, topics, csrf):
 <p>{escape(rec['first_reason'])} · {escape(origin)}{match_title}</p>{identity}
 <details><summary>当前画像 v{rec['profile_version']} · 来源和依据</summary><ul>{reasons}</ul></details>
 {history}
-<form action="/recommendation-action" method="post">{fields}{actions}</form>
+<form action="{action_url}" method="post">{fields}{actions}</form>
 {f'<ul>{"".join(topic_rows)}</ul>' if topic_rows else ''}{audit}</div></li>"""
 
 
-def recommendations_page(store, csrf, message="", error=False):
+def recommendations_page(store, csrf, message="", error=False, *, navigation):
     monitor = Monitor(store)
     status, recs, topics, exclusions, audit = monitor.recommendation_page_data()
     profile = status["profile"]
@@ -212,37 +213,38 @@ def recommendations_page(store, csrf, message="", error=False):
     history = (f'<details><summary>历史命中与排除（最多 20 条）</summary><ul>{evaluations}</ul></details>'
                if evaluations else "")
     visible = [rec for rec in recs if rec["state"] != "removed" and rec["matched"]]
-    priority = "".join(_recommendation(rec, topics, csrf) for rec in visible if rec["topic_priority"])
-    ordinary = "".join(_recommendation(rec, topics, csrf) for rec in visible if not rec["topic_priority"])
-    reviewed = "".join(_recommendation(rec, topics, csrf) for rec in recs if rec["state"] != "removed" and not rec["matched"])
-    hidden_recs = "".join(_recommendation(rec, topics, csrf) for rec in recs if rec["state"] == "removed")
+    action_url = navigation.link("/recommendation-action")
+    priority = "".join(_recommendation(rec, topics, csrf, action_url) for rec in visible if rec["topic_priority"])
+    ordinary = "".join(_recommendation(rec, topics, csrf, action_url) for rec in visible if not rec["topic_priority"])
+    reviewed = "".join(_recommendation(rec, topics, csrf, action_url) for rec in recs if rec["state"] != "removed" and not rec["matched"])
+    hidden_recs = "".join(_recommendation(rec, topics, csrf, action_url) for rec in recs if rec["state"] == "removed")
     rows = f'<h2>课题优先</h2><ul class="paper-list">{priority}</ul>' if priority else ""
     if ordinary:
         rows += f'<h2>其他候选</h2><ul class="paper-list">{ordinary}</ul>'
     if not rows:
-        rows = '<p>暂无推荐。</p>'
+        rows = '<p class="empty">暂无推荐。</p>'
     previous = (f'<details><summary>当前未推荐的人工记录</summary><ul class="paper-list">{reviewed}</ul></details>'
                 if reviewed else "")
     removed = (f'<details><summary>已移出推荐</summary><ul class="paper-list">{hidden_recs}</ul></details>'
                if hidden_recs else "")
-    body = f"""<p><a href="/monitoring#journal-windows">期刊窗口回执</a></p>
+    body = f"""<p><a href="{navigation.link("/monitoring")}#journal-windows">期刊窗口回执</a></p>
 <section aria-label="推荐内容">{rows}{previous}{removed}</section>
 <section class="panel"><h2>研究画像</h2>{info}{excluded}{history}</section>
-<section class="panel"><h2>公众号来源</h2>{_sources(status['sources'], 'wechat')}</section>"""
-    return _page("相关推荐", body, message, error)
+<section class="panel"><h2>公众号来源</h2>{_sources(status['sources'], 'wechat', navigation)}</section>"""
+    return _page("相关推荐", body, message, error, navigation)
 
 
-def monitoring_page(store):
+def monitoring_page(store, navigation):
     sources = Monitor(store).status()["sources"]
     days = sorted({run["start"] for source in sources if source["kind"] == "journal"
                    for run in source["runs"]}, reverse=True)[:12]
-    windows = " · ".join(f'<a href="{_window_url(day)}">{day} UTC</a>' for day in days)
+    windows = " · ".join(f'<a href="{_window_url(day, navigation)}">{day} UTC</a>' for day in days)
     body = f"""
 <nav class="scope-nav" aria-label="监测与配置入口">
-<a href="#journal-windows">期刊窗口回执</a><a href="#journals">期刊列表</a><a href="/monitoring/zotero">Zotero 后台</a></nav>
+<a href="#journal-windows">期刊窗口回执</a><a href="#journals">期刊列表</a><a href="{navigation.link("/monitoring/zotero")}">Zotero 后台</a></nav>
 <section id="journal-windows" class="panel"><h2>期刊窗口回执</h2><p>{windows or '尚无期刊窗口回执。'}</p></section>
-<section id="journals" class="panel"><h2>期刊列表</h2>{_sources(sources, "journal")}</section>"""
-    return _page("监测与配置", body, "", False)
+<section id="journals" class="panel"><h2>期刊列表</h2>{_sources(sources, "journal", navigation)}</section>"""
+    return _page("监测与配置", body, "", False, navigation)
 
 
 def _window_source(source, day):
@@ -310,7 +312,7 @@ def _window_paper(paper):
             f'<ul>{"".join(map(_window_hit, paper["hits"]))}</ul>{decision_list}{audit}</div></li>')
 
 
-def journal_window_page(store, day):
+def journal_window_page(store, day, navigation):
     report = journal_window_receipt(store, day)
     sources = report["sources"]
     groups = report["groups"]
@@ -340,17 +342,17 @@ def journal_window_page(store, day):
         history_note = ''
     source_rows = ''.join(_window_source(source, day) for source in sources)
     links = f'<nav class="scope-nav" aria-label="窗口命中分组">{"".join(nav)}</nav>' if nav else ''
-    body = f"""<p><a href="/monitoring#journal-windows">返回期刊窗口回执</a></p>
+    body = f"""<p><a href="{navigation.link("/monitoring")}#journal-windows">返回期刊窗口回执</a></p>
 <p>[{day}, {report['end']}) UTC · {status}</p>
 <p>各刊成功采集、符合当轮画像且未排除的书目按身份合并。首次命中按订阅起始以来的采集窗口计算。
 能查到此前命中证据的文献计为此前已命中。此前覆盖不足且无法确认的文献列在历史不足组。</p>
 {links}
 <section class="panel"><h2>各刊回执与历史覆盖</h2><ul>{source_rows}</ul>{history_note}</section>
 {''.join(details)}"""
-    return _page("期刊窗口回执", body, "", False)
+    return _page("期刊窗口回执", body, "", False, navigation)
 
 
-def zotero_page(store, library):
+def zotero_page(store, library, navigation):
     entries = []
     for paper in store.zotero_inclusions(library):
         labels = []
@@ -364,4 +366,4 @@ def zotero_page(store, library):
 <h3>{escape(paper["title"] or "未提供题名")}</h3>
 <p class="metadata">收录课题 · {topics}</p>{zotero_recorded_status(paper, library)}</div></li>""")
     listing = f'<ul class="paper-list">{"".join(entries)}</ul>' if entries else "<p>暂无收录论文。</p>"
-    return _page("Zotero 后台", f'<section class="panel"><h2>已收录论文</h2>{listing}</section>', "", False)
+    return _page("Zotero 后台", f'<section class="panel"><h2>已收录论文</h2>{listing}</section>', "", False, navigation)

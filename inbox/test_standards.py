@@ -235,7 +235,12 @@ class StandardsTest(unittest.TestCase):
                 with self.subTest(scope=scope):
                     for route in HISTORICAL_CATALOG.paths:
                         page = get(base, route)
-                        self.assertEqual(page, public_pages.setdefault(route, page))
+                        # Only the role-specific header differs across servers.
+                        header = re.search(r'<header class="masthead">.*?</header>', page, re.S)[0]
+                        for entry in ("/monitoring", "/recommendations"):
+                            self.assertEqual(entry in header, scope is None)
+                        public = page.replace(header, "")
+                        self.assertEqual(public, public_pages.setdefault(route, public))
                         self.assertNotIn("夹具课题", page)
                     listing = get(base, PROBIOTICS_PATH)
                     self.assertIn("共 3 项", listing)

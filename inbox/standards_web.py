@@ -144,13 +144,20 @@ def direction_links(link=lambda path: path):
     return "".join(f'<li><a href="{link(path)}">{label}</a></li>' for path, label in STANDARD_DIRECTIONS)
 
 
-def directory_url(path, status="all", return_url=None):
+def directory_params(return_url):
     # Only the authorized, server-generated inbox URL is passed in here.
-    params = parse_qsl(urlsplit(return_url).query) if return_url else []
+    # The daily discovery return target belongs to the inbox, not directory filters.
+    params = [(key, value) for key, value in parse_qsl(urlsplit(return_url or "").query)
+              if key != "origin"]
     # inbox_url omits topic=1 in canonical inbox links. Keep it explicit
     # on standards routes so subsequent navigation retains the context.
     if return_url and not any(key == "topic" for key, _ in params):
         params.append(("topic", "1"))
+    return params
+
+
+def directory_url(path, status="all", return_url=None):
+    params = directory_params(return_url)
     if status != "all":
         params.append(("status", status))
     return escape(path + ("?" + urlencode(params) if params else ""))
@@ -311,7 +318,7 @@ def directory_review(record, review):
     </section>"""
 
 
-def standards_page(path, *, catalog=DEFAULT_CATALOG, status="all", return_url=None, review=None):
+def standards_page(path, *, catalog=DEFAULT_CATALOG, status="all", return_url=None, review=None, header=""):
     def link(target):
         return directory_url(target, status, return_url)
 
@@ -333,8 +340,8 @@ def standards_page(path, *, catalog=DEFAULT_CATALOG, status="all", return_url=No
     return f"""<!doctype html>
 <html lang="zh-Hans"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Research Radar · {escape(title)}</title><link rel="stylesheet" href="/style.css"></head>
-<body><main class="shell">
+<title>Research Radar · {escape(title)}</title><script src="/theme.js"></script><link rel="stylesheet" href="/style.css"></head>
+<body>{header}<main class="shell">
   <nav class="scope-nav" aria-label="标准导航">{back}{parents}</nav>
   <h1>{escape(title)}</h1>
   {body}

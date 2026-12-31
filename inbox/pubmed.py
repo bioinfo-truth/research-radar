@@ -151,24 +151,29 @@ class PubMed:
             papers = []
             for pmid in pmids:
                 row = result[pmid]
-                check(row["uid"] == pmid and not row.get("error"), "PubMed 书目标识不符")
-                title = row["title"].strip()
-                check(bool(title), "PubMed 书目缺少标题")
-                published = row.get("pubdate") or row.get("epubdate") or ""
-                sort_date = row.get("sortpubdate") or ""
-                journal = row.get("source") or ""
-                check(all(isinstance(field, str) for field in (published, sort_date, journal)),
-                      "PubMed 返回了无效书目字段")
-                article_ids = row.get("articleids")
-                doi = next((item["value"] for item in article_ids
-                            if isinstance(item, dict) and item.get("idtype") == "doi"
-                            and isinstance(item.get("value"), str)), None) if isinstance(article_ids, list) else None
-                types = row.get("pubtype")
-                publication_types = (
-                    normalize_publication_types(types)
-                    if isinstance(types, list) and all(isinstance(value, str) for value in types) else ()
-                )
-                papers.append(Paper(pmid, title, published, sort_date[:10], journal, doi, publication_types))
+                papers.append(parse_summary(pmid, row))
             return papers, sha
         except (KeyError, TypeError, ValueError, AttributeError) as error:
             raise IncompleteWindow("PubMed 返回了无效书目") from error
+
+
+def parse_summary(pmid, row):
+    """Validate one ESummary record for both strict and partial batches."""
+    check(row["uid"] == pmid and not row.get("error"), "PubMed 书目标识不符")
+    title = row["title"].strip()
+    check(bool(title), "PubMed 书目缺少标题")
+    published = row.get("pubdate") or row.get("epubdate") or ""
+    sort_date = row.get("sortpubdate") or ""
+    journal = row.get("source") or ""
+    check(all(isinstance(field, str) for field in (published, sort_date, journal)),
+          "PubMed 返回了无效书目字段")
+    article_ids = row.get("articleids")
+    doi = next((item["value"] for item in article_ids
+                if isinstance(item, dict) and item.get("idtype") == "doi"
+                and isinstance(item.get("value"), str)), None) if isinstance(article_ids, list) else None
+    types = row.get("pubtype")
+    publication_types = (
+        normalize_publication_types(types)
+        if isinstance(types, list) and all(isinstance(value, str) for value in types) else ()
+    )
+    return Paper(pmid, title, published, sort_date[:10], journal, doi, publication_types)

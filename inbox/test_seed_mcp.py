@@ -262,7 +262,7 @@ class SeedMCPTest(unittest.TestCase):
         self.assertFalse(error, receipt)
         self.assertTrue(self.track(old["id"], tracking_reason="different")[0])
         self.assertEqual(self.request(owner, "/seed-tracking", csrf=owner.token, topic=1, version=self.v1,
-                                      seed_id=old["id"], tracking=0)[0], 303)
+                                      seed_id=old["id"], tracking=0, tracking_revision=1)[0], 303)
         self.assertEqual(self.track(old["id"]), (False, receipt))  # A later web decision also wins.
         old_after, = self.read(1)["seeds"]
         self.assertEqual(old_after, dict(old, tracking_reason=TRACK_REASON))
@@ -281,7 +281,7 @@ class SeedMCPTest(unittest.TestCase):
             self.assertIn("版本", body["error"])
         self.assertTrue(self.track(old["id"], expected_version=v3, request_key="old-seed-id")[0])
         self.assertEqual(self.read(1), copied)
-        self.assertEqual(dict(self.a.seeds(self.v1)[0]), dict(old_after, tracking=0))
+        self.assertEqual(dict(self.a.seeds(self.v1)[0]), dict(old_after, tracking=0, tracking_revision=2))
         self.assertEqual(self.read(2)["seeds"], [])
         RECEIPTS["compatibility_and_rejections"] = {
             "web_seed": old_after, "reader_post_status": 403, "reader_mcp_status": 404,

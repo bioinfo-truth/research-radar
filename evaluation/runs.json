@@ -1,0 +1,52 @@
+{
+  "query1-rule1": {
+    "A": {
+      "pmids":["101","104","106","108"], "other_hits":["doi:10.9999/mock","source:openalex:w104"],
+      "fetched":["pmid:101","doi:10.9999/mock","pmid:104","source:openalex:w104","pmid:106","pmid:108"],
+      "identifier":{"pmid:101":1,"doi:10.9999/mock":1,"pmid:104":4,"source:openalex:w104":40,"pmid:106":6,"pmid:108":8},
+      "topic_work":[1,4,40,6,8],
+      "papers":[
+        {"id":1,"triage":{"auto":{"tier":"review"},"revisions":[{"tier":"priority","reason":"A match"}]},"decision":"include"},
+        {"id":6,"triage":{"auto":{"tier":"review","reason":"missing abstract"},"revisions":[]}},
+        {"id":8,"triage":{"auto":{"tier":"background"},"revisions":[]}}
+      ]
+    },
+    "B": {
+      "pmids":["101","103","105","107"], "other_hits":[],
+      "fetched":["pmid:101","pmid:105","pmid:107"],
+      "identifier":{"pmid:101":1,"pmid:105":5,"pmid:107":7},
+      "topic_work":[1,7],
+      "papers":[
+        {"id":1,"triage":{"auto":{"tier":"priority"},"revisions":[]},"decision":"exclude"},
+        {"id":7,"triage":{"auto":{"tier":"review"},"revisions":[]}}
+      ]
+    }
+  },
+  "query2-model2": {
+    "A": {
+      "pmids":["101","102","104","106","108"], "other_hits":["doi:10.9999/mock","source:openalex:w104"],
+      "fetched":["pmid:101","doi:10.9999/mock","pmid:102","pmid:104","source:openalex:w104","pmid:106","pmid:108"],
+      "identifier":{"pmid:101":1,"doi:10.9999/mock":1,"pmid:102":2,"pmid:104":4,"source:openalex:w104":4,"pmid:106":6,"pmid:108":8},
+      "topic_work":[1,2,4,6,8],
+      "papers":[
+        {"id":1,"triage":{"auto":{"tier":"background"},"revisions":[{"tier":"priority","reason":"A match"}]},"decision":"include"},
+        {"id":2,"triage":{"auto":{"tier":"priority"},"revisions":[]},"decision":"include"},
+        {"id":4,"triage":{"auto":{"tier":"background"},"revisions":[]},"decision":"include"},
+        {"id":6,"triage":{"auto":{"tier":"review"},"error":"model unavailable","revisions":[]}},
+        {"id":8,"triage":{"auto":{"tier":"priority"},"revisions":[]}}
+      ]
+    },
+    "B": {
+      "pmids":["101","103","105","107"], "other_hits":[],
+      "fetched":["pmid:101","pmid:103","pmid:105","pmid:107"],
+      "identifier":{"pmid:101":1,"pmid:103":3,"pmid:105":5,"pmid:107":7},
+      "topic_work":[1,3,5,7],
+      "papers":[
+        {"id":1,"triage":{"auto":{"tier":"background"},"revisions":[]},"decision":"exclude"},
+        {"id":3,"triage":{"auto":{"tier":"priority"},"revisions":[]},"decision":"include"},
+        {"id":5,"triage":{"auto":{"tier":"review"},"revisions":[]},"decision":"include"},
+        {"id":7,"triage":{"auto":null,"error":"model timeout","revisions":[]}}
+      ]
+    }
+  }
+}

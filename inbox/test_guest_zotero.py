@@ -83,7 +83,20 @@ class Provider:
             lib["version"] += 1
             row["version"] = lib["version"]
             return Response("", 204)
-        assert version == lib["version"] and request.method == "POST"
+        assert request.method == "POST"
+        if kind == "items" and "key" in data[0]:
+            if version != lib["version"]:
+                return Response({}, 412)
+            change, = data
+            assert set(change) == {"key", "version", "collections"}
+            row, = [r for r in rows if r["key"] == change["key"]]
+            if row["version"] != change["version"]:
+                return Response({"failed": {"0": {"code": 412}}})
+            row["data"]["collections"] = change["collections"]
+            lib["version"] += 1
+            row["version"] = lib["version"]
+            return Response({"successful": {"0": row}})
+        assert version == lib["version"]
         fault = self.fail.pop(data[0].get("title"), None)
         if fault == "before":
             return Response({"failed": {"0": {"code": 503}}})
@@ -279,6 +292,7 @@ class GuestTest(unittest.TestCase):
         self.login()
         lib = self.provider.libraries["11"]
         lib["collections"].append(dict(key="BBBBBBBB", data=dict(name="Existing")))
+        lib["version"] = 4  # The approved snapshot is newer than the matched item.
         original = dict(itemType="journalArticle", DOI="https://doi.org/10.0000/1",
                         title="Curated", tags=["screened"], collections=["CCCCCCCC"],
                         extra="Human decision", relations={"x": "y"})
@@ -296,7 +310,8 @@ class GuestTest(unittest.TestCase):
         result = self.wait(fields)
         self.assertEqual((result["reused"], result["review"], result["failed"]), (1, 3, 0))
         self.assertEqual(lib["items"][0]["data"], dict(original, collections=["CCCCCCCC", "BBBBBBBB"]))
-        self.assertEqual(self.provider.writes, [("11", "items", {"collections": ["CCCCCCCC", "BBBBBBBB"]})])
+        self.assertEqual(self.provider.writes, [("11", "items", [
+            {"key": "DDDDDDDD", "version": 1, "collections": ["CCCCCCCC", "BBBBBBBB"]}])])
 
     def test_simultaneous_confirmations_and_disable(self):
         from concurrent.futures import ThreadPoolExecutor
@@ -394,6 +409,52 @@ class GuestTest(unittest.TestCase):
         self.call("retry", status=403, request_id=fields["request_id"])
         self.call(SEARCH, status=403, **stale)
         self.assertEqual(self.pubmed.call_count, 2)
+
+    def test_rename_at_membership_write(self):
+        for ids in (["101", "102"], ["101"]):
+            with self.subTest(ids=ids):
+                self.login()
+                lib = self.provider.libraries["11"]
+                target = dict(key="BBBBBBBB", data=dict(name="Wait"))
+                item = dict(key="CCCCCCCC", version=1, data=dict(
+                    itemType="journalArticle", extra="PMID: 101", collections=["DDDDDDDD"]))
+                lib.update(collections=[target], items=[item], version=4)
+                ref = self.call("connection", topic_id=TOPIC)["collections"][0]["ref"]
+                self.call("settings", topic_id=TOPIC, enabled=True, collection_ref=ref)
+                fields, stale = self.prepare(), self.prepare()
+                self.upstream(ids)
+                original = self.provider.open
+                attempts = []
+
+                def rename(request, **kwargs):
+                    if request.method == "GET":
+                        return original(request, **kwargs)
+                    # After the last read, before the provider checks the write.
+                    if not attempts:
+                        target["data"]["name"] = "Archived"
+                        lib["version"] += 1
+                    response = original(request, **kwargs)
+                    attempts.append((request.method, request.headers["If-unmodified-since-version"],
+                                     response.status))
+                    return response
+
+                with patch.object(self.provider, "open", rename):
+                    self.call(SEARCH, **fields)
+                    result = self.wait(fields)
+                    # Restore the name to distinguish persisted invalidation from
+                    # a temporary preview mismatch, even on the very last item.
+                    target["data"]["name"] = "Wait"
+                    lib["version"] += 1
+                    enabled = self.call("preview", topic_id=TOPIC)["enabled"]
+                    self.assertEqual((item["data"]["collections"], item["version"], attempts, enabled, result),
+                                     (["DDDDDDDD"], 1, [("POST", "4", 412)], False,
+                                      dict(state="failed", failed=len(ids), created=0, reused=0,
+                                           retryable=0, review=0)))
+                    self.call("retry", status=403, request_id=fields["request_id"])
+                    self.call(SEARCH, status=403, **stale)
+                    self.assertEqual(len(attempts), 1)
+                    self.assertEqual(self.pubmed.call_count, 2)
+                    self.pubmed.reset_mock()
 
     def test_no_writes_and_dates(self):
         self.login()

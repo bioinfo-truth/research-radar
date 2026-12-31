@@ -183,6 +183,17 @@ function mergeBatches(saved, local) {
 // this page until a verified merge succeeds or the topic is reset.
 const bufferedResults = new Map();
 
+// A sibling can change the baseline without replacing this editor's input.
+// Keep the version counter paired with its query for the next explicit save.
+function adoptSaved(topic, record) {
+  if (record.version > topic.version) {
+    topic.version = record.version;
+    topic.last = record.last;
+  }
+  topic.saved = record.saved;
+  topic.savedVersion = record.savedVersion;
+}
+
 // Called under the storage lock. Stage saves and reservations together so
 // failed writes cannot enroll a draft or leave a phantom batch in memory.
 function storeTopic(latest, topic, changes, reservation) {
@@ -204,6 +215,9 @@ function storeTopic(latest, topic, changes, reservation) {
   if (!persistent) return false;
   bufferedResults.delete(topic);
   state = latest;
+  // A result-only write may see a sibling save before its storage event.
+  // Compare the untouched editor input against what we actually committed.
+  if (!changes) adoptSaved(topic, saved);
   Object.assign(topic, changes, {batches, version});
   listTopics();
   return true;
@@ -306,6 +320,8 @@ window.addEventListener("storage", event => {
       flushResults(local);
     }
     if (pending.has(local)) {
+      // Keep the in-flight query and draft, but not a stale save indicator.
+      adoptSaved(local, saved);
       local.batches = mergeBatches(saved.batches, local.batches);
       if (local === current) displaySearch();
       continue;
@@ -314,7 +330,10 @@ window.addEventListener("storage", event => {
     const editing = !same(local.input, local.saved) ||
       (view?.edited && view.query !== local.saved?.query);
     Object.assign(local, saved);
-    if (editing) continue;
+    if (editing) {
+      if (local === current) displaySearch();
+      continue;
+    }
     local.input = saved.saved;
     draftViews.delete(local);
     if (local === current) {

@@ -11,7 +11,7 @@ async function drain() {
   for (let i = 0; i < 40; ++i) await Promise.resolve();
 }
 const input = {name: "sample", query: "alpha", basis: "sample", start: "", end: ""};
-const old = {...input, batch_id: "old", state: "complete", items: [], hit_count: 0, fetched_count: 0};
+const old = {...input, batch_id: "old", version: 1, limit: 10, unique_count: 0, state: "complete", items: [], hit_count: 0, fetched_count: 0};
 const key = "research-radar-guest-pubmed-v1";
 const result = id => ({source: "PubMed", state: "complete", hit_count: 0, fetched_count: 0,
   limit: 10, items: [], reason: id});
@@ -97,6 +97,7 @@ function origin(locks = true, split = false) {
       else page.events.push(value);
     }
   }
+  env.syncSnapshot = name => { pages.get(name).raw = raw; };
   env.deliver = name => {
     const page = pages.get(name);
     page.raw = raw;
@@ -216,6 +217,8 @@ function origin(locks = true, split = false) {
         save: () => find("#save-topic").onclick(),
         reset: () => find("#reset").onclick(),
         idle: () => !pending.size && (!current || !searchForm.querySelector(".primary").disabled),
+        view: () => [find("#topic-query").value, find("#search-state").textContent,
+          find("#save-search").hidden, find("#save-search").disabled],
         message: () => find("#search-state").textContent,
         rows: () => current.batches,
         recover(batch) {
@@ -273,6 +276,38 @@ async function run(label, test) {
 }
 (async () => {
   for (const mode of ["both", "mixed", "saveFirst", "serial", "save"]) await run("T1/T2 " + mode, () => pair(mode));
+  for (const deliver of [true, false]) await run("ordinary reply after sibling save " + deliver, async () => {
+    // Also cover writeback reading beta before the storage event is handled.
+    const e = origin(true, true), a = e.page("A"), b = e.page("B");
+    a.submit(false, false);
+    await drain();
+    check(e.requests.length === 1 && e.requests[0].path === "/api/pubmed/search", "ordinary pending");
+    b.edit();
+    await b.save();
+    if (deliver) e.deliver("A");
+    else e.syncSnapshot("A");
+    const unsaved = ([query, message, hidden, disabled], busy) =>
+      query === "alpha" && message.includes("条件未保存") && !hidden && disabled === busy;
+    const saved = ([query, message, hidden, disabled]) =>
+      query === "beta" && message.startsWith("已保存 v2") && hidden && !disabled;
+    log("before reply", JSON.stringify([a.view(), b.view()]));
+    if (deliver) check(unsaved(a.view(), true), "pending alpha is unsaved with disabled combined action");
+    check(saved(b.view()), "beta saved on B");
+    e.requests[0].reply();
+    await drain();
+    e.deliver("B");
+    const fresh = e.page("reload");
+    log("after reply", JSON.stringify([a.view(), b.view(), fresh.view(), e.rows().map(row => row.query)]));
+    check(a.idle() && unsaved(a.view(), false), "alpha remains editable and can be saved");
+    check(saved(b.view()) && saved(fresh.view()) && e.topic().saved.query === "beta", "beta survives reload");
+    check([a, b, fresh].every(tab => tab.rows().length === 2 && tab.rows()[0].batch_id === "old" &&
+      tab.rows()[1].query === "alpha" && tab.rows()[1].version === 1 &&
+      tab.rows()[1].batch_id === e.rows()[1].batch_id && tab.rows()[1].state === "complete") &&
+      e.requests.length === 1, "one original alpha response across pages");
+    await a.save();
+    check(e.topic().saved.query === "alpha" && e.topic().savedVersion === 3 &&
+      e.requests.length === 1, "explicitly saving retained alpha advances past beta without searching");
+  });
   await run("T2 reverse successes", async () => {
     const e = origin(), a = e.page("A"), b = e.page("B");
     e.interrupt = () => b.submit();

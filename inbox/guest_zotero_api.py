@@ -90,13 +90,23 @@ class PersonalLibrary(ZoteroAPI):
         if not isinstance(memberships, list):
             raise ZoteroError("Incomplete memberships")
         if key not in memberships:
+            # A single-item PATCH conditions only on the item version. Use
+            # the multi-object endpoint with a library precondition as well
+            # as the existing item's key/version. Never retry via PATCH.
+            if type(item.get("version")) is not int or not 0 < item["version"] <= version:
+                raise ZoteroError("Unverified item version")
+            change = dict(key=item["key"], version=item["version"],
+                          collections=memberships + [key])
             guard()
-            status, _, _ = self._request(
-                self._url("items/" + item["key"]), method="PATCH",
-                headers={"Content-Type": "application/json",
-                         "If-Unmodified-Since-Version": str(int(item["version"]))},
-                data=json.dumps({"collections": memberships + [key]}).encode())
-            self._check(status, 204)
+            try:
+                updated = self.create(change, version)
+            finally:
+                # Even the last row (or a lost reply) must detect a changed
+                # target and invalidate previews/retries for this revision.
+                self.target(name, key, guard)
+            if (updated["key"] != item["key"] or
+                    set(updated["data"]["collections"]) != set(change["collections"])):
+                raise ZoteroError("Unconfirmed collection membership")
         return "reused"
 
 

@@ -14,6 +14,7 @@ from urllib.parse import parse_qs, urlsplit
 from . import guest_pubmed
 from .guest_server import GuestServer
 from .guest_zotero import GuestZotero, OAuth, SEARCH
+from .guest_zotero_api import PersonalLibrary, ZoteroError
 from .test_guest_pubmed import page, summaries
 
 try:
@@ -85,14 +86,16 @@ class Provider:
             return Response("", 204)
         assert request.method == "POST"
         if kind == "items" and "key" in data[0]:
-            if version != lib["version"]:
-                return Response({}, 412)
+            # Alternative preconditions, never assume both. Model a server
+            # that prefers an explicit object version and replaces all data.
             change, = data
-            assert set(change) == {"key", "version", "collections"}
             row, = [r for r in rows if r["key"] == change["key"]]
-            if row["version"] != change["version"]:
-                return Response({"failed": {"0": {"code": 412}}})
-            row["data"]["collections"] = change["collections"]
+            if "version" in change:
+                if row["version"] != change["version"]:
+                    return Response({"failed": {"0": {"code": 412}}})
+            elif version != lib["version"]:
+                return Response({}, 412)
+            row["data"] = {k: v for k, v in change.items() if k not in ("key", "version")}
             lib["version"] += 1
             row["version"] = lib["version"]
             return Response({"successful": {"0": row}})
@@ -108,6 +111,41 @@ class Provider:
         if fault == "after":
             raise TimeoutError
         return Response({"successful": {"0": row}})
+
+
+class MembershipResponseTest(unittest.TestCase):
+    def test_single_object_result(self):
+        key = "CCCCCCCC"
+        target = "BBBBBBBB"
+        data = dict(itemType="journalArticle", key=key, version=1, title="Curated",
+                    extra="PMID: 101", collections=["DDDDDDDD"], creators=[{"name": "Team"}])
+        item = dict(key=key, version=1, data=data)
+        updated = dict(data, version=5, collections=["DDDDDDDD", target])
+        row = dict(key=key, version=5, data=updated)
+        ok = {"0": row}
+        failed = {"0": {"code": 412}}
+        paper = dict(pmid="101", doi="", title="Candidate")
+        for reply in ({"successful": ok}, {"failed": failed}, {"unchanged": {"0": key}},
+                      {"successful": ok, "failed": failed}, {"successful": {"1": row}},
+                      {"successful": ok, "failed": None}, {"successful": {"0": row, "1": row}},
+                      {"successful": {"0": dict(row, key="EEEEEEEE")}},
+                      {"successful": {"0": dict(row, data=dict(updated, title=""))}},
+                      {"successful": {"0": dict(row, data=dict(updated, collections=[target]))}}):
+            with self.subTest(reply=reply):
+                api = PersonalLibrary("11", "synthetic")
+                api.target_version = 4
+                with patch.object(api, "top", return_value=(4, [item])), \
+                        patch.object(api, "collections", return_value=(5, {target: "Wait"})), \
+                        patch.object(api, "_request", return_value=(200, {}, json.dumps(reply))) as send:
+                    if reply == {"successful": ok}:
+                        self.assertEqual(api.sync_one(paper, target, "Wait", lambda: None), "reused")
+                    else:
+                        with self.assertRaises(ZoteroError):
+                            api.sync_one(paper, target, "Wait", lambda: None)
+                    self.assertEqual(send.call_count, 1)
+                    self.assertEqual(send.call_args.kwargs["headers"]["If-Unmodified-Since-Version"], "4")
+                    self.assertEqual(json.loads(send.call_args.kwargs["data"]),
+                                     [{k: v for k, v in updated.items() if k != "version"}])
 
 
 @unittest.skipUnless(Fernet, "Optional guest OAuth dependencies required")
@@ -310,8 +348,10 @@ class GuestTest(unittest.TestCase):
         result = self.wait(fields)
         self.assertEqual((result["reused"], result["review"], result["failed"]), (1, 3, 0))
         self.assertEqual(lib["items"][0]["data"], dict(original, collections=["CCCCCCCC", "BBBBBBBB"]))
+        # The item was read at v1 but the write must use only the library
+        # version. Check the full wire object, including the original fields.
         self.assertEqual(self.provider.writes, [("11", "items", [
-            {"key": "DDDDDDDD", "version": 1, "collections": ["CCCCCCCC", "BBBBBBBB"]}])])
+            dict(original, key="DDDDDDDD", collections=["CCCCCCCC", "BBBBBBBB"])])])
 
     def test_simultaneous_confirmations_and_disable(self):
         from concurrent.futures import ThreadPoolExecutor
@@ -453,6 +493,59 @@ class GuestTest(unittest.TestCase):
                     self.call("retry", status=403, request_id=fields["request_id"])
                     self.call(SEARCH, status=403, **stale)
                     self.assertEqual(len(attempts), 1)
+                    self.assertEqual(self.pubmed.call_count, 2)
+                    self.pubmed.reset_mock()
+
+    def test_last_membership_conflict_then_target_timeout(self):
+        for per_object in (False, True):
+            with self.subTest(per_object=per_object):
+                self.login()
+                lib = self.provider.libraries["11"]
+                target = dict(key="BBBBBBBB", data=dict(name="Wait"))
+                item = dict(key="CCCCCCCC", version=1, data=dict(
+                    itemType="journalArticle", extra="PMID: 101", collections=["DDDDDDDD"]))
+                lib.update(collections=[target], items=[item], version=4)
+                ref = self.call("connection", topic_id=TOPIC)["collections"][0]["ref"]
+                self.call("settings", topic_id=TOPIC, enabled=True, collection_ref=ref)
+                fields, stale = self.prepare(), self.prepare()
+                self.upstream(["101"])
+                original = self.provider.open
+                events = []
+
+                def conflict(request, **kwargs):
+                    if request.method != "GET":
+                        if not events:
+                            target["data"]["name"] = "Archived"
+                            lib["version"] += 1
+                            events.append("conflict")
+                            if per_object:
+                                return Response({"failed": {"0": {"code": 412}}})
+                            return Response({}, 412)
+                        events.append("extra write")
+                    elif events == ["conflict"] and "/collections?" in request.full_url:
+                        events.append("timeout")
+                        raise TimeoutError
+                    return original(request, **kwargs)
+
+                with patch.object(self.provider, "open", conflict):
+                    response = self.call(SEARCH, **fields)
+                    result = self.wait(fields)
+                    self.assertEqual(events, ["conflict", "timeout"])
+                    target["data"]["name"] = "Wait"
+                    lib["version"] += 1
+                    rid = fields["request_id"]
+                    recovered = self.call("status", request_id=rid, recover=True)
+                    self.assertEqual(recovered["status"], 200)
+                    self.assertEqual(recovered["response"], {k: v for k, v in response.items() if k != "sync"})
+                    self.assertEqual(recovered["sync"], result)
+                    self.assertEqual(result, dict(state="failed", failed=1, created=0, reused=0,
+                                                  retryable=0, review=0))
+                    self.assertFalse(self.call("preview", topic_id=TOPIC)["enabled"])
+                    self.call("retry", status=403, request_id=rid)
+                    self.call(SEARCH, status=403, **stale)
+                    self.assertEqual(events, ["conflict", "timeout"])
+                    self.assertEqual(item["data"]["collections"], ["DDDDDDDD"])
+                    self.assertEqual(item["version"], 1)
                     self.assertEqual(self.pubmed.call_count, 2)
                     self.pubmed.reset_mock()
 

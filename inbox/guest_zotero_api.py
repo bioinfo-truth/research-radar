@@ -8,7 +8,7 @@ from .zotero_api import API_ROOT, NoRedirect, ZoteroAPI, ZoteroError
 
 
 class TargetChanged(Exception):
-    """The approved collection is missing, renamed or ambiguous."""
+    """The approved collection is missing, renamed or cannot be confirmed."""
 
 
 class PersonalLibrary(ZoteroAPI):
@@ -89,25 +89,71 @@ class PersonalLibrary(ZoteroAPI):
         memberships = item["data"]["collections"]
         if not isinstance(memberships, list):
             raise ZoteroError("Incomplete memberships")
-        if key not in memberships:
-            # A single-item PATCH conditions only on the item version. Use
-            # the multi-object endpoint with a library precondition as well
-            # as the existing item's key/version. Never retry via PATCH.
-            if type(item.get("version")) is not int or not 0 < item["version"] <= version:
-                raise ZoteroError("Unverified item version")
-            change = dict(key=item["key"], version=item["version"],
-                          collections=memberships + [key])
-            guard()
+        if key in memberships:
+            return "reused"
+        data = item["data"]
+        if (type(item.get("version")) is not int or not 0 < item["version"] <= version
+                or data.get("key", item["key"]) != item["key"]
+                or data.get("version", item["version"]) != item["version"]
+                or not data.get("itemType")):
+            raise ZoteroError("Unverified item snapshot")
+
+        # v3 multi-object writes have alternative preconditions. Only the
+        # library snapshot covers the collection AND the item. Send the full
+        # data object (no PATCH semantics), omitting the object precondition.
+        change = dict(data, key=item["key"], collections=data["collections"] + [key])
+        change.pop("version", None)
+        payload = json.dumps([change]).encode()
+        guard()
+        conflict = False
+        try:
+            self._update_membership(change, payload, version)
+        except ZoteroError as error:
+            conflict = error.status == 412
+            raise
+        finally:
+            # Check even on the final row or a lost reply. A conflict with
+            # an unverifiable target invalidates the entire configuration.
             try:
-                updated = self.create(change, version)
-            finally:
-                # Even the last row (or a lost reply) must detect a changed
-                # target and invalidate previews/retries for this revision.
                 self.target(name, key, guard)
-            if (updated["key"] != item["key"] or
-                    set(updated["data"]["collections"]) != set(change["collections"])):
-                raise ZoteroError("Unconfirmed collection membership")
+            except Exception as error:
+                if conflict:
+                    raise TargetChanged from error
+                raise
         return "reused"
+
+    def _update_membership(self, change, payload, version):
+        status, _, body = self._request(
+            self._url("items"), method="POST", data=payload,
+            headers={"Content-Type": "application/json", "If-Unmodified-Since-Version": str(version)})
+        self._check(status)
+        result = self._json(body, dict)
+        failed = result.get("failed", {})
+        if not isinstance(failed, dict) or not isinstance(failed.get("0", {}), dict):
+            raise ZoteroError("Invalid membership result")
+        if failed:
+            code = failed.get("0", {}).get("code")
+            if code in (401, 403):
+                self.denied = True
+            if type(code) is int and code >= 400:
+                self._check(code)
+            raise ZoteroError("Membership update failed")
+        successful = result.get("successful")
+        if (result.get("unchanged", {}) != {} or not isinstance(successful, dict)
+                or set(successful) != {"0"}):
+            raise ZoteroError("Unconfirmed membership update")
+        updated = successful["0"]
+        self._validate_items([updated])
+        actual = updated["data"]
+        if (updated["key"] != change["key"] or type(updated.get("version")) is not int
+                or updated["version"] <= version
+                or actual.get("version", updated["version"]) != updated["version"]
+                or actual.get("key", change["key"]) != change["key"]
+                or not isinstance(actual.get("collections"), list)
+                or set(actual["collections"]) != set(change["collections"])
+                or any(field not in actual or actual[field] != value for field, value in change.items()
+                       if field not in ("key", "collections", "dateModified"))):
+            raise ZoteroError("Unverified membership or item data")
 
 
 class OAuth:

@@ -156,7 +156,7 @@ def build_live(output):
 <div class="panel-heading"><h1>PubMed 公开题录实查</h1><button id="reset">重置本机课题</button></div>
 <aside role="note" class="notice"><strong>一次性检索 · 无需登录</strong>　
 检索式和日期将通过本站发往 PubMed，请勿输入私人或临床资料。每次最多取回 50 条，不开启订阅。
-课题和记录仅保存在当前浏览器，与离线合成样例分开。</aside>
+保存的课题和检索记录留在当前浏览器。仅在你开启同步并确认检索后，本站才向 Zotero 发送实取题录。</aside>
 <noscript>请启用 JavaScript 以检索题录。</noscript>
 <p id="storage" class="error" role="alert"></p><p role="status"></p>
 <section id="guest-search">
@@ -164,6 +164,24 @@ def build_live(output):
     <button class="primary" id="create-topic">新建课题</button></div>
   <div id="saved-topics"></div>
   <div id="editor" hidden>
+    <details id="z-settings" hidden>
+      <summary>我的 Zotero · 连接与待筛分类</summary>
+      <p>请在新窗口授权本人的个人文库，返回后核验。同步批次的实取题录在本站加密保留至连接到期（最长 24 小时），用于回查和重试。断开将删除本站连接和回执，远端撤权请到 Zotero。共用设备上还请清除本机记录。</p>
+      <p id="z-status" role="status"></p>
+      <div class="draft-actions">
+        <button id="z-connect">连接 Zotero</button>
+        <button id="z-refresh">核验连接</button>
+        <button id="z-disconnect" hidden>断开连接</button>
+      </div>
+      <div id="z-options" hidden>
+        <label>本课题的待筛分类<select id="z-choice"></select></label>
+        <label id="z-new">新分类别名（最多 32 字，仅文字、数字、空格、下划线或短横线，请勿填写私人课题名）<input id="z-alias" maxlength="32" autocomplete="off" spellcheck="false"></label>
+        <div class="draft-actions">
+          <button id="z-enable">应用分类并开启同步</button>
+          <button id="z-disable">停用同步</button>
+        </div>
+      </div>
+    </details>
     <form autocomplete="off" novalidate>
       <label for="topic-name">你想研究什么？（用作课题名称，可改）</label>
       <input id="topic-name" spellcheck="false" aria-describedby="topic-help" placeholder="输入课题或研究问题">
@@ -184,17 +202,27 @@ def build_live(output):
         <p id="query-help">保存和检索时去掉首尾空白，换行转为空格。请核对实际检索式。</p>
         <strong id="query-count" aria-live="polite"></strong>
         <div id="query-preview"></div>
-        <p class="muted" id="search-help">日期留空表示不限。限定区间请同时填写 PubMed 建档日（crdt，含首尾），发表年另列。</p>
+        <strong id="date-preview" aria-live="polite"></strong>
+        <div class="draft-actions">
+          <button type="button" id="date-recent">近 2 年</button>
+          <button type="button" id="date-all">不限日期</button>
+        </div>
+        <p class="muted" id="search-help">按本地日历计算，含首尾。可直接修改起止日，全部留空表示不限。建档日（crdt）与发表年不同。历史回溯或荟萃检索请核对覆盖范围，每轮最多取 50 条。</p>
         <label>建档起日<input type="date" id="topic-start"></label>
         <label>建档止日<input type="date" id="topic-end"></label>
+        <div id="z-plan" hidden>
+          <p id="z-target" aria-live="polite"></p>
+          <label class="check" hidden><input type="checkbox" id="z-only">仅检索，不写入 Zotero</label>
+        </div>
         <p id="send-scope">确认后仅将上方预览式和建档日期经本站发送至 PubMed，不另发课题名。单独保存仅写入本机。</p>
-        <button type="button" id="save-search" aria-describedby="query-preview send-scope">保存课题并确认检索 PubMed</button>
+        <button type="button" id="save-search" aria-describedby="query-preview date-preview z-target send-scope">保存课题并确认检索 PubMed</button>
         <button type="button" id="save-topic">保存课题</button>
-        <button type="button" class="primary" aria-describedby="query-preview send-scope">确认检索 PubMed</button>
+        <button type="button" class="primary" aria-describedby="query-preview date-preview z-target send-scope">确认检索 PubMed</button>
       </div>
     </form>
     <p class="muted">新课题只查一次不会保存。已保存课题自动记录每轮检索。修改条件后请再点保存课题，刷新会清除未保存的草稿。</p>
     <p id="search-state" aria-live="polite"></p>
+    <div id="z-receipt" aria-live="polite"></div>
     <div id="collection"><div id="round"></div></div>
   </div>
 </section>

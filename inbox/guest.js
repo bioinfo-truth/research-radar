@@ -98,7 +98,8 @@ function openTopic(topic) {
   for (const key of fields) find("#topic-" + key).value = topic.input[key];
   listTopics();
   if (live) showDraft();
-  displaySearch();
+  if (live && zotero) loadConnection(topic);
+  else displaySearch();
   find("#topic-name").focus();
 }
 
@@ -110,6 +111,7 @@ function readInput() {
 find("#create-topic").onclick = () => {
   searchForm.reset();
   current = null;
+  if (live) recentDates();
   const topic = {id: "T" + crypto.getRandomValues(new Uint32Array(2)).join("-"),
                  input: readInput(), version: 0, batches: []};
   drafts.set(topic.id, topic);
@@ -149,30 +151,31 @@ function versionForInput() {
   return current.version;
 }
 
-find("#save-topic").onclick = () => {
+find("#save-topic").onclick = async () => {
   current.input = readInput();
   const problem = validation(current.input);
   if (problem) {
     displaySearch("保存" + problem);
     return;
   }
-  saveCurrent();
-  displaySearch();
-};
-
-function saveCurrent() {
-  const {saved, savedVersion, last, version} = current;
+  if (live) {
+    const topic = current;
+    if (saving.has(topic)) return;
+    const input = topic.input;
+    const changes = {saved: input, savedVersion: versionForInput(), last: input};
+    // A draft awaiting its first save must not dispatch as a one-off.
+    saving.add(topic);
+    displaySearch("", false);
+    const ok = await commitTopic(latest => storeTopic(latest, topic, changes));
+    saving.delete(topic);
+    if (current === topic) displaySearch(ok ? "" : "保存失败，请检查本机记录");
+    return;
+  }
   current.saved = current.input;
   current.savedVersion = versionForInput();
   persistSearch();
-  if (live && !persistent) {
-    // A failed write must not enroll a draft in a later, unrelated save.
-    Object.assign(current, {saved, savedVersion, last, version});
-    listTopics();
-    return false;
-  }
-  return true;
-}
+  displaySearch();
+};
 
 searchForm.oninput = event => {
   if (!fields.some(key => event.target.id === "topic-" + key)) return;
@@ -192,7 +195,7 @@ async function executeSearch(event, save = false) {
   event.preventDefault();
   const topic = current;
   // A fast response can finish between clicks of the same double-click.
-  if (live && (event.detail > 1 || pending.has(topic))) return;
+  if (live && (event.detail > 1 || pending.has(topic) || saving.has(topic))) return;
   const preview = current.input;
   current.input = readInput();
   const problem = validation(current.input);
@@ -206,18 +209,14 @@ async function executeSearch(event, save = false) {
     return;
   }
   if (live && !confirmDraft()) return;
-  if (save && !saveCurrent()) {
-    displaySearch("保存失败，未发送检索请求", false);
-    return;
-  }
+  const suffix = live ? crypto.getRandomValues(new Uint32Array(3)).join("-") : current.batches.length + 1;
   const batch = {...current.input, topic_id: current.id, version: versionForInput(),
-    batch_id: current.id + "-" + (current.batches.length + 1), source, date_basis: "crdt",
+    batch_id: current.id + "-" + suffix, source, date_basis: "crdt",
     executed_at: new Date().toISOString(), state: "failed", problem};
   if (problem) {
     if (problem.startsWith("未完成")) batch.state = "incomplete";
   } else if (live) {
-    await searchLive(topic, batch);
-    if (drafts.get(topic.id) !== topic) return;
+    return searchLive(topic, batch, save);
   } else {
     searchDemo(batch);
   }
@@ -255,8 +254,9 @@ function exportButtons(papers, batches) {
   controls.setAttribute("aria-label", batches.length === 1 ? "下载批次 " + batches[0].batch_id : "下载全部批次");
   controls.className = "exports";
   if (papers.length) controls.append(action("下载待筛题录 CSV", () => downloadCsv("待筛题录",
-    ["title", "authors", "year", "journal", "pmid", "doi", "source", "batch_ids"],
-    papers.map(p => ({...p, batch_ids: p.batch_ids.join("|")})))));
+    ["title", "authors", "year", "journal", "pmid", "doi", "source", "batch_ids",
+     ...(live ? ["date_basis", "start", "end"] : [])],
+    papers.map(p => ({...p, batch_ids: p.batch_ids.join("|"), ...(live ? citationDates(p, batches) : {})})))));
   controls.append(action("下载检索记录 CSV", () => downloadCsv("检索记录",
     ["topic_id", "version", "batch_id", "source", "query", "date_basis", "start", "end",
      "executed_at", "state", "hit_count", "unique_count",
@@ -272,13 +272,14 @@ function displaySearch(message = "", rebuild = true) {
   const savedText = same(input, saved) ? "已保存 v" + current.savedVersion : "条件未保存";
   const busy = live && pending.has(current);
   const submit = searchForm.querySelector(".primary");
-  submit.disabled = busy;
+  submit.disabled = busy || (live && saving.has(current));
   if (live) {
     const combined = find("#save-search");
     combined.hidden = same(input, saved);
-    combined.disabled = busy;
+    combined.disabled = submit.disabled;
     submit.textContent = busy ? "检索中…" : saved ? "确认检索 PubMed" : "只查一次 · 确认检索 PubMed";
     previewDraft();
+    renderReceipt(find("#z-receipt"), active);
   }
   line.dataset.state = message ? "failed" : active?.state || "";
   line.textContent = [busy ? "正在检索 PubMed" : "", persistent ? savedText : "保存失败，仅本页有效", message,
@@ -297,10 +298,14 @@ function displaySearch(message = "", rebuild = true) {
   const hits = included.reduce((sum, batch) => sum + batch.hit_count, 0);
   collection.append(element("h3", "本课题 · 全部批次"));
   if (live) {
+    const unresolved = batches.filter(needsRecovery).length;
     const fetched = included.reduce((sum, batch) => sum + batch.fetched_count, 0);
+    const totals = unresolved
+      ? `已确认实取 ${fetched} 条 · 另有 ${unresolved} 轮待核`
+      : `实取 ${fetched} 条`;
     const unknown = !included.length || included.some(batch => batch.hit_count === null);
     const unfinished = batches.filter(batch => batch.state !== "complete").length;
-    collection.append(element("p", `${batches.length} 轮 · 未完成 ${unfinished} 轮 · 累计命中 ${unknown ? "未知" : hits} · 实取 ${fetched} 条 · 唯一待筛 ${papers.length} 篇`),
+    collection.append(element("p", `${batches.length} 轮 · 未完成 ${unfinished} 轮 · 累计命中 ${unknown ? "未知" : hits} · ${totals} · 唯一待筛 ${papers.length} 篇`),
       element("p", "仅汇总有响应的成功、截断和部分完成批次。按 PMID 去重，待筛数不代表最终纳入数。"));
   } else {
     collection.append(element("p", included.length
@@ -320,6 +325,7 @@ function displaySearch(message = "", rebuild = true) {
     record.append(element("summary", `v${batch.version} · ${batch.query} · ${outcome(batch)}`),
       element("p", `${batch.name} · ${batch.source} · 建档日 crdt ${range}`),
       element("p", batch.executed_at + " · 批次 " + batch.batch_id));
+    if (live) renderReceipt(record, batch);
     const items = collect([batch]);
     if (items.length) record.append(paperList(items));
     record.append(element("p", "仅导出此批次"), exportButtons(items, [batch]));

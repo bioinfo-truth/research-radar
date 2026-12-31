@@ -50,6 +50,12 @@ class GuestServerTest(unittest.TestCase):
             self.assertEqual(self.request(path, "GET")[0], 404)
         self.open.assert_not_called()
 
+    def test_default_server_has_no_zotero_routes(self):
+        self.assertNotIn(b'data-zotero="1"', self.request("/", "GET")[1])
+        for path in ("/api/zotero/connect", "/api/zotero/preview", "/api/pubmed/search-sync"):
+            self.assertEqual(self.request(path)[0], 404)
+        self.open.assert_not_called()
+
     def test_reject_before_transport(self):
         for headers in ({"Host": "other.invalid"}, {"Origin": "null"},
                         {"Origin": "https://other.invalid"}, {"Content-Type": "text/plain"},

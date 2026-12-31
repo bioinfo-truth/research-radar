@@ -496,6 +496,76 @@ class GuestTest(unittest.TestCase):
                     self.assertEqual(self.pubmed.call_count, 2)
                     self.pubmed.reset_mock()
 
+    def test_last_create_conflict(self):
+        for failure, timeout in [(None, False), ("http", False), ("object", False),
+                                 ("http", True), ("object", True)]:
+            with self.subTest(failure=failure, timeout=timeout):
+                self.login()
+                lib = self.provider.libraries["11"]
+                target = dict(key="BBBBBBBB", data=dict(name="Wait"))
+                lib.update(collections=[target], items=[], version=4)
+                ref = self.call("connection", topic_id=TOPIC)["collections"][0]["ref"]
+                self.call("settings", topic_id=TOPIC, enabled=True, collection_ref=ref)
+                fields, stale = self.prepare(), self.prepare()
+                calls = self.pubmed.call_count
+                self.upstream(["101"])
+                original = self.provider.open
+                attempts, checks = [], []
+
+                def intercept(request, **kwargs):
+                    if request.method != "GET":
+                        attempts.append(request)
+                        # Rename after the final snapshot, at the create boundary.
+                        if failure and len(attempts) == 1:
+                            target["data"]["name"] = "Archived"
+                            lib["version"] += 1
+                            if failure == "http":
+                                return Response({}, 412)
+                            return Response({"failed": {"0": {"code": 412}}})
+                    elif failure and attempts and "/collections?" in request.full_url and not checks:
+                        checks.append(target["data"]["name"])
+                        if timeout:
+                            raise TimeoutError
+                    return original(request, **kwargs)
+
+                with patch.object(self.provider, "open", intercept):
+                    response = self.call(SEARCH, **fields)
+                    result = self.wait(fields)
+                    self.assertEqual(len(attempts), 1)
+                    request = attempts[0]
+                    self.assertEqual((request.method, urlsplit(request.full_url).path,
+                                      request.headers["If-unmodified-since-version"]),
+                                     ("POST", "/users/11/items", "4"))
+                    change, = json.loads(request.data)
+                    self.assertNotIn("key", change)
+                    self.assertEqual(change["extra"], "PMID: 101")
+                    self.assertEqual(change["collections"], ["BBBBBBBB"])
+                    if not failure:
+                        self.assertEqual(result["created"], 1)
+                        self.assertEqual([row["data"] for row in lib["items"]], [change])
+                        self.assertTrue(self.call("preview", topic_id=TOPIC)["enabled"])
+                        continue
+
+                    self.assertEqual(checks, ["Archived"])
+                    target["data"]["name"] = "Wait"
+                    lib["version"] += 1
+                    # Reopen the same store to rule out a transient UI-only disable.
+                    self.stop()
+                    self.start()
+                    self.assertFalse(self.call("preview", topic_id=TOPIC)["enabled"])
+                    rid = fields["request_id"]
+                    self.call("retry", status=403, request_id=rid)
+                    self.call(SEARCH, status=403, **stale)
+                    recovered = self.call("status", request_id=rid, recover=True)
+                    self.assertEqual(recovered["status"], 200)
+                    self.assertEqual(recovered["response"], {k: v for k, v in response.items() if k != "sync"})
+                    self.assertEqual(recovered["sync"], result)
+                    self.assertEqual(result, dict(state="failed", failed=1, created=0, reused=0,
+                                                  retryable=0, review=0))
+                    self.assertEqual(lib["items"], [])
+                    self.assertEqual(len(attempts), 1)
+                    self.assertEqual(self.pubmed.call_count - calls, 2)
+
     def test_last_membership_conflict_then_target_timeout(self):
         for per_object in (False, True):
             with self.subTest(per_object=per_object):

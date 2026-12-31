@@ -77,7 +77,14 @@ class PersonalLibrary(ZoteroAPI):
                 data["creators"] = [dict(creatorType="author", name=name)
                                     for name in paper["authors"].split(", ") if name]
             guard()
-            created = self.create(data, version)
+            try:
+                created = self.create(data, version)
+            except ZoteroError as error:
+                # A failed create may be the last row. Do not depend on the
+                # next iteration to discover a renamed or missing collection.
+                if error.status == 412:
+                    self._recheck_target(name, key, guard, conflict=True)
+                raise
             match([created], ids, "", created["key"])
             if key not in created["data"]["collections"]:
                 raise ZoteroError("Missing collection")
@@ -112,15 +119,20 @@ class PersonalLibrary(ZoteroAPI):
             conflict = error.status == 412
             raise
         finally:
-            # Check even on the final row or a lost reply. A conflict with
-            # an unverifiable target invalidates the entire configuration.
-            try:
-                self.target(name, key, guard)
-            except Exception as error:
-                if conflict:
-                    raise TargetChanged from error
-                raise
+            self._recheck_target(name, key, guard, conflict=conflict)
         return "reused"
+
+    def _recheck_target(self, name, key, guard, *, conflict):
+        # An unrelated library conflict can be retried from a fresh snapshot
+        # only if the approved collection can still be confirmed.
+        try:
+            self.target(name, key, guard)
+        except TargetChanged:
+            raise
+        except Exception as error:
+            if conflict:
+                raise TargetChanged from error
+            raise
 
     def _update_membership(self, change, payload, version):
         status, _, body = self._request(

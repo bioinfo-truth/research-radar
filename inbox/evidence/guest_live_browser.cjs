@@ -80,6 +80,17 @@ async function open(browser, width, colorScheme, generations, timezoneId) {
   return {page, requests, release: () => release()};
 }
 
+// The click returns before the storage lock and revision transaction finish.
+// A prior saved version can still be visible while the submit button is disabled.
+async function saveTopic(page) {
+  await page.click("#save-topic");
+  const state = page.locator("#editor:has(.primary:enabled) #search-state");
+  await state.filter({hasText: /^(已保存 v\d+|.*保存失败)/}).waitFor();
+  const message = await state.innerText();
+  assert.doesNotMatch(message, /保存失败/);
+  assert.match(message, /^已保存 v\d+/);
+}
+
 async function csv(container, label) {
   const [download] = await Promise.all([container.page().waitForEvent("download"),
     container.getByRole("button", {name: "下载" + label + " CSV"}).click()]);
@@ -147,7 +158,7 @@ async function checkInference(browser, width, scheme) {
   await query.fill(edited);
   await page.fill("#topic-start", "2025-01-01");
   await page.fill("#topic-end", "2025-01-03");
-  await page.click("#save-topic");
+  await saveTopic(page);
   assert.deepEqual(generations, [{topic}]);
   assert.deepEqual(requests, []);
   for (const [i, value] of [edited, "二"].entries()) {
@@ -224,7 +235,7 @@ async function checkAgent(browser, width, scheme) {
   assert.equal(await query.inputValue(), "sleep");
   await query.fill("二");
   assert.match(await page.innerText("#date-preview"), /2025-01-01 至 2025-01-03/);
-  await page.click("#save-topic");
+  await saveTopic(page);
   await generate.click();
   await panel.waitFor();
   assert.deepEqual(calls[1], calls[0]);
@@ -400,7 +411,7 @@ async function checkSuggestions(browser, width, scheme) {
   await page.press("#topic-name", "Enter");
   await page.fill("#topic-start", "2025-01-01");
   await page.fill("#topic-end", "2025-01-03");
-  await page.click("#save-topic");
+  await saveTopic(page);
   assert.equal(await page.textContent("#query-preview"), actual);
   assert.equal(await page.locator("#collection details").count(), 0);
   assert.deepEqual(requests, []);
@@ -435,7 +446,7 @@ async function checkSuggestions(browser, width, scheme) {
   await page.click("#save-topic");
   assert.match(await page.innerText("#search-state"), /超过 300/);
   await query.fill(topic);
-  await page.click("#save-topic");
+  await saveTopic(page);
   await page.reload();
   assert.equal(await page.locator("#saved-topics button").filter({hasText: topic}).count(), 2);
   assert.equal(requests.length, 1);
@@ -451,7 +462,7 @@ async function checkSuggestions(browser, width, scheme) {
   assert.equal(await query.inputValue(), actual);
   assert.match(await page.innerText("#search-state"), /已保存.*已执行/);
   await page.fill("#topic-name", "修改课题");
-  await page.click("#save-topic");
+  await saveTopic(page);
   await page.reload();
   await page.locator("#saved-topics button").first().click();
   assert.match(await page.innerText("#draft-note"), /复核/);
@@ -478,7 +489,7 @@ async function exercise({page, requests}) {
   assert.equal(await page.locator("#round img").count(), 0);
   assert.equal(await page.locator("#round a").first().getAttribute("href"), "https://pubmed.ncbi.nlm.nih.gov/900111001/");
   assert.match(await page.innerText("#round"), /练习作者 · 虚构期刊 · 2025 · DOI 10.1234/);
-  await page.click("#save-topic");
+  await saveTopic(page);
   await page.fill("#topic-start", "2025-01-01");
   await search("二", /同时填写/);
   assert.equal(requests.length, 1);
@@ -546,7 +557,7 @@ async function checkExclusionSearch(browser, width, scheme) {
   await page.fill("#topic-name", topic);
   await page.click("#rules");
   await page.click("#date-all");
-  await page.click("#save-topic");
+  await saveTopic(page);
   assert.equal(await page.textContent("#query-preview"), payload.query);
   assert.equal(await page.locator("#collection details").count(), 0);
   if (process.env.GUEST_SCREENSHOTS) await page.screenshot({fullPage: true,
@@ -591,7 +602,7 @@ async function checkReviewCases(browser, width, scheme) {
   await query.fill("diabetes\nAND hypertension");
   await page.fill("#topic-start", payload.start);
   await page.fill("#topic-end", payload.end);
-  await page.click("#save-topic");
+  await saveTopic(page);
   assert.deepEqual(requests, []);
   await submit.dblclick({delay: 75});
   await page.locator("#search-state").filter({hasText: "无结果"}).waitFor();
@@ -614,7 +625,7 @@ async function checkReviewCases(browser, width, scheme) {
   await page.click("#create-topic");
   await page.click("#manual");
   await query.fill("sleep");
-  await page.click("#save-topic");
+  await saveTopic(page);
   page.removeAllListeners("dialog");
   let confirmations = 0;
   page.on("dialog", dialog => {
@@ -666,12 +677,12 @@ async function checkBoundaries(browser) {
   await sibling.fill("#topic-name", "另一课题");
   await sibling.click("#manual");
   await sibling.fill("#topic-query", "二");
-  await sibling.click("#save-topic");
+  await saveTopic(sibling);
   await page.locator("#saved-topics button").filter({hasText: "另一课题"}).waitFor();
   assert.equal(await page.inputValue("#topic-name"), "保留草稿");
   assert.equal(await query.inputValue(), exact + "乙");
   await query.fill(exact);
-  await page.click("#save-topic");
+  await saveTopic(page);
   await submit.click();
   await state.filter({hasText: /命中 2 · 实取 2/}).waitFor();
   assert.deepEqual(requests, [{query: exact, start: "", end: ""}]);
@@ -897,16 +908,51 @@ async function checkConsent(browser, width) {
   await combined.click();
   assert.match(await page.innerText("#search-state"), /核对预览/);
   await draft.fill(" 二 ");
+  // Hold the real lock across the first save so even a fast browser sees
+  // the in-flight draft. Fail the write after release, then test combined save.
   await page.evaluate(() => {
-    Object.defineProperty(localStorage, "setItem", {
-      configurable: true, value: () => { throw new Error("quota"); }
-    });
+    const original = Storage.prototype.setItem;
+    window.failedWrites = 0;
+    Storage.prototype.setItem = function (key, value) {
+      if (this !== localStorage || key !== storageKey) return original.call(this, key, value);
+      window.failedWrites++;
+      throw new Error("quota");
+    };
+    window.restoreWrites = () => { Storage.prototype.setItem = original; };
+    window.lockDone = navigator.locks.request(storageKey, () =>
+      new Promise(resolve => { window.releaseSave = resolve; }));
   });
+  await page.waitForFunction(() => !!window.releaseSave);
+  const state = page.locator("#search-state");
+  const submit = page.locator("#editor .primary");
+  await page.click("#save-topic");
+  assert(await submit.isDisabled());
+  assert(await combined.isDisabled());
+  assert.doesNotMatch(await state.innerText(), /已保存|保存失败/);
+  await submit.evaluate(button => button.click());
+  await combined.evaluate(button => button.click());
+  assert.deepEqual(requests, []);
+  await page.evaluate(() => {
+    window.releaseSave();
+    return window.lockDone;
+  });
+  await state.filter({hasText: "保存失败，请检查本机记录"}).waitFor();
+  assert.equal(await page.evaluate(() => window.failedWrites), 1);
+  assert.doesNotMatch(await state.innerText(), /已保存/);
+  assert(await submit.isEnabled());
+  assert(await combined.isEnabled());
+  assert.equal(await page.evaluate(() => localStorage.getItem(storageKey)), null);
+  assert.deepEqual(requests, []);
   await combined.click();
+  await state.filter({hasText: /保存失败.*未发送/}).waitFor();
+  assert.equal(await page.evaluate(() => window.failedWrites), 2);
   assert.match(await page.innerText("#search-state"), /保存失败.*未发送/);
+  assert.doesNotMatch(await state.innerText(), /已保存/);
+  assert(await submit.isEnabled());
+  assert(await combined.isEnabled());
   assert.equal(await page.locator("#collection details").count(), 0);
   assert.deepEqual(requests, []);
-  await page.evaluate(() => { delete localStorage.setItem; });
+  await page.evaluate(() => window.restoreWrites());
   await combined.dblclick({delay: 75});
   await page.locator("#collection details").first().waitFor();
   assert.deepEqual(requests, [{query: "二", start: "2025-01-01", end: "2025-01-03"}]);
@@ -962,7 +1008,7 @@ async function checkJourney(browser, width, baseline = false) {
   await page.fill("#topic-start", start);
   await page.fill("#topic-end", end);
   assert.equal(await page.innerText("#query-preview"), query);
-  if (baseline) await page.click("#save-topic");
+  if (baseline) await saveTopic(page);
   assert.equal(requests.length, 0);
   await page.click(baseline ? "#editor .primary" : "#save-search");
   const history = page.locator("#collection details");
@@ -1031,7 +1077,7 @@ async function checkCalendar(browser, width) {
   await page.click("#editor .primary");
   assert.match(await page.innerText("#search-state"), /先后顺序/);
   await page.click("#date-all");
-  await page.click("#save-topic");
+  await saveTopic(page);
   await setTime("2026-12-31T17:00:00Z");
   await page.reload();
   await page.click("#saved-topics button");
@@ -1104,7 +1150,7 @@ async function checkZotero(browser, width) {
   await page.click("#manual");
   await page.fill("#topic-name", "本机课题");
   await page.fill("#topic-query", "二");
-  await page.click("#save-topic");
+  await saveTopic(page);
   await page.click("#editor .primary");
   await page.locator("#collection details").waitFor();
   for (const value of ["cancelled", "error", "connected"]) {
@@ -1232,6 +1278,7 @@ async function checkZotero(browser, width) {
         assert.equal(await page.innerText("#collection"), "");
         await page.click("#reset");
         session.release();
+        await page.locator("[role=status]").filter({hasText: "已清除本机实查记录"}).waitFor();
         if (integrated) await page.waitForTimeout(800);
         await page.reload();
         assert.equal(await page.locator("#saved-topics button").count(), 0);

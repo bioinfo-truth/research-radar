@@ -242,7 +242,14 @@ async function visitor(browser, width, user) {
   await page.click("#manual");
   await page.fill("#topic-name", "private-local");
   await page.fill("#topic-query", "seventeen");
-  if (!once) await page.click("#save-topic");
+  if (!once) {
+    await page.click("#save-topic");
+    const state = page.locator("#editor:has(.primary:enabled) #search-state");
+    await state.filter({hasText: /^(已保存 v\d+|.*保存失败)/}).waitFor();
+    const message = await state.innerText();
+    assert.doesNotMatch(message, /保存失败/);
+    assert.match(message, /^已保存 v\d+/);
+  }
   await page.click("#z-settings summary");
   const status = text => page.locator("#z-status").filter({hasText: text}).waitFor();
   await status("未连接");

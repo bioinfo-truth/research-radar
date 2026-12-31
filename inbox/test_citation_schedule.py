@@ -39,8 +39,9 @@ class TimerFixture:
                           TimersCalendar=[["OnCalendar", "*-*-* 08:00:00 Asia/Hong_Kong", self.next_usec]],
                           TimersMonotonic=[], OnClockChange=False, OnTimezoneChange=False,
                           NextElapseUSecRealtime=self.next_usec)
-        self.unit = dict(ActiveState="active", SubState="waiting", LoadState="loaded", NeedDaemonReload=False,
+        self.unit = dict(Id=TIMER, Names=[TIMER], ActiveState="active", SubState="waiting", LoadState="loaded", NeedDaemonReload=False,
                          UnitFileState="enabled")
+        self.service_unit = self.unit | dict(Id=SERVICE, Names=[SERVICE], UnitFileState="static")
         self.service = dict(Type="oneshot", ExecStart=[["/usr/bin/python3", ["/usr/bin/python3", str(self.runner)]]],
                             Environment=[f"RADAR_DB={path}"], EnvironmentFiles=[], UnsetEnvironment=[],
                             ExecCondition=[], ExecStartPre=[], RootDirectory="", RootImage="", BindPaths=[],
@@ -71,7 +72,7 @@ class TimerFixture:
             source = {
                 ("/timer", "Unit"): self.unit,
                 ("/timer", "Timer"): self.timer,
-                ("/service", "Unit"): self.unit | {"UnitFileState": "static"},
+                ("/service", "Unit"): self.service_unit,
                 ("/service", "Service"): self.service,
             }[path, value.rsplit(".", 1)[1]]
             result = {key: {"data": field} for key, field in source.items()}
@@ -344,3 +345,38 @@ class CitationScheduleTest(unittest.TestCase):
         self.assertEqual(self.store.citation_runs(run_id=replay)[0]["first_intakes"], 0)
         self.assertGreater(min(t["finished_at"] for t in self.store.citation_tasks(replay)), first["first_seen"])
         self.assertIn(f"轮次 #{new}</a> · 完成 · 该轮计划", self.fetch(server))
+
+    def assert_unverified_page(self, server):
+        section = self.fetch(server).split('id="external-citation-schedule"', 1)[1].split('</section>', 1)[0]
+        self.assertIn("跨源去重 41 篇 · 首次入题 36 篇", section)
+        self.assertIn("当前无法核实外部单篇排期", section)
+        self.assertNotIn("下次计划", section)
+        self.assertNotIn("排期生效", section)
+
+    def test_actual_unit_identity_on_page(self):
+        server = self.server()
+        for unit, suffix in ((self.timer.unit, "timer"), (self.timer.service_unit, "service")):
+            other = "other." + suffix
+            for fields in (dict(Id=other, Names=[other]), dict(Id=other), dict(Names=[other]),
+                           dict(Names=None), dict(Names=unit["Id"])):
+                with self.subTest(unit=suffix, fields=fields), patch.dict(unit, fields):
+                    self.assert_unverified_page(server)
+        self.assertIn("每日 08:00（Asia/Hong_Kong）", self.fetch(server))
+
+    def test_unknown_properties_on_page(self):
+        server = self.server()
+        for group, key, wrong in (
+                ("service", "EnvironmentFiles", False), ("unit", "NeedDaemonReload", 0),
+                ("service_unit", "NeedDaemonReload", ""), ("service_unit", "UnitFileState", []),
+                ("service", "RootDirectory", []), ("service", "UnsetEnvironment", ""),
+                ("timer", "TimersMonotonic", False), ("timer", "OnClockChange", 0),
+                ("timer", "OnTimezoneChange", []), ("timer", "NextElapseUSecRealtime", float(self.timer.next_usec))):
+            target = getattr(self.timer, group)
+            for value in (None, wrong, "missing"):
+                with self.subTest(group=group, key=key, value=value), patch.dict(target):
+                    if value == "missing":
+                        del target[key]
+                    else:
+                        target[key] = value
+                    self.assert_unverified_page(server)
+        self.assertIn(f"下次计划 {self.timer.next_due:%Y-%m-%d %H:%M %Z}", self.fetch(server))

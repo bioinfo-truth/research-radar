@@ -35,6 +35,14 @@ def properties(path, interface):
             bus_call(path, RUNTIME, "GetAll", "s", BUS + "." + interface).items()}
 
 
+def matches_unit(unit, expected):
+    """Require the canonical name and an independent, well-formed name list."""
+    names = unit["Names"]
+    return (unit["Id"] == expected and isinstance(names, list)
+            and all(isinstance(name, str) for name in names) and expected in names
+            and unit["NeedDaemonReload"] is False)
+
+
 @dataclass(frozen=True)
 class NaturalRun:
     run_id: int
@@ -106,18 +114,20 @@ class CitationTimer:
         path = unit_path(self.service)
         unit = properties(path, "Unit")
         service = properties(path, "Service")
-        if (unit["LoadState"] != "loaded" or unit["NeedDaemonReload"]
-                or unit["UnitFileState"] in ("masked", "masked-runtime")
+        if (not matches_unit(unit, self.service) or unit["LoadState"] != "loaded"
+                or unit["UnitFileState"] not in ("static", "enabled", "enabled-runtime", "disabled", "indirect")
                 or service["Type"] != "oneshot"
-                or any(service[key] for key in ("EnvironmentFiles", "UnsetEnvironment", "ExecCondition",
-                                                "ExecStartPre", "RootDirectory", "RootImage", "BindPaths",
-                                                "BindReadOnlyPaths"))):
+                or service["RootDirectory"] != "" or service["RootImage"] != ""
+                or any(service[key] != [] for key in ("EnvironmentFiles", "UnsetEnvironment", "ExecCondition",
+                                                      "ExecStartPre", "BindPaths", "BindReadOnlyPaths"))
+                or not isinstance(service["Environment"], list)
+                or not isinstance(service["ExecStart"], list)):
             return False
         start, = service["ExecStart"]
         executable, argv = start[:2]
         database_vars = [value.removeprefix("RADAR_DB=") for value in service["Environment"]
                          if value.startswith("RADAR_DB=")]
-        if (len(argv) != 2 or argv[0] != executable
+        if (not isinstance(argv, list) or len(argv) != 2 or argv[0] != executable
                 or not re.fullmatch(r"python3(?:\.\d+)?", Path(executable).name)
                 or len(database_vars) != 1 or not Path(database_vars[0]).is_absolute()
                 or Path(database_vars[0]).resolve() != database.resolve()
@@ -134,6 +144,8 @@ class CitationTimer:
 
     def _read(self, database, eligible):
         units = bus_call(MANAGER, BUS + ".Manager", "ListUnitsByPatterns", "asas", "0", "1", self.timer)
+        if not isinstance(units, list):
+            return ScheduleStatus("unavailable")
         if not units:
             file_state = bus_call(MANAGER, BUS + ".Manager", "GetUnitFileState", "s", self.timer)
             return ScheduleStatus("unavailable" if file_state == "bad" else "disabled")
@@ -142,9 +154,11 @@ class CitationTimer:
             return ScheduleStatus("unavailable")
         path = unit_info[6]
         unit = properties(path, "Unit")
+        if not matches_unit(unit, self.timer):
+            return ScheduleStatus("unavailable")
         if unit["LoadState"] == "masked":
             return ScheduleStatus("disabled")
-        if unit["LoadState"] != "loaded" or unit["NeedDaemonReload"]:
+        if unit["LoadState"] != "loaded":
             return ScheduleStatus("unavailable")
         stopped = unit["ActiveState"] in ("inactive", "deactivating")
         timer = properties(path, "Timer")
@@ -172,8 +186,12 @@ class CitationTimer:
             return ScheduleStatus("ineligible", last_trigger=trigger, natural_run=natural)
 
         calendar = timer["TimersCalendar"]
-        if (len(calendar) != 1 or timer["TimersMonotonic"] or timer["OnClockChange"]
-                or timer["OnTimezoneChange"] or calendar[0][0] != "OnCalendar"):
+        if (not isinstance(calendar, list) or len(calendar) != 1
+                or not isinstance(calendar[0], list) or len(calendar[0]) != 3
+                or calendar[0][0] != "OnCalendar" or type(calendar[0][2]) is not int
+                or type(timer["NextElapseUSecRealtime"]) is not int
+                or timer["TimersMonotonic"] != [] or timer["OnClockChange"] is not False
+                or timer["OnTimezoneChange"] is not False):
             return ScheduleStatus("unavailable", last_trigger=trigger, natural_run=natural)
         match = DAILY.fullmatch(calendar[0][1])
         if not match:
